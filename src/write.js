@@ -6,6 +6,7 @@ import { ENTRY_ID_SOURCE, isEntryId } from './entry-id.js'
 import { join, resolve, basename, relative, sep, dirname, parse } from 'node:path'
 import { validateFileCode, syntaxCheck, collectDefinedIds } from './validate.js'
 import { inspectMechanics, listMechanics, hasMechanicCandidates } from './mechanics.js'
+import { checkChangedCards } from './card-checks.js'
 import { normalizeEntryFile } from './entry-file.js'
 import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, virtualTranslateBlocks, CONTENT_KINDS } from './blocks.js'
 
@@ -320,6 +321,18 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
         // Discovery is bounded and static; gaps remain visible without blocking an unrelated ID.
         for (const message of [catalog.error, ...(catalog.warnings || [])].filter(Boolean)) verdict.warnings.push({ message })
       }
+    }
+  }
+
+  // Advisory only: inspect the fully assembled edit, not the task kind. Run before
+  // either delivery mode so manual drafts receive the same model-facing feedback.
+  if (/\.[cm]?js$/i.test(entryPath.rel)) {
+    try {
+      verdict.warnings.push(...await checkChangedCards(oldCode ?? '', finalCode, {
+        folder: full, file: entryPath.rel, assertNoLinkPath,
+      }))
+    } catch {
+      verdict.warnings.push({ code: 'card-check-incomplete', message: '卡牌静态提示未能完成，不影响原有写入校验；请核对源码与本地引擎，不能将分析失败视为卡牌缺陷。' })
     }
   }
 

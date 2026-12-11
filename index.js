@@ -411,7 +411,7 @@ export function apply(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'noname_write_extension',
-    description: 'Assemble and validate a package-relative JavaScript file, then back up and write it, or return the assembled code in manual mode. Without a configured game directory, submit complete files in manual mode for a new extension. Entry files receive extension checks; other .js files receive module syntax checks. Submit only the target and its necessary, previously read dependencies using blocks or unique edits; unchanged regions are retained. Full-text overwrites of existing files require editScope and preserve bytes outside it. Validation and backups reduce write errors; check the returned result and test the affected game behavior.',
+    description: 'Assemble and validate a package-relative JavaScript file, then back up and write it, or return the assembled code in manual mode. Without a configured game directory, submit complete files in manual mode for a new extension. Entry files receive extension checks; other .js files receive module syntax checks. Submit only the target and its necessary, previously read dependencies using blocks or unique edits; unchanged regions are retained. Full-text overwrites of existing files require editScope and preserve bytes outside it. Validation and backups reduce write errors; check the returned result and test the affected game behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
     parameters: {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
       file: { type: 'string', description: 'Relative .js path inside the extension package for multi-file packs (e.g. character/character.js). Defaults to extension.js. Block-mode requires that file to be anchored (workshop migrate button first).' },
@@ -444,7 +444,10 @@ export function apply(ctx, config) {
         path: { type: 'string'},
         backup: { type: 'string'},
         errors: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { message: { type: 'string', required: true }, line: { type: 'integer' } } } },
-        warnings: { type: 'array', items: { type: 'object', additionalProperties: false, properties: { message: { type: 'string', required: true } } } },
+        warnings: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+          message: { type: 'string', required: true },
+          code: { type: 'string' }, cardId: { type: 'string' }, file: { type: 'string' },
+        } } },
         code: { type: 'string'},
         infoWritten: { type: 'boolean' },
         infoError: { type: 'string'},

@@ -205,7 +205,7 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
       const wrong = [...pkgRefs].filter((p) => p && p !== folder)
       if (wrong.length > 0) {
         warnings.push({
-          message: `检测到 ext: 路径指向了别的包名(${wrong.slice(0, 3).join('、')})——本包是「${folder}」,扩展内引用应写成 ext:${folder}/audio/...,否则会去别的包找文件。`,
+          message: `检测到跨包 ext: 资源引用(${wrong.slice(0, 3).join('、')})，本包是「${folder}」。它可能是有效的共享图片、音频或其他素材，不能仅凭包名不同认定错误；请核对目标资源与本地引擎解析规则，保留有意共享引用，不要统一改成本包路径或 audio 路径。`,
         })
       }
     }
@@ -238,10 +238,10 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
     }
   } else if (kind === 'card') {
     if (!/\btype\s*:\s*['"]/.test(code)) {
-      warnings.push({ message: '卡牌定义通常需要 type 字段(basic/trick/equip/delay)与 fullskin 等,请核对。' })
+      warnings.push({ message: '请核对卡牌 type 字段(basic/trick/equip/delay)；图片字段应按目标引擎 loader 与 renderer 配置，不要求统一添加 fullskin。' })
     }
     if (!/list\s*:/.test(code)) {
-      warnings.push({ message: '卡牌一般还需要 package.card.list(牌堆条目),否则游戏里摸不到这张牌。' })
+      warnings.push({ message: '未发现 package.card.list：仅设计上需要进入实体牌堆的卡牌才需配置牌堆条目；技能创建、派生或视为牌不一概加入，不要为消除提示改变玩法。' })
     }
   }
 

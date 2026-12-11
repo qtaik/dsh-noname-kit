@@ -43,6 +43,12 @@
 
 装备还要考虑装备栏限制、替换、获得与失去装备时的技能生命周期；延时牌还要考虑判定、转移、无效与离场。不要只写一个 `content` 就声称装备或延时机制完整。
 
+卡牌静态提示用于模型交付前自查，按本次变更定位问题，不借机改玩法或重构整包：
+- **翻译归属**：核对 `package.card.translate` 中本牌的 `<id>` 与 `<id>_info`，只存在于 character / skill 的 translate 不算已补齐。补 card-local 时沿实际文件归属精确修改；原条目可能被技能或其他内容共用，未核对引用不能顺手删除。loader 中 cardpack 的 name_info 条件控制相应展示，不是所有卡牌注册或可用的统一门槛，不能据此改牌堆或玩法。
+- **素材与引用**：先查包内实际资源、现有字段和共享素材来源；缺文件才是缺图，已有文件但未引用或路径无效应修引用。共享图、`cardimage` 映射和自定义路径不因不符合 `<id>.jpg` 就判为缺失；新增素材仍遵循主技能的复制约定。
+- **本机加载与渲染**：先核对已配置游戏目录的源码位置、版本来源及启用 UI，再读 loader 赋值分支与 renderer 的字段优先级、路径拼接；按实际结果选择 `image` / `cardimage` / `fullskin` / `fullimage`，不能一律加或删某字段。无法读取或确认时写清不确定项，不能拿版本标签或参考案例代替本机证据。
+- **已核对的官方差异仅作定位线索**：[v1.9.124 老 loader](https://github.com/libnoname/noname/blob/v1.9.124/game/game.js#L34346-L34389) 可能无条件用 fullskin / fullimage 默认路径替换 image；[v1.10.17 loader](https://github.com/libnoname/noname/blob/v1.10.17/noname/init/loading.js#L346-L385) 与 [v1.11.6.2 loader](https://github.com/libnoname/noname/blob/v1.11.6.2/apps/core/noname/init/loading.ts#L340-L390) 有 `if (!card.image)` guard；[老 renderer](https://github.com/libnoname/noname/blob/v1.9.124/game/game.js#L26426-L26475) 可辅助核对字段优先级。不能把“fullskin 必定覆盖 image”推广到所有版本，也不能反向保证旧版会保留显式 image；无需穷举版本，以本机实际分支为准。
+
 模式按已确认的人数、角色/阵营、先手、回合结构和胜负条件设计完整闭环。按当前引擎与相近模式核对注册入口、设置读取、选将、玩家 ID、座次、AI 态度、牌堆、开始与结算时机。`game.addMode`、模式事件与 UI 的具体写法需要匹配目标版本；旧项目的临时修复和历史经验不作为跨版本保证。
 
 ## 联机与自定义界面

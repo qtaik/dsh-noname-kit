@@ -41,12 +41,16 @@ export function renderExtensionRead(_args, value) {
 /** Show partial delivery failures and the actual manual output page alongside validation messages. */
 export function renderExtensionWrite(_args, value) {
   const parts = []
+  const cardFeedback = value.warnings?.some(item => typeof item?.code === 'string' && item.code.startsWith('card-'))
   if (value.error) parts.push('写入被拒：' + value.error)
   else if (!value.ok) parts.push('校验未通过，未写入。')
-  else if (value.wrote) parts.push(`已写入 ${value.path}${value.backup ? '（旧版备份：' + value.backup + '）' : ''}。请重开游戏或重载扩展查看效果。`)
+  else if (value.wrote) parts.push(`已写入 ${value.path}${value.backup ? '（旧版备份：' + value.backup + '）' : ''}。${cardFeedback ? '尚有卡牌检查反馈，请模型先核实修正；尚未验证游戏运行。' : '请重开游戏或重载扩展查看效果。'}`)
   else parts.push('手动模式：代码已校验，尚未写入游戏文件。以下是实际生成的代码：')
   if (value.errors?.length) parts.push('错误：\n' + warnings(value.errors))
   if (value.warnings?.length) parts.push('警告：\n' + warnings(value.warnings))
+  if (cardFeedback) {
+    parts.push('给模型的卡牌修复反馈：先核实以上静态建议与配置的本地引擎，不要只复述警告或把排查交给用户。自动模式应保留其他原文，修正后再次写入并核对结果；手动模式应重新校验并交付修正后的完整代码或精确修改。不盲删共享翻译/素材，不改玩法；无法确认的项目明确说明，不将静态校验或写入成功说成游戏运行验证。')
+  }
   if (value.infoError) parts.push('元数据未完整交付：' + value.infoError + '。仅确认代码文件写入，不要报告全部成功。')
   if (value.infoWritten === true) parts.push('info.json 已写入。')
   if (Object.hasOwn(value, 'code')) parts.push(value.code)

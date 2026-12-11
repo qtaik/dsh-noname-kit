@@ -17,6 +17,12 @@ check(rendered(renderExtensionWrite({ folder: 'Example' }, { ok: true, wrote: fa
 const partial = rendered(renderExtensionWrite({}, { ok: true, wrote: true, path: 'Example/extension.js', infoError: 'INFO_FAIL', warnings: [{ message: 'WARN' }] }))
 check(partial.includes('INFO_FAIL') && partial.includes('WARN') && partial.includes('未完整交付'), 'metadata failure and warnings remain visible after a successful code write')
 check(rendered(renderImageCopy({}, { ok: true, copied: ['x.jpg'], warning: 'TASK_FAIL' })).includes('TASK_FAIL'), 'image registration failure is shown after a successful copy')
+for (const wrote of [true, false]) {
+  const feedback = rendered(renderExtensionWrite({}, { ok: true, wrote, path: 'Example/extension.js', code: 'CORRECTED_DRAFT', warnings: [{ code: 'card-image-unreferenced', message: 'ART_ADVISORY' }] }))
+  check(feedback.includes('ART_ADVISORY') && feedback.includes('给模型的卡牌修复反馈'), 'card advisories stay visible with explicit model-facing guidance: ' + wrote)
+  check(feedback.includes('修正后再次写入') && feedback.includes('完整代码或精确修改'), 'both automatic repair and manual delivery loops are explained: ' + wrote)
+  check(feedback.includes('不改玩法') && feedback.includes('运行验证') && !feedback.includes('请重开游戏'), 'card feedback does not substitute a reload request for model repair: ' + wrote)
+}
 const blank = validateExtensionCode({ code: '' })
 check(!blank.ok && blank.style === 'classic' && JSON.stringify(blank).includes('代码为空'), 'empty validation returns a defined schema-compatible style')
 
@@ -50,6 +56,8 @@ function capture(name) {
   return tool
 }
 const writer = capture('noname_write_extension'), reader = capture('noname_read_extension'), images = capture('noname_copy_images')
+const warningSchema = writer.output.schema.properties.warnings.items
+check(warningSchema.additionalProperties === false && ['message', 'code', 'cardId', 'file'].every(key => warningSchema.properties[key]?.type === 'string'), 'write output schema declares structured advisory metadata without losing legacy messages')
 const code = 'const complete_code = true;\r\n'.repeat(1000)
 nextWrite = { ok: true, wrote: false, style: 'classic', code, warnings: [] }
 const write = await writer.execute({ folder: 'Example', taskId: 'task', writeMode: 'auto' }, { agent: { id: 'a' } })

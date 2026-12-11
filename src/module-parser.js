@@ -73,7 +73,7 @@ function moduleModel(code, file) {
   let scopeSequence = 0
   const root = { id: scopeSequence++, parent: null, functionScope: null, bindings: new Map(), controlled: false, fn: null }
   root.functionScope = root
-  const model = { code, file, ...parsed, root, nodeScopes: new WeakMap(), parents: new WeakMap(), objects: new Map(), calls: [], imports: [], exports: [], assignments: [], topDeclarations: [] }
+  const model = { code, file, ...parsed, root, nodeScopes: new WeakMap(), parents: new WeakMap(), objects: new Map(), calls: [], imports: [], exports: [], assignments: [], propertyMutations: [], topDeclarations: [] }
   if (!parsed.ast) return model
   const mutations = []
   function bind(scope, name, node, imported = null) {
@@ -134,6 +134,8 @@ function moduleModel(code, file) {
       if (node.left.type === 'Identifier') mutations.push({ name: node.left.name, scope })
     }
     if (node.type === 'UpdateExpression' && node.argument.type === 'Identifier') mutations.push({ name: node.argument.name, scope })
+    if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression') model.propertyMutations.push({ target: node.left.object, node })
+    if ((node.type === 'UpdateExpression' || node.type === 'UnaryExpression' && node.operator === 'delete') && node.argument.type === 'MemberExpression') model.propertyMutations.push({ target: node.argument.object, node })
     for (const [key, value] of Object.entries(node)) {
       if (key === 'id' && /Declaration$/.test(node.type)) continue
       if (Array.isArray(value)) value.forEach(child => { if (child?.type) walk(child, scope, node) })
@@ -163,6 +165,10 @@ export function sourceModel(code, options = {}) {
   const sections = new Map()
   const tables = []
   const registrations = []
+  const cardPackages = []
+  const seenCardPackages = new Set()
+  let snapshotBudget = 50000
+  let cardCheckIncomplete = false
   const unresolved = []
   const physical = new Set(), visitedTables = new Set(), activeTables = new Set(), activeGroups = new Set(), visitedDescriptors = new Set(), registered = new Set()
   const allowedFunctions = new Set()
@@ -385,6 +391,99 @@ export function sourceModel(code, options = {}) {
     }
     return result
   }
+  // Opt-in advisory projection. It uses the same lexical/import graph as the editor,
+  // but retains unknown values instead of treating unresolved data as absent.
+  const nodeSignature = node => JSON.stringify(node, (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : typeof value === 'bigint' ? String(value) : value)
+  const packageProjection = { card: { card: true, translate: true }, character: { translate: true }, skill: { translate: true } }
+  let mutationIndex = null, mutationModelCount = -1
+  function objectMutationSignature(node, m) {
+    if (!mutationIndex || mutationModelCount !== models.size) {
+      mutationIndex = new Map()
+      mutationModelCount = models.size
+      const rootRef = (target, at, depth = 0) => {
+        if (depth > MAX_DEPTH) return null
+        const ref = resolve(target, at)
+        if (!ref) return null
+        return ref.node.type === 'MemberExpression' ? rootRef(ref.node.object, ref.m, depth + 1) : ref
+      }
+      for (const model of models.values()) for (const mutation of model.propertyMutations) {
+        if (--snapshotBudget < 0) { cardCheckIncomplete = true; break }
+        const ref = rootRef(mutation.target, model)
+        if (ref?.node.type !== 'ObjectExpression') continue
+        const key = ref.m.file + ':' + ref.node.start
+        if (!mutationIndex.has(key)) mutationIndex.set(key, [])
+        mutationIndex.get(key).push(nodeSignature(mutation.node))
+      }
+    }
+    return mutationIndex.get(m.file + ':' + node.start)?.join('\n') || ''
+  }
+  function snapshot(node, m, trail = new Set(), projection = null) {
+    if (!node || --snapshotBudget < 0 || trail.size > MAX_DEPTH) {
+      cardCheckIncomplete = true
+      return { type: 'unknown', signature: 'limit' }
+    }
+    const ref = resolve(node, m)
+    if (!ref) return { type: 'unknown', signature: nodeSignature(node) }
+    node = ref.node; m = ref.m
+    const token = m.file + ':' + node.start
+    if (trail.has(token)) return { type: 'unknown', signature: 'cycle' }
+    const next = new Set(trail).add(token)
+    if (node.type === 'Literal' && !node.regex && typeof node.value !== 'bigint') return { type: node.value === null ? 'null' : typeof node.value, value: node.value }
+    if (node.type === 'TemplateLiteral' && !node.expressions.length) return { type: 'string', value: node.quasis[0].value.cooked }
+    if (node.type === 'MemberExpression') {
+      const key = node.computed ? valueOf(node.property, m) : node.property.name
+      // Namespace imports are deliberately resolved only for static export names.
+      if (node.object.type === 'Identifier' && typeof key === 'string') {
+        let scope = m.nodeScopes.get(node.object) || m.root
+        while (scope && !scope.bindings.has(node.object.name)) scope = scope.parent
+        const binding = scope?.bindings.get(node.object.name)
+        if (!binding?.mutated && binding?.imported?.imported === '*') {
+          const target = importedModel(m, binding.imported.source), exported = target && exportRef(target, key, new Set())
+          if (exported) return snapshot(exported.node, exported.m, next, projection)
+        }
+      }
+      const object = snapshot(node.object, m, next, typeof key === 'string' ? { [key]: projection || true } : null)
+      if (typeof key === 'string' && object.type === 'object') return object.properties.find(([name]) => name === key)?.[1] || { type: 'unknown', signature: nodeSignature(node) }
+    }
+    const objects = staticObjects(node, m)
+    if (objects) {
+      const properties = new Map()
+      let uncertain = false
+      const invalidate = signature => {
+        uncertain = true
+        for (const [name] of properties) properties.set(name, { type: 'unknown', signature })
+      }
+      const mutations = []
+      for (const object of objects) {
+        for (const prop of object.node.properties) {
+          const name = fieldOf(prop)
+          if (projection && name && !Object.hasOwn(projection, name)) continue
+          if (--snapshotBudget < 0) { cardCheckIncomplete = true; invalidate('limit'); break }
+          if (prop.type === 'SpreadElement') {
+            const spread = snapshot(prop.argument, object.m, next, projection)
+            if (spread.type !== 'object') { invalidate(spread.signature || 'dynamic-spread'); continue }
+            if (spread.uncertain) invalidate('dynamic-spread')
+            for (const [key, value] of spread.properties) properties.set(key, value)
+            continue
+          }
+          if (!name) { invalidate('dynamic-property'); continue }
+          properties.set(name, snapshot(prop.value, object.m, next, projection?.[name] === true ? null : projection?.[name] || null))
+        }
+        const signature = objectMutationSignature(object.node, object.m)
+        if (signature) { mutations.push(signature); invalidate(signature) }
+      }
+      return { type: 'object', properties: [...properties], uncertain, ...(mutations.length ? { mutations } : {}) }
+    }
+    // Function bodies are never evaluated, but their AST is part of the change key.
+    return { type: 'unknown', signature: nodeSignature(node) }
+  }
+  function collectCardPackage(node, m) {
+    const ref = resolve(node, m), token = ref ? ref.m.file + ':' + ref.node.start : m.file + ':' + node?.start
+    if (seenCardPackages.has(token)) return
+    seenCardPackages.add(token)
+    const data = snapshot(node, m, new Set(), packageProjection)
+    cardPackages.push({ file: ref?.m.file || m.file, data })
+  }
   function addTable(node, m, kind, inferred = false, depth = 0, derived = false) {
     if (depth > MAX_DEPTH) { addIssue(m, 'Static table depth limit', kind); return }
     const ref = resolve(node, m)
@@ -475,7 +574,10 @@ export function sourceModel(code, options = {}) {
       const name = fieldOf(prop)
       if (prop.type === 'SpreadElement') { descriptor(prop.argument, m, depth + 1, required); continue }
       if (kinds.has(name)) addTable(prop.value, m, name)
-      else if (name === 'package') descriptor(prop.value, m, depth + 1, true)
+      else if (name === 'package') {
+        if (options.cardChecks) collectCardPackage(prop.value, m)
+        descriptor(prop.value, m, depth + 1, true)
+      }
       else if (name === 'characterPack') grouped(prop.value, m, 'character')
       else if (name === 'cardPack') grouped(prop.value, m, 'card')
       else if (lifecycle.has(name) && /Function/.test(prop.value?.type || '')) allowedFunctions.add(m.file + ':' + prop.value.start)
@@ -572,6 +674,9 @@ export function sourceModel(code, options = {}) {
       }
     }
   }
+  // Advisory mutation indexing must see writes in every supplied module before
+  // projecting any package, including writes through imported object aliases.
+  if (options.cardChecks && options.allModules) for (const name of sources.keys()) getModel(name)
   process(main)
   if (options.allModules) for (const name of sources.keys()) if (name !== file) process(getModel(name))
   // Roots reached by imports are registered too, without opening unrelated files.
@@ -605,11 +710,11 @@ export function sourceModel(code, options = {}) {
   return { parsed: !!main.ast, syntaxOk: !!main.ast, parseError: main.error, parseSourceType: main.sourceType, errors,
     objects: ownObjects, sections: ownSections, comments: main.comments, assignedIds: [...new Set(assignedIds)],
     imports: main.imports, exports: main.exports.map(e => ({ name: e.name, ...(e.node.type === 'Identifier' ? { local: e.node.name } : {}) })),
-    registrations, tables, unresolved }
+    registrations, tables, unresolved, ...(options.cardChecks ? { cardPackages, cardCheckIncomplete } : {}) }
 }
 
 export function sourceStructure(code, options = {}) {
-  if (options.modules || options.allModules) return sourceModel(code, options)
+  if (options.modules || options.allModules || options.cardChecks) return sourceModel(code, options)
   const file = options.file || ''
   const key = file + '\0' + code
   if (structureCache.has(key)) return structureCache.get(key)
