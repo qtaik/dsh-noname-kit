@@ -2,11 +2,12 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
-import { renderExtensionRead, renderExtensionWrite, renderImageCopy } from '../src/tool-output.js'
+import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy } from '../src/tool-output.js'
 import { createGeneratedOutputStore, generatedOutputOwner } from '../src/generated-output.js'
 import { registerPresetContext } from '../src/preset-context.js'
 import { validateExtensionCode } from '../src/validate.js'
 import { createMediaDelivery, mediaToolResult } from '../src/media-delivery.js'
+import { resolveWriteContext } from '../src/write-context.js'
 
 let passed = 0
 function check(value, label) { assert.ok(value, label); passed++; console.log('ok', label) }
@@ -40,9 +41,9 @@ const outputs = createGeneratedOutputStore()
 let nextWrite, nextRead, imageThrows = false
 const sandbox = {
   defineTool: x => x, active: true, nonameDir: '/inert', dshHomeDir: '/inert-home',
-  renderExtensionRead, renderExtensionWrite, renderImageCopy, generatedOutputs: outputs, generatedOutputOwner,
+  renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy, resolveWriteContext, generatedOutputs: outputs, generatedOutputOwner,
   async writeExtension(_dir, args) { check(args.writeMode === 'manual', 'task-registered manual mode remains authoritative'); return nextWrite },
-  async getTask() { return { writeMode: 'manual' } },
+  async getTask() { return { folder: 'Example', writeMode: 'manual' } },
   async recordBackup() { throw new Error('BACKUP_RECORD_FAIL') },
   async readExtension() { return nextRead }, async readHistory() { return { notes: ['REAL_NOTE'] } },
   async copyImages() { return { ok: true, copied: ['x.jpg'] } },
@@ -80,11 +81,39 @@ nextRead = { folder: 'Example', files: [], code: 'READABLE', coverage: { complet
 const notes = await reader.execute({ folder: 'Example', notes: true })
 check(rendered(reader.output.render({}, notes)).includes('READABLE') && notes.notes[0] === 'REAL_NOTE', 'read execution and rendering keep notes alongside source')
 const copied = await images.execute({ folder: 'Example', taskId: 'task', images: [{ target: 'x.jpg' }] })
-check(!copied.ok && copied.copied[0] === 'x.jpg' && copied.errors[0].error.includes('REGISTER_FAIL'), 'image registration failure is explicit without hiding the copied file')
+check(copied.ok && copied.copyStatus === 'success' && copied.copied[0] === 'x.jpg' && copied.errors.length === 0 && copied.registration.status === 'failed' && copied.registration.error.includes('REGISTER_FAIL'), 'image registration failure is explicit without relabeling a successful file copy')
+const copiedText = rendered(images.output.render({}, copied))
+check(copiedText.includes('图片复制完成') && copiedText.includes('任务登记失败') && copiedText.includes('REGISTER_FAIL') && !copiedText.includes('复制失败'), 'rendering distinguishes successful copy from failed task registration')
 imageThrows = true
 const thrownRegistration = await images.execute({ folder: 'Example', taskId: 'task', images: [{ target: 'x.jpg' }] })
-check(!thrownRegistration.ok && thrownRegistration.copied[0] === 'x.jpg' && thrownRegistration.errors[0].error.includes('REGISTER_THROW'), 'image copy metadata is preserved when task bookkeeping throws')
+check(thrownRegistration.ok && thrownRegistration.copyStatus === 'success' && thrownRegistration.copied[0] === 'x.jpg' && thrownRegistration.errors.length === 0 && thrownRegistration.registration.status === 'failed' && thrownRegistration.registration.error.includes('REGISTER_THROW'), 'image copy metadata is preserved when task bookkeeping throws')
+check(thrownRegistration.archive.status === 'not_needed' && thrownRegistration.nextSteps.some(step => step.includes('无需重复制')), 'registration exceptions preserve independent archive status and avoid duplicate copying')
 nextWrite = { ok: true, wrote: true, path: 'Example/extension.js', backup: 'backup/file.js', warnings: [] }
 const recorded = await writer.execute({ folder: 'Example', taskId: 'task' })
 check(recorded.wrote && recorded.warnings[0].message.includes('BACKUP_RECORD_FAIL'), 'backup bookkeeping failure does not turn a successful write into a false failure')
+const audio = capture('noname_copy_audio')
+function conforms(value, schema, path = 'result') {
+  if (schema.type === 'object') {
+    assert.equal(typeof value, 'object', path)
+    assert.ok(value !== null && !Array.isArray(value), path)
+    for (const [key, property] of Object.entries(schema.properties)) if (property.required) assert.ok(key in value, path + '.' + key)
+    for (const [key, item] of Object.entries(value)) {
+      assert.ok(schema.properties[key], path + ': undeclared output ' + key)
+      conforms(item, schema.properties[key], path + '.' + key)
+    }
+  } else if (schema.type === 'array') {
+    assert.ok(Array.isArray(value), path)
+    value.forEach((item, index) => conforms(item, schema.items, path + '[' + index + ']'))
+  } else if (schema.type === 'integer') assert.ok(Number.isInteger(value), path)
+  else assert.equal(typeof value, schema.type, path)
+  if (schema.enum) assert.ok(schema.enum.includes(value), path)
+}
+for (const tool of [images, audio]) {
+  const staged = { ...thrownRegistration, files: [{ index: 0, source: 'source', target: 'x.jpg', ok: true }], archive: { status: 'failed', error: 'ARCHIVE_DOWN' }, autoCompleted: true }
+  conforms(staged, tool.output.schema)
+  check(true, tool.name + ': restrictive output schema declares every stage and indexed file field')
+  const text = rendered(tool.output.render({}, staged))
+  check(text.includes('归档失败') && text.includes('任务已自动完成') && !text.includes('已归档') && text.includes('无需重新复制'), tool.name + ': completed task never implies successful archive')
+  check(text.includes('引用已接入或游戏内效果已验证'), tool.name + ': file copying does not claim code integration or in-game validation')
+}
 console.log('全部通过:' + passed + ' 项')

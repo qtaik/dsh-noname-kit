@@ -59,9 +59,22 @@ export function renderExtensionWrite(_args, value) {
   return [{ type: 'text', text: parts.join('\n') }]
 }
 
-export function renderImageCopy(_args, value) {
-  const parts = [value.ok ? `已复制 ${(value.copied || []).length} 张图片到扩展包 image/ 目录。` : '图片复制失败：' + (value.errors || []).map(x => x.error).join('; ')]
+function renderMediaCopy(value, label, directory) {
+  const copied = value.copied || []
+  const parts = [value.ok ? `${label}复制完成。` : copied.length ? `${label}部分复制成功。` : `${label}未复制成功。`]
+  if (copied.length) parts.push(`已复制到扩展包 ${directory}/：` + copied.join('、'))
+  for (const error of value.errors || []) parts.push('复制失败：' + (error.target || error.source || '') + '：' + error.error)
   if (value.warning) parts.push(value.warning)
-  if (value.autoCompleted) parts.push('任务已自动完成并归档，无需再调用 noname_skills_written。')
+  if (value.registration?.status === 'registered') parts.push('任务已登记。' + (value.registration.reason || ''))
+  if (value.registration?.status === 'skipped') parts.push('任务未登记：' + value.registration.reason)
+  if (value.registration?.status === 'failed') parts.push('任务登记失败：' + value.registration.error)
+  if (value.autoCompleted) parts.push('任务已自动完成。')
+  if (value.archive?.status === 'success') parts.push('任务已归档。')
+  if (value.archive?.status === 'failed') parts.push('归档失败：' + value.archive.error + '；文件交付和任务状态已保留，无需重新复制。')
+  parts.push(...(value.nextSteps || []))
+  if (copied.length) parts.push('复制成功不代表引用已接入或游戏内效果已验证；按需求核对实际素材引用。')
   return [{ type: 'text', text: parts.join('\n') }]
 }
+
+export function renderImageCopy(_args, value) { return renderMediaCopy(value, '图片', 'image') }
+export function renderAudioCopy(_args, value) { return renderMediaCopy(value, '配音', 'audio') }

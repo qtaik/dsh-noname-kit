@@ -11,12 +11,13 @@ import { statSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { createGeneratedOutputStore, generatedOutputOwner } from './src/generated-output.js'
 import { createPresetToolRegistrar } from './src/tool-scope.js'
-import { renderExtensionRead, renderExtensionWrite, renderImageCopy } from './src/tool-output.js'
+import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy } from './src/tool-output.js'
 import { validateFileCode } from './src/validate.js'
 import { searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
 import { writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
+import { resolveWriteContext } from './src/write-context.js'
 import { listMechanics } from './src/mechanics.js'
 import { readHistory, archiveTask, listExtensionHistories, recordBackup, deleteNote } from './src/history.js'
 import { copyImages } from './src/images.js'
@@ -420,8 +421,8 @@ export function apply(ctx, config) {
       kind: { type: 'string', enum: ['character', 'card'], description: 'Structure hints to apply (character/card). Omit to skip.' },
       infoJson: { type: 'string', description: 'Companion info.json content, parsed before any source write. This does not enable arbitrary JSON file writes.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
-      writeMode: { type: 'string', enum: ['auto', 'manual'], description: 'auto=write; manual=return code only. Ignored when taskId is given — the workshop-registered mode (user form choice) wins.' },
-      taskId: { type: 'string', description: 'Task ID from the task message. When given, the task-registered writeMode (user form choice) overrides the writeMode parameter.' },
+      writeMode: { type: 'string', enum: ['auto', 'manual'], description: 'auto=write; manual=return code only. A matching unfinished task for this folder keeps its workshop-registered mode (user form choice); a missing or unrelated task does not override this parameter.' },
+      taskId: { type: 'string', description: 'Optional task association. Only a matching unfinished task for this folder supplies its registered writeMode and generation-only policy. A missing or unrelated task never changes the requested folder or write mode.' },
       blocks: { type: 'array', description: 'Block-assembly mode: submit complete new blocks for the IDs you change; everything else is kept from the old file by the tool.', items: { type: 'object', additionalProperties: false, properties: {
         id: { type: 'string', required: true, description: 'Internal ID, e.g. cs_tianfa.' },
         kind: { type: 'string', enum: ['skill', 'card', 'character', 'translate'], required: true, description: 'Block type.' },
@@ -459,16 +460,12 @@ export function apply(ctx, config) {
     },
     async execute(args, exec) {
       try {
-        // 写入方式由用户表单决定；带 taskId 时采用任务中登记的 writeMode。
+        // 只继承本次目标包的任务约定；失效或无关任务不改变明确的操作目标。
         const task = args.taskId ? await getTask(dshHomeDir, args.taskId) : null
-        if (task?.writeMode && task.writeMode !== args.writeMode) {
-          args = { ...args, writeMode: task.writeMode }
-        }
-        const generationOnly = task?.generationOnly === true || !active
-        if (generationOnly && (args.writeMode !== 'manual' || (args.taskId && !task?.generationOnly))) {
-          return { ok: false, wrote: false, error: '请在工坊「设置」配置有效的游戏目录后再编辑已有扩展或自动写入。' }
-        }
-        const result = await writeExtension(generationOnly ? null : nonameDir, args)
+        const writeContext = resolveWriteContext({ args, task, active })
+        args = writeContext.args
+        if (writeContext.error) return { ok: false, wrote: false, error: writeContext.error }
+        const result = await writeExtension(writeContext.generationOnly ? null : nonameDir, args)
         if (result.wrote && result.backup) {
           try { await recordBackup(nonameDir, args.folder, result.backup) }
           catch (error) { result.warnings = [...(result.warnings || []), { message: '代码已写入且备份文件已创建，但备份登记失败：' + error.message }] }
@@ -491,7 +488,7 @@ export function apply(ctx, config) {
     description: 'Copy user-selected local images into the extension image folder (image/). Pass taskId only for the character portrait or card image; the first image is recorded as delivered. Copy faction icons separately without taskId.',
     parameters: {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
-      taskId: { type: 'string', description: 'Task ID from the task message. Passing it records the images as delivered so the task can auto-complete.' },
+      taskId: { type: 'string', description: 'Optional task association for the first image. Only matching, open tasks are updated; stale or unrelated tasks do not prevent copying to folder.' },
       images: {
         type: 'array', required: true,
         description: 'Images to copy.',
@@ -499,18 +496,29 @@ export function apply(ctx, config) {
           type: 'object', additionalProperties: false,
           properties: {
             source: { type: 'string', required: true, description: 'Absolute local source path.' },
-            target: { type: 'string', required: true, description: 'Plain file name only, e.g. ts_muou.jpg (no subpaths, no directories).' },
+            target: { type: 'string', required: true, description: 'File name, e.g. ts_muou.jpg; a redundant image/ prefix is accepted. No other directories or traversal.' },
           },
         },
       },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
-        ok: { type: 'boolean', required: true },
+        ok: { type: 'boolean', required: true, description: 'All file copies succeeded. Task registration and archival have separate outcomes.' },
         copied: { type: 'array', items: { type: 'string' } },
         errors: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
-          source: { type: 'string' }, error: { type: 'string', required: true },
+          source: { type: 'string' }, target: { type: 'string' }, error: { type: 'string', required: true },
         } } },
+        files: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+          index: { type: 'integer' }, source: { type: 'string' }, target: { type: 'string' }, ok: { type: 'boolean' }, error: { type: 'string' },
+        } } },
+        copyStatus: { type: 'string', enum: ['success', 'partial', 'failed'] },
+        registration: { type: 'object', additionalProperties: false, properties: {
+          status: { type: 'string', enum: ['registered', 'skipped', 'failed'] }, reason: { type: 'string' }, error: { type: 'string' },
+        } },
+        archive: { type: 'object', additionalProperties: false, properties: {
+          status: { type: 'string', enum: ['success', 'not_needed', 'failed'] }, error: { type: 'string' },
+        } },
+        nextSteps: { type: 'array', items: { type: 'string' } },
         autoCompleted: { type: 'boolean' },
         warning: { type: 'string' },
       } },
@@ -564,7 +572,7 @@ export function apply(ctx, config) {
     description: 'Copy user-provided local voice mp3 files into the extension audio folder (audio/skill for skill voices, audio/die for death voices). NEVER copies into the game core audio directory. Pass taskId (plus skill for skill voices) to record delivery so the task can auto-complete.',
     parameters: {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
-      taskId: { type: 'string', description: 'Task ID from the task message. Passing it records delivery so the task can auto-complete.' },
+      taskId: { type: 'string', description: 'Optional task association. Only matching, open tasks are updated; stale or unrelated tasks do not prevent copying to folder.' },
       audios: {
         type: 'array', required: true,
         description: 'Voice files to copy. One entry per mp3; a skill may have any number of them.',
@@ -572,7 +580,7 @@ export function apply(ctx, config) {
           type: 'object', additionalProperties: false,
           properties: {
             source: { type: 'string', required: true, description: 'Absolute local source path (.mp3).' },
-            target: { type: 'string', required: true, description: 'audio/ relative path: skill/<skillId><n>.mp3 (n = 1,2,3… matching the audio count in skill code) or die/<characterId><n>.mp3. No other directories, no ..' },
+            target: { type: 'string', required: true, description: 'audio/ relative path: skill/<skillId><n>.mp3 (n = 1,2,3… matching the audio count in skill code) or die/<characterId><n>.mp3. One redundant audio/ prefix is accepted; no other directories or traversal.' },
             skill: { type: 'string', description: 'For skill/ targets: the skill display name from the task message (records delivery to that skill). die/ targets do not need it.' },
           },
         },
@@ -580,19 +588,25 @@ export function apply(ctx, config) {
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
-        ok: { type: 'boolean', required: true },
+        ok: { type: 'boolean', required: true, description: 'All file copies succeeded. Task registration and archival have separate outcomes.' },
         copied: { type: 'array', items: { type: 'string' } },
         errors: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
-          source: { type: 'string' }, error: { type: 'string', required: true },
+          source: { type: 'string' }, target: { type: 'string' }, error: { type: 'string', required: true },
         } } },
+        files: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
+          index: { type: 'integer' }, source: { type: 'string' }, target: { type: 'string' }, ok: { type: 'boolean' }, error: { type: 'string' },
+        } } },
+        copyStatus: { type: 'string', enum: ['success', 'partial', 'failed'] },
+        registration: { type: 'object', additionalProperties: false, properties: {
+          status: { type: 'string', enum: ['registered', 'skipped', 'failed'] }, reason: { type: 'string' }, error: { type: 'string' },
+        } },
+        archive: { type: 'object', additionalProperties: false, properties: {
+          status: { type: 'string', enum: ['success', 'not_needed', 'failed'] }, error: { type: 'string' },
+        } },
+        nextSteps: { type: 'array', items: { type: 'string' } },
         autoCompleted: { type: 'boolean' },
       } },
-      render: (_args, value) => [{
-        type: 'text',
-        text: value.ok
-          ? `已复制 ${value.copied.length} 个配音到扩展包 audio/ 目录。${value.autoCompleted ? '任务已自动完成并归档,无需再调用 noname_skills_written。' : ''}`
-          : `配音复制失败: ${(value.errors || []).map((e) => e.error).join('; ')}`,
-      }],
+      render: (args, value) => renderAudioCopy(args, value),
     },
     async execute(args) {
       if (!active) return { ok: false, errors: [{ error: '未配置 nonameDir,无法复制配音。' }] }
@@ -942,7 +956,7 @@ export function apply(ctx, config) {
           const fileName = String(body.fileName || '').trim() || src.split(/[\\/]/).pop() || ''
           const result = await mediaDelivery.images(nonameDir, dshHomeDir, {
             taskId: body.taskId, folder: body.folder, images: [{ source: src, target: fileName }],
-          })
+          }, { requireTask: true })
           return json(result.ok ? 200 : 400, { ...result, ...(!result.ok ? { error: result.errors.map(e => e.error).join('; ') } : {}) })
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/tasks/audio') {
@@ -955,7 +969,7 @@ export function apply(ctx, config) {
           const result = await mediaDelivery.audios(nonameDir, dshHomeDir, {
             taskId: body.taskId, folder: body.folder,
             audios: [{ source: src, target: String(body.target || '').trim(), skill: body.skill }],
-          })
+          }, { requireTask: true })
           return json(result.ok ? 200 : 400, { ...result, ...(!result.ok ? { error: result.errors.map(e => e.error).join('; ') } : {}) })
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/tasks/delete') {

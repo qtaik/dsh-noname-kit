@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { checkFidelity, assembleBlocks } from '../src/blocks.js'
 import { writeExtension } from '../src/write.js'
+import { resolveWriteContext } from '../src/write-context.js'
 import * as guardModule from '../src/guard.js'
 import { createGeneratedOutputStore, generatedOutputOwner } from '../src/generated-output.js'
 import { createTask, getTask, markSkillsWritten } from '../src/tasks.js'
@@ -109,7 +110,7 @@ try {
   const tools = new Map()
   const host = {
     ctx: { tools: { register(t) { tools.set(t.name, t) } } }, defineTool: (t) => t, active: true, nonameDir: dir, dshHomeDir: dir,
-    writeExtension, recordBackup: async () => {}, getTask, markSkillsWritten,
+    writeExtension, resolveWriteContext, recordBackup: async () => {}, getTask, markSkillsWritten,
     generatedOutputs: createGeneratedOutputStore(), generatedOutputOwner,
   }
   const registerStart = index.indexOf('  const registerDeveloperTools = ')

@@ -3468,6 +3468,28 @@ window.__ModuleLoader__.load({
         if (imageRequest.current || box.imageFor === task.id) return;
         setD({ imageFor: task.id, imageSource: '', imageName: '', imageNameEdited: false, imageErr: '', err: '', msg: '' });
       };
+      var mediaResultMessage = function (task, b, label, icon) {
+        var copied = Array.isArray(b.copied) ? b.copied : [];
+        var copyStatus = b.copyStatus || (b.ok ? 'success' : copied.length ? 'partial' : 'failed');
+        var registration = b.registration || {};
+        var archive = b.archive || {};
+        var messages = [];
+        if (copied.length) messages.push(icon + ' 「' + task.id + '」' + label + '已交付至扩展包: ' + copied.join(', ') + '。');
+        if (copyStatus !== 'success') {
+          var errors = (b.errors || []).map(function (item) { return (item.target || item.source || label) + ': ' + item.error }).join('; ');
+          messages.push((copied.length ? '部分文件复制失败: ' : label + '未交付: ') + (errors || b.error || '复制未成功') + '。');
+        }
+        if (registration.status === 'registered') messages.push('任务已登记。' + (registration.reason || ''));
+        if (registration.status === 'skipped') messages.push('任务登记已跳过: ' + (registration.reason || '本次操作不适用') + '。');
+        if (registration.status === 'failed') messages.push('任务登记失败: ' + (registration.error || registration.reason || '原因未知') + '。');
+        if (b.autoCompleted) messages.push('🎉 任务已自动完成。');
+        if (archive.status === 'success' || (!b.archive && b.archived > 0)) messages.push('已归档。');
+        if (archive.status === 'not_needed') messages.push('本次无需归档。');
+        if (archive.status === 'failed') messages.push('归档失败: ' + (archive.error || '原因未知') + '。');
+        if (copied.length && (copyStatus !== 'success' || registration.status === 'failed' || registration.status === 'skipped' || archive.status === 'failed')) messages.push('已交付文件无需重新复制。');
+        if (Array.isArray(b.nextSteps) && b.nextSteps.length) messages.push('下一步: ' + b.nextSteps.join('；'));
+        return messages.join(' ') || label + '操作结果未确认，请刷新核对。';
+      };
       var submitImage = function (task, ev) {
         if (ev) ev.preventDefault();
         if (imageRequest.current) return;
@@ -3484,8 +3506,11 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ taskId: task.id, folder: task.folder, source: source, fileName: fileName }),
           });
         }).then(function (r) { return r.json() }).then(function (b) {
-          if (!b.ok) throw new Error(b.error || '补图失败');
-          setD({ imageBusy: false, imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageErr: '', msg: '📷 「' + task.id + '」图片已复制进扩展包: ' + (b.copied || []).join(', ') + (b.autoCompleted ? ' —— 🎉 全部确认+图片配音就位,自动完成并归档!' : '') });
+          var delivered = Array.isArray(b.copied) && b.copied.length > 0;
+          var message = mediaResultMessage(task, b, '图片', '📷');
+          setD(delivered
+            ? { imageBusy: false, imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageErr: '', err: '', msg: message }
+            : { imageBusy: false, imageErr: message, msg: '' });
           load();
         }).catch(function (error) {
           setD({ imageBusy: false, imageErr: error && error.message || String(error) });
@@ -3512,8 +3537,9 @@ window.__ModuleLoader__.load({
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ taskId: task.id, folder: task.folder, source: p.trim(), target: t, skill: skill }),
         }).then(function (r) { return r.json() }).then(function (b) {
-          if (!b.ok) { setD({ err: b.error || '补配音失败' }); return }
-          setD({ msg: '🔊 「' + task.id + '」配音已复制进扩展包: ' + (b.copied || []).join(', ') + (b.autoCompleted ? ' —— 🎉 全部确认+图片配音就位,自动完成并归档!' : '') });
+          var delivered = Array.isArray(b.copied) && b.copied.length > 0;
+          var message = mediaResultMessage(task, b, '配音', '🔊');
+          setD({ msg: delivered ? message : '', err: delivered ? '' : message });
           load();
         }, function (error) { setD({ err: error && error.message || String(error) }) });
       };

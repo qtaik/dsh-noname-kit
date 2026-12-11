@@ -7,6 +7,7 @@ import * as fs from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import testPaths from './fixtures/test-paths.cjs'
+import { createMediaDelivery } from '../src/media-delivery.js'
 
 testPaths.requiredSourceRoot()
 const home = await fs.mkdtemp(testPaths.tempPrefix('media-boundaries-'))
@@ -22,6 +23,7 @@ async function media(name) {
 }
 const { copyImages } = await media('images')
 const { copyAudios } = await media('audio')
+const generic = createMediaDelivery({ copyImages, copyAudios })
 const source = join(home, 'source.bin')
 await fs.writeFile(source, 'NEW_MEDIA')
 for (const [name, copy, key, target, components] of [
@@ -63,5 +65,23 @@ for (const [name, copy, key, target] of [['image', copyImages, 'images', 'a.png'
   await fs.symlink(outside, game, process.platform === 'win32' ? 'junction' : 'dir')
   const result = await copy(game, { folder: 'Pack', [key]: [{ source, target }] })
   check(!result.ok && !(await fs.readdir(outside)).length, `${name}: linked game root is rejected before lease or media work`)
+}
+for (const [copy, key, target, canonical] of [
+  [copyImages, 'images', 'image\\art.png', 'art.png'],
+  [copyAudios, 'audios', 'audio\\skill\\voice.mp3', 'skill/voice.mp3'],
+]) {
+  const game = join(home, key + '-normalized')
+  const result = await copy(game, { folder: 'Pack', [key]: [{ source, target }, { source: join(home, 'missing'), target: canonical.replace('art', 'missing').replace('voice', 'missing') }] })
+  check(!result.ok && result.copied[0] === canonical && result.files[0].index === 0 && result.files[0].ok && !result.files[1].ok, key + ': prefix normalization retains indexed partial-success receipts')
+  const throughService = await generic[key](game, home, { folder: 'Pack', [key]: [{ source, target }] })
+  check(throughService.ok && throughService.copied[0] === canonical, key + ': generic service and real transport accept exactly one known prefix')
+  const duplicate = await copy(game, { folder: 'Pack', [key]: [{ source, target }, { source, target: canonical.toUpperCase() }] })
+  check(!duplicate.ok && !duplicate.copied.length && duplicate.files.every(file => !file.ok), key + ': ambiguous duplicate targets are refused before either overwrite')
+  for (const bad of key === 'images' ? ['image/../escape.png', '../escape.png', 'image/image/art.png', 'C:/art.png'] : ['audio/../voice.mp3', 'audio/skill/../voice.mp3', 'audio/audio/skill/voice.mp3', 'C:/skill/voice.mp3']) {
+    const refused = await copy(game, { folder: 'Pack', [key]: [{ source, target: bad }] })
+    check(!refused.ok && !refused.copied.length, key + ': unsafe or ambiguous target still refused: ' + bad)
+    const throughService = await generic[key](game, home, { folder: 'Pack', [key]: [{ source, target: bad }] })
+    check(!throughService.ok && !throughService.copied.length, key + ': generic service cannot normalize twice to bypass rejection: ' + bad)
+  }
 }
 console.log(JSON.stringify({ passed, failed: 0, fixture: home }))

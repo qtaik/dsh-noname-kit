@@ -3,6 +3,7 @@
  * 源文件必须存在；目标只接受配音子目录中的 MP3 文件名，并检查路径范围。
  */
 import { stat } from 'node:fs/promises'
+import { normalizeMediaTarget } from './media-input.js'
 import { copyMediaFile } from './media-file.js'
 import { join } from 'node:path'
 import { safeFolderPath, assertNoLinkPath } from './write.js'
@@ -30,11 +31,13 @@ async function copyAudiosInner(nonameDir, { folder, audios }) {
   }
   const audioDir = join(root, 'audio')
   const copied = []
-  const errors = []
-  for (const item of audios) {
+  const errors = [], files = []
+  const targets = audios.map(item => normalizeMediaTarget(item?.target, 'audio'))
+  for (const [index, item] of audios.entries()) {
     try {
       const source = String(item.source || '')
-      const target = String(item.target || '')
+      const target = targets[index]
+      if (targets.filter(other => other.toLowerCase() === target.toLowerCase()).length > 1) throw new Error('同一批次含重复目标文件，请先明确每个目标的唯一来源。')
       if (!/^(skill|die)[/\\][\w\u4e00-\u9fff-]+\.mp3$/i.test(target)) {
         throw new Error(`目标路径「${target}」不合法:必须是 skill/或die/ 开头 + 纯文件名(.mp3),如 skill/my_skill1.mp3 或 die/my_general.mp3`)
       }
@@ -42,12 +45,15 @@ async function copyAudiosInner(nonameDir, { folder, audios }) {
       await stat(source)
       const dest = join(audioDir, ...target.split(/[\\/]/))
       await copyMediaFile(source, dest)
-      copied.push(target.replace(/\\/g, '/'))
+      copied.push(target)
+      files.push({ index, source, target, ok: true })
     } catch (error) {
-      errors.push({ source: item.source, error: error.message })
+      const failed = { index, source: String(item?.source || ''), target: String(item?.target || ''), error: error.message }
+      errors.push({ source: failed.source, target: failed.target, error: failed.error })
+      files.push({ ...failed, ok: false })
     }
   }
-  return { ok: errors.length === 0, copied, errors }
+  return { ok: errors.length === 0, copied, errors, files }
 }
 
 /**
