@@ -15,11 +15,9 @@ const COMPOSITION_FILE = 'agent.cordis.yml'
 /**
  * 宿主是否提供声明式 preset 机制(存在 @deepseek-ai/dsh-agent-preset 包)。
  *
- * DSH 0.1.7 起 preset 改为 profile YAML 声明(bundle patch 里的
- * @deepseek-ai/dsh-agent-preset 行随插件自动生效,见 cordis.patch.yml),
- * 目录式安装/哈希比对/重装全部不再需要;0.1.6 及以下仍走目录式。
- * 探测"机制是否存在"而非比较版本号:prerelease 与正式版都不用维护清单,
- * 宿主解析 peer 依赖时自然能找到(或找不到)这个包。
+ * 能解析声明式 preset 包时，由 bundle patch 注册，无需复制目录。
+ * 其余宿主使用独立目录副本，并通过内容哈希检测差异。
+ * 按能力探测而非版本号分支，使 prerelease 与正式版使用同一兼容判断。
  */
 export function hostHasDeclarativePreset() {
   try {

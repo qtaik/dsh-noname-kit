@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-/** 59fc9ab audit regressions: authored strings only; never import/evaluate fixture source.
+/** Card analysis regressions: authored strings only; never import/evaluate fixture source.
  * Run with NNK_TEST_ROOT set to a dedicated independent test root and
  * NNK_SOURCE_ROOT set to the source checkout. All checks use folder:null, so no
  * game directory, image inventory, CDE connection, or extension code is touched.
- * Each case catches its own assertion failure to report the full audit surface.
+ * Each case catches its own assertion failure so later cases still run.
  */
 import assert from 'node:assert/strict'
 import testPaths from './fixtures/test-paths.cjs'
@@ -42,9 +42,8 @@ await test('01 Object.assign translations are not asserted absent', async () => 
   noMissingTranslation(await check('', assignedTranslations))
 })
 await test('01 manual kind:card preserves exact source and stays nonblocking', async () => {
-  // The existing style detector requires export at the start of a line. Keep
-  // identical semantics without making this audit depend on that separate issue.
-  const code = assignedTranslations.replace(';export default', ';\nexport default')
+  // Inline module declarations must preserve the exact authored source.
+  const code = assignedTranslations
   const result = await writeExtension(null, { folder: 'Manual', code, writeMode: 'manual', kind: 'card', style: 'module' })
   assert.equal(result.ok, true, JSON.stringify(result.errors))
   assert.equal(result.wrote, false)

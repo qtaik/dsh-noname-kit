@@ -77,7 +77,7 @@
 		}
 		nnk.state.bootStage = "modules-loaded";
 		// 各安装步骤独立运行，单项失败不阻断其余安装或心跳上报。
-		/* Keepalive owns online entry. Legacy reload/autoRejoin hooks stay absent. */
+		/* Keepalive owns online entry; no additional reload/autoRejoin hooks are installed. */
 		nnk.state.bootStage = "inits-done";
 		/* 兼容补丁仅用于独立联机对局窗口；普通游戏保留原生扩展、出牌和技能流程。
 		 * 联机身份仍独立同步，体检与补传仅登记各自的消息类型。 */

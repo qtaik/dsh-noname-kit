@@ -1,4 +1,4 @@
-// Own observation boundaries around the unchanged, original native game.over.
+// Observe native game.over only while its method reference and digest match.
 // These prove a known synchronous terminal dispatch, not global async quiescence.
 export const NATIVE_OVER_SHA256='e0fa13a272b437afdbc460a678670726569cd8b01ad3611e756edba7bef36cda';
 const clone=value=>JSON.parse(JSON.stringify(value));
@@ -8,7 +8,7 @@ const IDENTITY_CALLBACK_SHA256=new Set(['2cd2d24173f420bc96c80018f61663c2634e1fc
 const IDENTITY_METHODS={alive:'2b485433d630e27c52f8ba76b8099aaa263006c819a1b7a403d6460ed34c46d2',population:'bfc3a95415505b3a3ff5bf58be6143352f5fa19d8f99ec20c25ee164bff0cc0e',config:'bff2d5706dcb9f4b795d1effb93ac03225f8734ef37847f034213ee5ed5079f9',popup:'5be57ebafda196fc10de433b51d93cdd351cd061ea060f2803d5cae8935f7566',video:'229dfbb78d60e882f9ef141c4223b44de34fd14f977a544bf1f351e588cfb6e0',div:'1d11523d6ab8aa2a7fd080b3eb43cd11b0937301f2ab9bde7c0862a9a1ade828',refresh:'583361ff9c548907a6727839c86cb754ffc6f6a27c830ec3912c3c80a110b28b',remove:'50249d1a56164c886ba3c88716d02be40f5ff880a613f89a9b3f28fee7d2c03d'};
 const IDENTITY_POPUP='<span style="font-family:xinwei"><span data-nature="fire">主公</span><span data-nature="soil"> vs </span><span data-nature="thunder">内奸</span></span>';
 function nativeDigest(value){if(typeof require!=='function')throw Error('Native digest unavailable');return require('node:crypto').createHash('sha256').update(value).digest('hex');}
-// Only the two reviewed native versions' identical, idempotent avatar restore.
+// Avatar restore requires a supported version and matching callback/method digests.
 // This inspects an already native-dispatched packet; it never executes a callback.
 export function inspectNativeAvatarRestore(env,raw){
  try{
@@ -24,7 +24,7 @@ export function inspectNativeAvatarRestore(env,raw){
 }
 // Ordinary connect Guests do not install mode.game.showIdentity. Its absence is
 // a branch condition, never a callable-method fingerprint. Inspect only this
-// reviewed callback and its actual no-op / null-avatar, broadcast=false popup.
+// digest-matched callback and its actual no-op / null-avatar, broadcast=false popup.
 // Native dispatch remains the sole executor; retained references last one frame.
 export function inspectNativeIdentityReveal(env,raw){
  try{
@@ -58,7 +58,7 @@ export function inspectNativeIdentityReveal(env,raw){
 export function sameNativeIdentityReveal(before,after){
  if(!before||!after||before.kind!==after.kind||before.popup!==after.popup||before.state!==after.state||['game','lib','status','get','ui','window','document','me','zhu','playerMap','Player'].some(key=>before[key]!==after[key])||before.methods.length!==after.methods.length||before.methods.some((method,index)=>method!==after.methods[index])||before.collections.some((row,index)=>row.array!==after.collections[index]?.array||row.players.length!==after.collections[index]?.players.length||row.players.some((player,i)=>player!==after.collections[index].players[i]))||before.records.some((row,index)=>{const next=after.records[index];return !next||row.data!==next.data||['player','node','classes','aliveMethod','identityNode','ai'].some(key=>row[key]!==next[key]);}))return false;
  if(!before.popup)return true;
- // The reviewed popup adds one transient display node, not a settlement dialog.
+ // The popup adds one transient display node, not a settlement dialog.
  const added=after.children.filter(node=>!before.children.includes(node));
  return added.length===1&&after.children.length===before.children.length+1&&before.children.every((node,index)=>after.children.filter(child=>child!==added[0])[index]===node)&&added[0].parentNode===before.window&&added[0].ownerDocument===before.document&&added[0].delete===before.window.delete&&added[0].classList?.contains('damage')===true&&added[0].classList?.contains('damageadded')===true&&added[0].innerHTML===IDENTITY_POPUP&&added[0].dataset?.nature==='soil';
 }

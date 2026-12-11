@@ -123,7 +123,7 @@ export class InitialConnector {
   },controller.signal);
    if(closed){session.end();session=null;throw Error('Late publication retired');}
    const presence=async()=>{if(closed)return;await session.publish(topic,{ts:Date.now()},true);};
-   await presence();if(closed)throw Error('Publication retired');// Refresh within the unchanged 8s discovery window, including a stale retained timestamp.
+   await presence();if(closed)throw Error('Publication retired');// The 5s refresh precedes the 8s discovery deadline, even with a stale retained timestamp.
    timer=setInterval(()=>presence().catch(fail),5000);
    publication=Object.freeze({code:ownCode,publicationEpoch,endAndClearRetained,
     async publishAnswer(id,answer){if(closed||!guestID.test(id))throw Error('Room publication retired or invalid guest');
