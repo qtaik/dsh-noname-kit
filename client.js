@@ -705,6 +705,12 @@ window.__ModuleLoader__.load({
       }
       var set = function (key) { return function (v) { setForm(function (prev) { var next = {}; next[key] = v; return Object.assign({}, prev, next) }) } };
       var patch = function (p) { setForm(function (prev) { return Object.assign({}, prev, p) }) };
+      var entryRequests = React.useRef({ entries: 0, skills: 0 });
+      var invalidateEntries = function () {
+        entryRequests.current.entries++;
+        entryRequests.current.skills++;
+      };
+      React.useEffect(function () { return invalidateEntries }, []);
 
       var mechanismKinds = [
         { value: 'skill-type', text: '技能类型（XX 技）', example: {
@@ -792,10 +798,11 @@ window.__ModuleLoader__.load({
         });
       };
       var switchMode = function (mode) {
+        invalidateEntries();
         // 🎲 mode 类型两种目标都支持:新建 = 从零生成模式;编辑 = 修改已生成的模式包
         var goal = (form.type === 'mode' && mode === 'edit') ? 'edit' : 'create';
         patch(Object.assign({ mode: mode, goal: goal, err: '', currentInfo: '', usedIds: [], notes: [],
-          entryId: '', entryList: [], entrySkills: [], pickedSkills: [], editNotes: '', addSkills: false,
+          entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
           skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (mode === 'edit' && form.extList.length === 0 && !form.extLoading) loadExtensionFolders();
       };
@@ -803,12 +810,14 @@ window.__ModuleLoader__.load({
       // 「编辑已有武将/卡牌」:列出目标包内条目(锚点/无锚老包通吃)。
       // 只接收与当前包、类型和条目匹配的响应，避免切换后被迟到响应覆盖。
       var loadEntries = function (folder, kind) {
+        var request = ++entryRequests.current.entries;
+        var mode = form.mode;
         // 自定义模式没有条目下拉。/entries 只支持武将和卡牌。
         if (!folder || (kind !== 'character' && kind !== 'card')) { patch({ entryList: [], entryId: '', entryLoading: false, entrySkills: [], pickedSkills: [] }); return }
         patch({ entryLoading: true });
         fetch('/noname-kit-api/entries?folder=' + encodeURIComponent(folder) + '&kind=' + kind).then(function (r) { return r.json() }).then(function (b) {
           setForm(function (prev) {
-            if (prev.folder !== folder || prev.type !== kind || prev.goal !== 'edit') return prev; // 该响应已过期
+            if (request !== entryRequests.current.entries || prev.mode !== mode || prev.folder !== folder || prev.type !== kind || prev.goal !== 'edit') return prev; // 该响应已过期
             return Object.assign({}, prev, {
               entryLoading: false,
               entryList: b.ok ? (b.entries || []) : [],
@@ -819,30 +828,33 @@ window.__ModuleLoader__.load({
           });
         }, function () {
           setForm(function (prev) {
-            if (prev.folder !== folder || prev.type !== kind || prev.goal !== 'edit') return prev;
+            if (request !== entryRequests.current.entries || prev.mode !== mode || prev.folder !== folder || prev.type !== kind || prev.goal !== 'edit') return prev;
             return Object.assign({}, prev, { entryLoading: false, entryList: [], entryId: '', entrySkills: [], pickedSkills: [], currentInfo: '❌ 条目列表加载失败' });
           });
         });
       };
 
       // 选中条目后:拉取该武将/卡牌 skills 数组里的技能(勾选候选)
-      // 守卫同 loadEntries:响应回来时条目已不是它,就整条丢弃
+      // 序号与完整编辑目标共同校验，切走再切回同一条目也不接受旧响应。
       var loadEntrySkills = function (folder, entryId) {
+        var request = ++entryRequests.current.skills;
+        var kind = form.type, mode = form.mode, goal = form.goal;
         patch({ entrySkillsLoading: true });
         fetch('/noname-kit-api/entry-skills?folder=' + encodeURIComponent(folder) + '&id=' + encodeURIComponent(entryId)).then(function (r) { return r.json() }).then(function (b) {
           setForm(function (prev) {
-            if (prev.entryId !== entryId) return prev; // 该响应已过期
+            if (request !== entryRequests.current.skills || prev.folder !== folder || prev.type !== kind || prev.mode !== mode || prev.goal !== goal || goal !== 'edit' || prev.entryId !== entryId) return prev; // 该响应已过期
             return Object.assign({}, prev, { entrySkillsLoading: false, entrySkills: b.ok ? (b.skills || []) : [], pickedSkills: [] });
           });
         }, function () {
           setForm(function (prev) {
-            if (prev.entryId !== entryId) return prev;
+            if (request !== entryRequests.current.skills || prev.folder !== folder || prev.type !== kind || prev.mode !== mode || prev.goal !== goal || goal !== 'edit' || prev.entryId !== entryId) return prev;
             return Object.assign({}, prev, { entrySkillsLoading: false, entrySkills: [], pickedSkills: [] });
           });
         });
       };
 
       var pickEntry = function (id) {
+        entryRequests.current.skills++;
         // 清空条目不会发起新请求，因此同时清除技能加载状态。
         setForm(function (prev) { return Object.assign({}, prev, { entryId: id, pickedSkills: [], entrySkills: [], editNotes: '', entrySkillsLoading: false }) });
         if (id) loadEntrySkills(form.folder, id);
@@ -858,21 +870,24 @@ window.__ModuleLoader__.load({
       };
 
       var switchGoal = function (goal) {
-        patch(Object.assign({ goal: goal, entryId: '', err: '', currentInfo: '', entrySkills: [], pickedSkills: [], editNotes: '' },
+        invalidateEntries();
+        patch(Object.assign({ goal: goal, entryId: '', err: '', currentInfo: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '' },
           form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (goal === 'edit') loadEntries(form.folder, form.type);
       };
 
       var switchType = function (t) {
+        invalidateEntries();
         // 🎲 mode 在编辑模式下目标恒为「编辑已有」(修改已生成的模式包)
-        var patchBody = { type: t, entryId: '', entrySkills: [], pickedSkills: [], editNotes: '', addSkills: false };
+        var patchBody = { type: t, entryId: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false };
         if (t === 'mode' && form.mode === 'edit' && form.goal !== 'edit') patchBody.goal = 'edit';
         setForm(function (prev) { return Object.assign({}, prev, patchBody) });
         if (form.mode === 'edit' && form.goal === 'edit') loadEntries(form.folder, t);
       };
 
       var pickExisting = function (folder) {
-        patch(Object.assign({ folder: folder, currentInfo: '', usedIds: [], entryId: '', entryList: [], entrySkills: [], pickedSkills: [], editNotes: '', addSkills: false,
+        invalidateEntries();
+        patch(Object.assign({ folder: folder, currentInfo: '', usedIds: [], entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
           skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (!folder) return;
         if (form.goal === 'edit') loadEntries(folder, form.type);
@@ -1071,7 +1086,7 @@ window.__ModuleLoader__.load({
           dispatch.check();
           return fetch('/noname-kit-api/tasks', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, pile: pile, skills: skills, image: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
+            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
           }).then(function (r) { return r.json() }).then(function (reg) {
             if (!reg.ok) throw new Error(reg.error || '任务注册失败');
             registeredTaskId = taskId;
@@ -3357,10 +3372,10 @@ window.__ModuleLoader__.load({
     };
 
     /**
-     * 读「当前打开会话」的 id,兼容新旧两版 DSH(上游 0.1.6 起旧版字段被移除):
-     * 1) uiSession.adapter.current.getSnapshot().key —— 两版都在的 UI 层读法,首选;
-     * 2) sessions.list.getSnapshot().current —— 旧版专用,0.1.6 起读不到;
-     * 3) sessions.list.getSnapshot().byId 里 retainedBy.mainView > 0 —— 新版官方姿势。
+     * 依次读取当前打开会话的 id:
+     * 1) 优先使用 uiSession.adapter.current.getSnapshot().key;
+     * 2) 回退到 sessions.list.getSnapshot().current;
+     * 3) 再查 byId 中 retainedBy.mainView > 0 的会话。
      * 任一步形状不对就跳下一步;全失败返回 null,调用方走「没有会话」提示。
      */
     function readCurrentSessionId(sessions, uiSession) {
@@ -3546,7 +3561,7 @@ window.__ModuleLoader__.load({
         var skills = Array.isArray(task.skills) ? task.skills : [];
         var confirmed = skills.filter(function (s) { return s.status === 'confirmed' }).length;
         var warn = [];
-        if (!task.image && task.type !== 'mode' && task.type !== 'mechanic' && !task.target) warn.push('未登记图片');
+        if (!task.imageFile && task.type !== 'mode' && task.type !== 'mechanic' && !task.target) warn.push('未登记图片');
         if (skills.length && confirmed < skills.length) warn.push((task.type === 'mechanic' ? '机制确认 ' : '技能确认 ') + confirmed + '/' + skills.length);
         if (audioNeed(task)) warn.push('有已登记未交付的配音');
         if (warn.length && !window.confirm('「' + task.id + '」' + warn.join('、') + '。\n确定标记整个任务完成、同时确认全部子项吗？')) return;
@@ -3610,13 +3625,14 @@ window.__ModuleLoader__.load({
             h('b', null, task.id)
           ),
           h('div', { className: 'nnk-taskmeta' }, e('span', 'nnk-ui-text', '📂 '), task.folder + ' · 返工 ' + task.rounds + ' 轮 · ' + fmt(task.updatedAt)),
+          task.imageFile ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, '📷 已交付图片: ' + task.imageFile) : null,
           skills.length
-            ? e('div', 'nnk-taskmeta nnk-ui-text', (isMechanicTask ? '机制确认进度: ' : isModeTask ? '规则确认进度: ' : '技能确认进度: ') + skills.filter(function (s) { return s.status === 'confirmed' }).length + '/' + skills.length + (isModeTask ? ' · 模式任务:不涉及图片' : (needsImage && !task.image ? (task.target ? ' · 编辑任务:不涉及图片' : ' · 📷 缺图片(不登记图片不会自动完成)') : '')) + (audioNeed(task) ? ' · 🔊 缺配音(已登记的配音复制齐才会自动完成)' : ''))
+            ? e('div', 'nnk-taskmeta nnk-ui-text', (isMechanicTask ? '机制确认进度: ' : isModeTask ? '规则确认进度: ' : '技能确认进度: ') + skills.filter(function (s) { return s.status === 'confirmed' }).length + '/' + skills.length + (isModeTask ? ' · 模式任务:不涉及图片' : (needsImage && !task.imageFile ? (task.target ? ' · 编辑任务:不涉及图片' : ' · 📷 缺图片(不登记图片不会自动完成)') : '')) + (audioNeed(task) ? ' · 🔊 缺配音(已登记的配音复制齐才会自动完成)' : ''))
             : null,
           h('div', { className: 'nnk-task-actions' },
             h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: expanded ? null : task.id, fbFor: null, msg: '' }) } }, expanded ? '收起' : (isMechanicTask ? '展开机制' : skills.length ? '展开技能树' : '展开')),
             !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: task.id, fbFor: fbTarget && !fbTarget.skill ? null : { id: task.id, skill: '' }, issue: '', msg: '' }) } }, '🔁 反馈') : null,
-            !isDoneSection && !task.image && needsImage ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy, onClick: function () { addImage(task) } }, '📷 补图') : null,
+            !isDoneSection && !task.imageFile && needsImage ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy, onClick: function () { addImage(task) } }, '📷 补图') : null,
             !isDoneSection && audioNeed(task) ? h('button', { className: 'nnk-smallbtn', onClick: function () { addAudio(task) } }, '🔊 补配音') : null,
             !isDoneSection ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy && box.imageFor === task.id, onClick: function () { markDone(task) } }, '✅ 标记完成') : null,
             isDoneSection ? h('button', { className: 'nnk-smallbtn', title: '回到进行中:可补图/补配音或重新确认后再次收口' , onClick: function () { reopenTask(task) } }, '🔁 重开') : null,

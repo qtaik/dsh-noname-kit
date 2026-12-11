@@ -6,6 +6,7 @@
  * 结构规则来自官方教程与实战:全角标点、name 一致性、translate
  * 补齐、enable 技的 ai 字段、新旧写法混用。
  */
+import { createRequire } from 'node:module'
 import { STRUCTURAL_NAMES, findAllSections, sectionProperties } from './blocks.js'
 import { isEntryId } from './entry-id.js'
 import { sourceStructure } from './module-parser.js'
@@ -84,11 +85,22 @@ function scanFullwidth(code) {
   return found
 }
 
+const { parse } = createRequire(import.meta.url)('acorn')
+
 function detectStyle(code) {
   const mask = buildCodeMask(code)
-  const hasCodeMatch = (pattern) => [...code.matchAll(pattern)].some(m => !mask[m.index + m[0].search(/\S/)])
-  const classic = hasCodeMatch(/\bgame\s*\.\s*import\s*\(\s*['"]extension['"]/g)
-  const module = hasCodeMatch(/(?:^|\n)[ \t]*(?:import(?=\s|['"{*])|export(?=\s|[{*]))/g)
+  const classic = [...code.matchAll(/\bgame\s*\.\s*import\s*\(\s*['"]extension['"]/g)].some(m => !mask[m.index])
+  let module = false
+  // 与模块解析器使用相同语法选项；声明可位于同行任意位置，文本和注释不算声明。
+  try {
+    const options = { ecmaVersion: 'latest', allowHashBang: true }
+    const ast = parse(code, { ...options, sourceType: 'module' })
+    module = ast.body.some(node => node.type === 'ImportDeclaration' || node.type.startsWith('Export'))
+    if (!module) {
+      // import.meta、顶层 await 等也只能按模块解析；普通脚本不会因此被升级。
+      try { parse(code, { ...options, sourceType: 'script' }) } catch { module = true }
+    }
+  } catch { /* 语法错误由选定格式的编译门禁报告。 */ }
   return { classic, module }
 }
 
@@ -150,7 +162,7 @@ export function collectDefinedIds(code, options = {}) {
  * 校验一份无名杀扩展代码。
  * @param {object} input
  * @param {string} input.code - 扩展代码全文。
- * @param {'classic'|'module'} input.style - 用户选定的写法。
+ * @param {'classic'|'module'} [input.style] - 显式指定时按该格式校验且不自动降级；省略时根据语法探测。
  * @param {'character'|'card'} input.kind - 任务类型。
  * @param {string} [input.folder] - 目标文件夹名(用于 name 一致性检查)。
  * @returns {{ok:boolean, style:string, errors:Array, warnings:Array}}
@@ -164,11 +176,12 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
 
   const detected = detectStyle(code)
   if (detected.classic && detected.module) {
-    errors.push({ message: '检测到 game.import 与 export default 同时存在:老式/新式写法混用会导致扩展无法加载,只能二选一。' })
+    errors.push({ message: '检测到 game.import 扩展注册与 ES Module 语法（静态 import/export、import.meta 或顶层 await）同时存在：老式/新式写法混用会导致扩展无法加载，请按目标包支持的格式统一后重新校验。' })
   }
-  const effective = detected.module ? 'module' : 'classic'
-  if ((style === 'module' && !detected.module) || (style === 'classic' && !detected.classic)) {
-    warnings.push({ message: `你选的是${style === 'module' ? '新版 ES Module' : '老版 game.import'}写法,但代码看起来是${effective === 'module' ? '新式' : '老式'}——请确认。` })
+  const inferred = detected.module ? 'module' : 'classic'
+  const effective = style === 'module' || style === 'classic' ? style : inferred
+  if ((style === 'module' && detected.classic && !detected.module) || (style === 'classic' && detected.module)) {
+    warnings.push({ message: `指定格式是${style === 'module' ? '新版 ES Module' : '老版 game.import'}，但代码使用${inferred === 'module' ? '新式' : '老式'}写法。请按目标包支持的格式修复并重新校验，通过后再交付，不要让用户排查格式问题。` })
   }
 
   const compile = compileCheck(code, effective)

@@ -13,6 +13,8 @@ export const KERNEL_FOLDER = '联机助手'
 export const KERNEL_MANIFEST = '.nnk-kernel.json'
 /** 过期命令从队列移除，避免内核恢复心跳后执行陈旧命令。 */
 const COMMAND_TTL_MS = 60_000
+/** 已下发不等于已应用；持续未获 cfg 确认时每分钟补发，头像拒收从错误到达起冷却。 */
+const SYNC_RETRY_MS = 60_000
 const ONLINE_WINDOW_MS = 3000
 /* 页面重载期间，房间状态保留到宽限期结束。 */
 const ROOM_STATE_GRACE_MS = 30_000
@@ -206,7 +208,26 @@ export function createBridgeSession({ token, syncSource }) {
     commands: [],
     nextCmdId: 1,
   }
-  const lastPushed = {}
+  // 每项分别跟踪宿主排队、已下发待确认；只有 cfg 追平才算应用。
+  const syncing = new Map()
+  const identityErrors = new Set()
+  function clearSync(field) {
+    const attempt = syncing.get(field)
+    if (attempt) session.commands = session.commands.filter(cmd => cmd !== attempt.command)
+    syncing.delete(field)
+  }
+  function reconcile(field, key, matches, action, args, now) {
+    let attempt = syncing.get(field)
+    if (matches || !key) { clearSync(field); return }
+    if (attempt && attempt.key !== key) { clearSync(field); attempt = null }
+    if (attempt) {
+      if (attempt.deliveredAt === null && session.commands.includes(attempt.command)) return
+      if (attempt.deliveredAt !== null && now < attempt.retryAt) return
+      clearSync(field)
+    }
+    const command = api.pushCommand(action, args)
+    syncing.set(field, { key, command, deliveredAt: null, retryAt: null, rejected: false })
+  }
   const api = {
     /** 内核每次轮询调用:收事件、刷新在线状态、吐出到期命令。 */
     poll(payload) {
@@ -223,38 +244,38 @@ export function createBridgeSession({ token, syncSource }) {
       if (typeof payload?.kernel?.role === 'string') session.role = payload.kernel.role
       session.state = payload?.state ?? session.state
       session.cfg = payload?.cfg ?? session.cfg
-      /* 配置离线补发:同一个值只补一次,内核应用后 cfg 追平即不再发 */
-      let want = null
-      try { want = typeof syncSource === 'function' ? syncSource() : null } catch { want = null }
-      if (want && payload?.cfg) {
-        const id = want.identity
-        if (id) {
-          const key = 'id:' + JSON.stringify(id)
-          const nameOk = String(payload.cfg.onlineName || '') === String(id.name || '')
-          const avatarOk = String(payload.cfg.onlineAvatar || '') === String(id.avatar || '')
-          if ((!nameOk || !avatarOk) && lastPushed.identity !== key) {
-            lastPushed.identity = key
-            api.pushCommand('set_identity', { name: String(id.name || ''), avatar: String(id.avatar || '') })
-          }
-        }
-        const url = String(want.mqttUrl || '')
-        if (url && String(payload.cfg.mqttUrl || '') !== url && lastPushed.mqttUrl !== url) {
-          lastPushed.mqttUrl = url
-          api.pushCommand('set_config', { key: 'mqttUrl', value: url })
-        }
-      }
+      const now = Date.now()
+      // 先淘汰过期命令，再核对同步状态，容量恢复的这一拍即可重建补发。
+      session.commands = session.commands.filter(cmd => now - cmd.createdAt <= COMMAND_TTL_MS)
       for (const ev of payload?.events || []) {
-        /* 人物标识被内核拒收时解除单次补送锁；以 60 秒冷却重试，等待对应武将或扩展加载。 */
-        if (ev && ev.type === 'error' && typeof ev.message === 'string' && ev.message.indexOf('头像武将') >= 0) {
-          if (!lastPushed.identityRetryAt || Date.now() - lastPushed.identityRetryAt > 60_000) {
-            lastPushed.identityRetryAt = Date.now()
-            lastPushed.identity = undefined
+        // 内核 emit 将错误放在 data；兼容顶层 message，但不靠第二次错误触发重试。
+        const message = ev?.data?.message ?? ev?.message
+        if (ev?.type === 'error' && typeof message === 'string' && message.includes('头像武将')) {
+          const eventKey = JSON.stringify([ev.seq, ev.ts, message])
+          const attempt = syncing.get('identity')
+          if (!identityErrors.has(eventKey) && attempt?.deliveredAt != null && !attempt.rejected
+            && (!Number.isFinite(ev.ts) || ev.ts >= attempt.deliveredAt)) {
+            attempt.rejected = true
+            attempt.retryAt = now + SYNC_RETRY_MS
           }
+          identityErrors.add(eventKey)
+          if (identityErrors.size > 200) identityErrors.delete(identityErrors.values().next().value)
         }
         appendBridgeEvent(session.events, ev)
       }
       if (session.events.length > 200) session.events.splice(0, session.events.length - 200)
-      const now = Date.now()
+      let want = null
+      try { want = typeof syncSource === 'function' ? syncSource() : null } catch { want = null }
+      if (want && payload?.cfg) {
+        const id = want.identity
+        const name = String(id?.name || ''), avatar = String(id?.avatar || '')
+        reconcile('identity', id ? JSON.stringify([name, avatar]) : null,
+          String(payload.cfg.onlineName || '') === name && String(payload.cfg.onlineAvatar || '') === avatar,
+          'set_identity', { name, avatar }, now)
+        const url = String(want.mqttUrl || '')
+        reconcile('mqttUrl', url, String(payload.cfg.mqttUrl || '') === url,
+          'set_config', { key: 'mqttUrl', value: url }, now)
+      }
       const due = []
       const requestedCapacity = payload?.commandCapacity
       const capacity = requestedCapacity === undefined ? Infinity : Number.isSafeInteger(requestedCapacity) && requestedCapacity >= 0 && requestedCapacity <= 64 ? requestedCapacity : 0
@@ -262,6 +283,11 @@ export function createBridgeSession({ token, syncSource }) {
         if (now - cmd.createdAt > COMMAND_TTL_MS) return false
         if (due.length >= capacity) return true
         due.push(cmd)
+        for (const attempt of syncing.values()) {
+          if (attempt.command !== cmd) continue
+          attempt.deliveredAt = now
+          attempt.retryAt = now + SYNC_RETRY_MS
+        }
         return false
       })
       return { commands: due }
