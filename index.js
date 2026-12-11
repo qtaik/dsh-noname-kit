@@ -22,8 +22,9 @@ import { readHistory, archiveTask, listExtensionHistories, recordBackup, deleteN
 import { copyImages } from './src/images.js'
 import { copyVideos } from './src/videos.js'
 import { listExtensionFolders } from './src/detect.js'
-import { copyAudios, audioTargetKind } from './src/audio.js'
-import { createTask, validateTaskMechanics, listTasks, skillFeedback, markSkillsWritten, setSkillStatus, setTaskImage, setSkillAudioFiles, setDieAudioFiles, completeById, deleteTask, reopenTask, getTask } from './src/tasks.js'
+import { copyAudios } from './src/audio.js'
+import { createMediaDelivery, mediaToolResult } from './src/media-delivery.js'
+import { createTask, validateTaskMechanics, listTasks, skillFeedback, markSkillsWritten, setSkillStatus, setTaskImage, setSkillAudioFiles, setDieAudioFiles, withTaskMediaLock, completeById, deleteTask, reopenTask, getTask } from './src/tasks.js'
 import { bundledPresetDir, hostHasDeclarativePreset, installPreset, presetDirOf, presetStatus } from './src/preset.js'
 import { bundledKernelVersion, createBridgeSession, installKernel, bindKernelBridge, bridgeBaseUrl, kernelStatus, kernelRuntimeStatus } from './src/online.js'
 import { cachedUpdate, checkForUpdate, detectInstall, installHint } from './src/update.js'
@@ -39,6 +40,7 @@ import {batchPending, batchStatus, recoverBatch, revokeBatch} from './src/batch.
 const BASH_MAX_OUTPUT_DEFAULT = 64000
 const BASH_MAX_OUTPUT_MIN = 64000
 const BASH_MAX_OUTPUT_MAX = 256000
+const mediaDelivery = createMediaDelivery({ copyImages, copyAudios, withTaskMediaLock, setTaskImage, setSkillAudioFiles, setDieAudioFiles, archiveTask })
 
 function clampBashMaxOutput(v) {
   const n = Number(v)
@@ -128,12 +130,10 @@ export function apply(ctx, config) {
   }
   console.log(`[noname-kit] 加载成功,游戏目录: ${active ? nonameDir : '(未配置或无效,仅生成模式;可在工坊向导里初始化)'}`)
 
-  // 检查插件版本及已安装 preset 的内容哈希。preset 使用独立目录副本，差异由用户在设置页重装；不使用 discovery 无法识别的目录链接。
+  // 声明式宿主由 bundle 提供 preset；目录式宿主按内容哈希检查独立副本。
   const presetDir = presetDirOf(dshHomeDir)
   const bundledDir = bundledPresetDir()
-  // DSH 0.1.7 起 preset 声明在 bundle patch 里(@deepseek-ai/dsh-agent-preset 行,
-  // 见 cordis.patch.yml),随插件加载自动就位——目录式安装/哈希比对/重装全部退役;
-  // 0.1.6 及以下没有该机制,继续走 ~/.dsh/.agent-presets 目录式。
+  // 探测声明式能力而非版本号；不支持声明式的宿主继续使用家目录中的 preset 副本。
   const declarativePreset = hostHasDeclarativePreset()
   const readPresetStatus = () => declarativePreset
     ? { state: 'declarative' }
@@ -518,27 +518,7 @@ export function apply(ctx, config) {
     },
     async execute(args) {
       if (!active) return { ok: false, errors: [{ error: '未配置 nonameDir,无法复制图片。' }] }
-      const result = await copyImages(nonameDir, args)
-      if (result.ok && args.taskId) {
-        // 与工坊补图路由同语义:复制成功 → 登记 image/<名> → 满足条件自动完成+归档
-        const firstTarget = String((args.images && args.images[0] && args.images[0].target) || '').replace(/^image\//, '')
-        let done
-        try { done = await setTaskImage(dshHomeDir, { taskId: args.taskId, image: firstTarget ? 'image/' + firstTarget : '' }) }
-        catch (error) { result.warning = '图片已复制，但任务登记失败：' + error.message; return result }
-        if (!done.ok) {
-          /* 图片复制成功但任务登记失败时返回明确错误，避免将未登记的图片报告为完整交付。 */
-          result.warning = `图片已复制,但任务登记失败:${done.error || '未知原因'}——请核对 taskId 是否与任务列表一致`
-        }
-        if (done.autoCompleted) {
-          result.autoCompleted = true
-          await archiveTask(nonameDir, {
-            folder: args.folder, taskId: args.taskId, kind: done.task.type,
-            summary: '全部技能确认无误(AI 复图后自动完成)', rounds: done.task.rounds,
-            notes: done.task.notes,
-          }).catch(() => ({ totalTasks: 0 }))
-        }
-      }
-      return result
+      return mediaToolResult(await mediaDelivery.images(nonameDir, dshHomeDir, args))
     },
   }))
 
@@ -616,58 +596,7 @@ export function apply(ctx, config) {
     },
     async execute(args) {
       if (!active) return { ok: false, errors: [{ error: '未配置 nonameDir,无法复制配音。' }] }
-      const result = await copyAudios(nonameDir, args)
-      if (result.ok && args.taskId) {
-        // 按 target 目录分流登记:skill/ → 对应技能(需 skill 名),die/ → 任务级。
-        // 任一 setter 触发自动完成即记下任务、循环后归档一次——后续 setter 对已
-        // done 的任务返回 autoCompleted=false,不能让它覆盖完成信号。
-        const bySkill = new Map()
-        const dieFiles = []
-        const invalid = []
-        for (const item of args.audios || []) {
-          const target = String(item.target || '').replace(/\\/g, '/')
-          const kind = audioTargetKind(target)
-          const skill = String(item.skill || '').trim()
-          if (kind === 'skill' && skill) {
-            const list = bySkill.get(skill) || []
-            list.push(target)
-            bySkill.set(skill, list)
-          } else if (kind === 'die') {
-            dieFiles.push(target)
-          } else {
-            invalid.push({ source: item.source, error: kind === 'skill'
-              ? `target「${target}」是技能配音但没带 skill 参数(任务里的技能显示名),该句已复制但交付未登记`
-              : `target「${target}」不是 skill/或die/ 开头,无法归属` })
-          }
-        }
-        let completedTask = null
-        let setterError = null
-        for (const [skill, files] of bySkill) {
-          const r = await setSkillAudioFiles(dshHomeDir, { taskId: args.taskId, skill, files })
-          if (r.ok) { if (r.autoCompleted) completedTask = r.task } else setterError = `${skill}: ${r.error}`
-        }
-        if (dieFiles.length) {
-          const r = await setDieAudioFiles(dshHomeDir, { taskId: args.taskId, files: dieFiles })
-          if (r.ok) { if (r.autoCompleted) completedTask = r.task } else setterError = r.error
-        }
-        if (invalid.length) {
-          result.errors = (result.errors || []).concat(invalid)
-          result.ok = false
-        }
-        if (setterError) {
-          result.errors = (result.errors || []).concat([{ source: '', error: setterError }])
-          result.ok = false
-        }
-        if (completedTask) {
-          result.autoCompleted = true
-          await archiveTask(nonameDir, {
-            folder: args.folder, taskId: args.taskId, kind: completedTask.type,
-            summary: '全部技能确认无误(配音齐后自动完成)', rounds: completedTask.rounds,
-            notes: completedTask.notes,
-          }).catch(() => ({ totalTasks: 0 }))
-        }
-      }
-      return result
+      return mediaToolResult(await mediaDelivery.audios(nonameDir, dshHomeDir, args))
     },
   }))
 
@@ -995,7 +924,7 @@ export function apply(ctx, config) {
             archived = await archiveTask(nonameDir, {
               folder: result.task.folder, taskId: result.task.id, kind: result.task.type,
               /* 仅对需要图片的任务生成缺图提示；模式任务和编辑已有条目的任务豁免图片条件。 */
-              summary: '全部技能确认无误' + ((result.task.image || result.task.type === 'mode' || result.task.type === 'mechanic' || result.task.target) ? '' : '(注意:缺图片)'),
+              summary: '全部技能确认无误' + ((result.task.imageFile || result.task.type === 'mode' || result.task.type === 'mechanic' || result.task.target) ? '' : '(注意:缺图片)'),
               notes: result.task.notes, rounds: result.task.rounds,
             }).catch(() => ({ totalTasks: 0 }))
           }
@@ -1005,57 +934,29 @@ export function apply(ctx, config) {
           // 补图 = 复制文件进扩展包 image/ + 登记进任务(一步到位)
           if (!active) return json(503, { error: 'noname-kit 未配置 nonameDir(或目录无效)' })
           const body = await readBody()
-          const task = await getTask(dshHomeDir, body.taskId)
-          if (!task) return json(404, { ok: false, error: '任务不存在，请刷新任务列表后重试' })
-          if (task.status !== 'open') return json(400, { ok: false, error: '任务已完成，请先重开任务再补图' })
-          if (task.type === 'mode' || task.type === 'mechanic') return json(400, { ok: false, error: '模式或机制任务不需要补图' })
-          if (body.folder !== task.folder) return json(400, { ok: false, error: '任务扩展目录已变化，请刷新任务列表后重试' })
+          if (!body.taskId) return json(400, { ok: false, error: '缺少 taskId' })
+          // This read preserves the API's 404; the lock repeats all checks before copying.
+          if (!(await getTask(dshHomeDir, body.taskId))) return json(404, { ok: false, error: '任务不存在，请刷新任务列表后重试' })
           const src = String(body.source || '').trim()
           if (!src) return json(400, { ok: false, error: '图片本地路径为空' })
           const fileName = String(body.fileName || '').trim() || src.split(/[\\/]/).pop() || ''
-          const copy = await copyImages(nonameDir, { folder: body.folder, images: [{ source: src, target: fileName }] })
-          if (!copy.ok) return json(400, { ok: false, error: copy.errors.map((e) => e.error).join('; ') })
-          const result = await setTaskImage(dshHomeDir, { taskId: body.taskId, image: 'image/' + fileName })
-          if (!result.ok) return json(400, result)
-          let archived = { totalTasks: 0 }
-          if (result.autoCompleted) {
-            archived = await archiveTask(nonameDir, {
-              folder: result.task.folder, taskId: result.task.id, kind: result.task.type,
-              summary: '全部技能确认无误(补图后自动完成)', rounds: result.task.rounds,
-              notes: result.task.notes,
-            }).catch(() => ({ totalTasks: 0 }))
-          }
-          return json(200, { ok: true, autoCompleted: result.autoCompleted, task: result.task, copied: copy.copied, archived: archived.totalTasks })
+          const result = await mediaDelivery.images(nonameDir, dshHomeDir, {
+            taskId: body.taskId, folder: body.folder, images: [{ source: src, target: fileName }],
+          })
+          return json(result.ok ? 200 : 400, { ...result, ...(!result.ok ? { error: result.errors.map(e => e.error).join('; ') } : {}) })
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/tasks/audio') {
-          // 补配音 = 复制 mp3 进扩展包 audio/ + 登记进任务(一步到位)。
-          // target 必须带 skill/或die/ 前缀(client 负责拼);skill/ 时 body.skill
-          // 指定归属技能(任务里的技能显示名),die/ 登记到任务级。
+          // Both routes share the tool preflight and keep registration inside the task lock.
           if (!active) return json(503, { error: 'noname-kit 未配置 nonameDir(或目录无效)' })
           const body = await readBody()
+          if (!body.taskId) return json(400, { ok: false, error: '缺少 taskId' })
           const src = String(body.source || '').trim()
-          const target = String(body.target || '').trim()
           if (!src) return json(400, { ok: false, error: '配音本地路径为空' })
-          const kind = audioTargetKind(target)
-          if (!kind) return json(400, { ok: false, error: '目标必须是 skill/文件名.mp3 或 die/文件名.mp3' })
-          if (kind === 'skill' && !String(body.skill || '').trim()) {
-            return json(400, { ok: false, error: '技能配音(skill/)需要指定归属技能(skill = 任务里的技能显示名)' })
-          }
-          const copy = await copyAudios(nonameDir, { folder: body.folder, audios: [{ source: src, target }] })
-          if (!copy.ok) return json(400, { ok: false, error: copy.errors.map((e) => e.error).join('; ') })
-          const result = kind === 'skill'
-            ? await setSkillAudioFiles(dshHomeDir, { taskId: body.taskId, skill: body.skill, files: [target] })
-            : await setDieAudioFiles(dshHomeDir, { taskId: body.taskId, files: [target] })
-          if (!result.ok) return json(400, result)
-          let archived = { totalTasks: 0 }
-          if (result.autoCompleted) {
-            archived = await archiveTask(nonameDir, {
-              folder: result.task.folder, taskId: result.task.id, kind: result.task.type,
-              summary: '全部技能确认无误(补配音后自动完成)', rounds: result.task.rounds,
-              notes: result.task.notes,
-            }).catch(() => ({ totalTasks: 0 }))
-          }
-          return json(200, { ok: true, autoCompleted: result.autoCompleted, task: result.task, copied: copy.copied, archived: archived.totalTasks })
+          const result = await mediaDelivery.audios(nonameDir, dshHomeDir, {
+            taskId: body.taskId, folder: body.folder,
+            audios: [{ source: src, target: String(body.target || '').trim(), skill: body.skill }],
+          })
+          return json(result.ok ? 200 : 400, { ...result, ...(!result.ok ? { error: result.errors.map(e => e.error).join('; ') } : {}) })
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/tasks/delete') {
           const body = await readBody()

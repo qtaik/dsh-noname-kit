@@ -2,7 +2,7 @@
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { extRootOf, safeFolderPath } from './write.js'
-import { readJsonSafe, writeJsonAtomicSync } from './store.js'
+import { readJsonSafe, writeJsonAtomicSync, withJsonFileLock } from './store.js'
 
 const HISTORY_FILE = 'noname-kit.history.json'
 
@@ -16,23 +16,27 @@ function folderPath(nonameDir, folder) {
 }
 
 export async function readHistory(nonameDir, folder) {
-  /* 通过 store.js 安全读取历史；JSON 损坏时先保留 .corrupt-<时间戳> 副本，再使用空历史，避免后续保存静默覆盖损坏内容。 */
-  const file = join(folderPath(nonameDir, folder), HISTORY_FILE)
-  const parsed = await readJsonSafe(file, emptyHistory())
-  const history = { ...emptyHistory(), ...parsed }
-  // 旧记录的字段可能不是数组，须先归一才能追加条目。
-  if (!Array.isArray(history.tasks)) history.tasks = []
-  if (!Array.isArray(history.notes)) history.notes = []
-  if (!Array.isArray(history.backups)) history.backups = []
-  return history
+  return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
+    /* 通过 store.js 安全读取历史；JSON 损坏时先保留 .corrupt-<时间戳> 副本，再使用空历史，避免后续保存静默覆盖损坏内容。 */
+    const file = join(folderPath(nonameDir, folder), HISTORY_FILE)
+    const parsed = await readJsonSafe(file, emptyHistory())
+    const history = { ...emptyHistory(), ...parsed }
+    // 旧记录的字段可能不是数组，须先归一才能追加条目。
+    if (!Array.isArray(history.tasks)) history.tasks = []
+    if (!Array.isArray(history.notes)) history.notes = []
+    if (!Array.isArray(history.backups)) history.backups = []
+    return history
+  })
 }
 
 async function updateHistory(nonameDir, folder, mutate) {
-  const full = folderPath(nonameDir, folder)
-  const history = await readHistory(nonameDir, folder)
-  mutate(history)
-  writeJsonAtomicSync(join(full, HISTORY_FILE), history)
-  return history
+  return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
+    const full = folderPath(nonameDir, folder)
+    const history = await readHistory(nonameDir, folder)
+    mutate(history)
+    writeJsonAtomicSync(join(full, HISTORY_FILE), history)
+    return history
+  })
 }
 
 /**
@@ -40,37 +44,39 @@ async function updateHistory(nonameDir, folder, mutate) {
  * 自动归档和手动完成同一任务时，不重复添加记录。
  */
 export async function archiveTask(nonameDir, { folder, taskId, kind, summary, notes, rounds }) {
-  const full = folderPath(nonameDir, folder)
-  const history = await readHistory(nonameDir, folder)
-  let entry = taskId ? history.tasks.find((t) => t.taskId === taskId) : null
-  if (!entry) {
-    entry = {
-      id: 'task-' + Date.now(),
-      taskId: taskId || null,
-      folder,
-      kind: ['card', 'mode', 'mechanic'].includes(kind) ? kind : 'character',
-      summary: '',
-      notes: [],
-      rounds: 1,
-      at: Date.now(),
+  return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
+    const full = folderPath(nonameDir, folder)
+    const history = await readHistory(nonameDir, folder)
+    let entry = taskId ? history.tasks.find((t) => t.taskId === taskId) : null
+    if (!entry) {
+      entry = {
+        id: 'task-' + Date.now(),
+        taskId: taskId || null,
+        folder,
+        kind: ['card', 'mode', 'mechanic'].includes(kind) ? kind : 'character',
+        summary: '',
+        notes: [],
+        rounds: 1,
+        at: Date.now(),
+      }
+      history.tasks.push(entry)
+      if (history.tasks.length > 200) history.tasks = history.tasks.slice(-200)
     }
-    history.tasks.push(entry)
-    if (history.tasks.length > 200) history.tasks = history.tasks.slice(-200)
-  }
-  if (summary) entry.summary = String(summary).slice(0, 2000)
-  entry.rounds = Math.max(entry.rounds || 1, Number(rounds) || 1)
-  if (Array.isArray(notes) && notes.length) {
-    for (const n of notes) {
-      const v = String(n).slice(0, 500)
-      if (v && !history.notes.includes(v)) history.notes.push(v)
-      if (v && !entry.notes.includes(v)) entry.notes.push(v)
+    if (summary) entry.summary = String(summary).slice(0, 2000)
+    entry.rounds = Math.max(entry.rounds || 1, Number(rounds) || 1)
+    if (Array.isArray(notes) && notes.length) {
+      for (const n of notes) {
+        const v = String(n).slice(0, 500)
+        if (v && !history.notes.includes(v)) history.notes.push(v)
+        if (v && !entry.notes.includes(v)) entry.notes.push(v)
+      }
+      if (history.notes.length > 100) history.notes = history.notes.slice(-100)
+      if (entry.notes.length > 20) entry.notes = entry.notes.slice(-20)
     }
-    if (history.notes.length > 100) history.notes = history.notes.slice(-100)
-    if (entry.notes.length > 20) entry.notes = entry.notes.slice(-20)
-  }
-  entry.updatedAt = Date.now()
-  writeJsonAtomicSync(join(full, HISTORY_FILE), history)
-  return { ok: true, task: entry, totalTasks: history.tasks.length }
+    entry.updatedAt = Date.now()
+    writeJsonAtomicSync(join(full, HISTORY_FILE), history)
+    return { ok: true, task: entry, totalTasks: history.tasks.length }
+  })
 }
 
 /** 记录一次写入事件(供备份清单展示)。 */
@@ -105,15 +111,17 @@ export async function pruneBackupRecords(nonameDir, folder, removedFiles) {
 
 /** 删除一条注意点(历史页修剪用;不动 tasks 归档)。 */
 export async function deleteNote(nonameDir, folder, index) {
-  const full = folderPath(nonameDir, folder)
-  const history = await readHistory(nonameDir, folder)
-  /* 删除位置必须是范围内整数；拒绝 NaN 与小数，防止 splice 的索引转换误删其他注意点。 */
-  if (!Number.isInteger(index) || !Array.isArray(history.notes) || index < 0 || index >= history.notes.length) {
-    return { ok: false, error: '注意点不存在' }
-  }
-  history.notes.splice(index, 1)
-  writeJsonAtomicSync(join(full, HISTORY_FILE), history)
-  return { ok: true, noteCount: history.notes.length }
+  return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
+    const full = folderPath(nonameDir, folder)
+    const history = await readHistory(nonameDir, folder)
+    /* 删除位置必须是范围内整数；拒绝 NaN 与小数，防止 splice 的索引转换误删其他注意点。 */
+    if (!Number.isInteger(index) || !Array.isArray(history.notes) || index < 0 || index >= history.notes.length) {
+      return { ok: false, error: '注意点不存在' }
+    }
+    history.notes.splice(index, 1)
+    writeJsonAtomicSync(join(full, HISTORY_FILE), history)
+    return { ok: true, noteCount: history.notes.length }
+  })
 }
 
 /** 列出 extension 目录下所有带历史的扩展(历史面板用)。 */

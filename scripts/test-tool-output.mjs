@@ -6,6 +6,7 @@ import { renderExtensionRead, renderExtensionWrite, renderImageCopy } from '../s
 import { createGeneratedOutputStore, generatedOutputOwner } from '../src/generated-output.js'
 import { registerPresetContext } from '../src/preset-context.js'
 import { validateExtensionCode } from '../src/validate.js'
+import { createMediaDelivery, mediaToolResult } from '../src/media-delivery.js'
 
 let passed = 0
 function check(value, label) { assert.ok(value, label); passed++; console.log('ok', label) }
@@ -48,6 +49,11 @@ const sandbox = {
   async setTaskImage() { if (imageThrows) throw new Error('REGISTER_THROW'); return { ok: false, error: 'REGISTER_FAIL' } },
   async archiveTask() {},
 }
+sandbox.mediaDelivery = createMediaDelivery({
+  ...sandbox,
+  async withTaskMediaLock(_home, _binding, operation) { return operation({ id: 'task', folder: 'Example', type: 'character' }) },
+})
+sandbox.mediaToolResult = mediaToolResult
 function capture(name) {
   let tool
   const from = source.lastIndexOf('ctx.tools.register(defineTool({', source.indexOf("name: '" + name + "'"))
@@ -74,9 +80,10 @@ nextRead = { folder: 'Example', files: [], code: 'READABLE', coverage: { complet
 const notes = await reader.execute({ folder: 'Example', notes: true })
 check(rendered(reader.output.render({}, notes)).includes('READABLE') && notes.notes[0] === 'REAL_NOTE', 'read execution and rendering keep notes alongside source')
 const copied = await images.execute({ folder: 'Example', taskId: 'task', images: [{ target: 'x.jpg' }] })
-check(copied.warning && Object.hasOwn(images.output.schema.properties, 'warning'), 'image registration warning is declared and returned')
+check(!copied.ok && copied.copied[0] === 'x.jpg' && copied.errors[0].error.includes('REGISTER_FAIL'), 'image registration failure is explicit without hiding the copied file')
 imageThrows = true
-check((await images.execute({ folder: 'Example', taskId: 'task', images: [{ target: 'x.jpg' }] })).warning.includes('REGISTER_THROW'), 'image copy success is preserved when task bookkeeping throws')
+const thrownRegistration = await images.execute({ folder: 'Example', taskId: 'task', images: [{ target: 'x.jpg' }] })
+check(!thrownRegistration.ok && thrownRegistration.copied[0] === 'x.jpg' && thrownRegistration.errors[0].error.includes('REGISTER_THROW'), 'image copy metadata is preserved when task bookkeeping throws')
 nextWrite = { ok: true, wrote: true, path: 'Example/extension.js', backup: 'backup/file.js', warnings: [] }
 const recorded = await writer.execute({ folder: 'Example', taskId: 'task' })
 check(recorded.wrote && recorded.warnings[0].message.includes('BACKUP_RECORD_FAIL'), 'backup bookkeeping failure does not turn a successful write into a false failure')

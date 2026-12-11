@@ -28,11 +28,11 @@ try {
     id: '测试包-01', folder: '测试包', type: 'character', title: '木偶',
     charInfo: '群,3体力', pile: { join: false }, idPrefix: 'ts_',
     skills: [{ name: '挥砍', desc: '出杀次数+1' }, { name: '格挡', desc: '受到杀的伤害-1' }],
-    image: 'D:/pic/a.png',
+    imageSource: 'D:/pic/a.png',
   })
   ok(created.ok, '创建武将任务')
   ok(created.task.skills.length === 2 && created.task.skills.every((s) => s.status === 'open'), '两个技能初始均为待实现')
-  ok(created.task.image === 'D:/pic/a.png', '图片登记进任务')
+  ok(created.task.imageSource === 'D:/pic/a.png' && created.task.imageFile === '', '图片源路径登记进任务,不代表已交付')
 
   // ── 2) 重复 ID / 非法 ID ──
   const dup = await tasks.createTask(home, { id: '测试包-01', folder: '测试包', type: 'character', skills: [] })
@@ -54,6 +54,8 @@ try {
   ok(fb.task.feedbacks.length === 1 && fb.task.rounds === 1, '任务级轮次+1 且日志入账')
 
   // ── 5) 逐技能确认 → 全确认+有图 → 自动完成 ──
+  const deliveredImage = await tasks.setTaskImage(home, { taskId: '测试包-01', imageFile: 'image/a.png' })
+  ok(deliveredImage.ok && deliveredImage.task.imageFile === 'image/a.png', '复制后登记图片交付文件')
   const m2 = await tasks.markSkillsWritten(home, { taskId: '测试包-01', skills: ['挥砍', '格挡'] })
   ok(m2.ok, '全部技能重新标记待测试')
   const c1 = await tasks.setSkillStatus(home, { taskId: '测试包-01', skill: '挥砍', status: 'confirmed' })
@@ -68,8 +70,8 @@ try {
   await tasks.markSkillsWritten(home, { taskId: '测试包-02', skills: ['决胜符'] })
   const c3 = await tasks.setSkillStatus(home, { taskId: '测试包-02', skill: '决胜符', status: 'confirmed' })
   ok(c3.ok && !c3.autoCompleted && c3.task.status === 'open', '缺图任务全确认也不自动完成')
-  const img = await tasks.setTaskImage(home, { taskId: '测试包-02', image: 'D:/pic/b.png' })
-  ok(img.ok && img.task.image === 'D:/pic/b.png', '补图写回任务')
+  const img = await tasks.setTaskImage(home, { taskId: '测试包-02', imageFile: 'image/b.png' })
+  ok(img.ok && img.task.imageFile === 'image/b.png', '补图交付文件写回任务')
   ok(img.autoCompleted === true && img.task.status === 'done', '全确认后补图 → 触发自动完成置 done')
 
   // ── 7) 重开:done → open(不动技能/轮次/反馈) ──
@@ -179,7 +181,7 @@ try {
     skills: [{ name: '修改 ts_muouou', desc: '改动要求' }, { name: '裂甲', desc: '新技能' }],
     target: { kind: 'character', id: 'ts_muouou' },
   })
-  ok(editChar.ok && editChar.task.image === '', '编辑任务未登记图片')
+  ok(editChar.ok && editChar.task.imageSource === '' && editChar.task.imageFile === '', '编辑任务未登记图片源路径或交付文件')
   await tasks.markSkillsWritten(home, { taskId: '测试包-09', skills: ['修改 ts_muouou', '裂甲'] })
   const e1 = await tasks.setSkillStatus(home, { taskId: '测试包-09', skill: '修改 ts_muouou', status: 'confirmed' })
   ok(e1.ok && !e1.autoCompleted, '编辑任务:部分确认不触发自动完成')
@@ -259,7 +261,7 @@ try {
       { name: '无配音', desc: '效果' },
     ],
     dieAudios: ['D:/a/die1.mp3', 'D:/a/die2.mp3'],
-    image: 'D:/pic/v.png',
+    imageSource: 'D:/pic/v.png',
   })
   ok(voiced.ok, '创建带配音的武将任务')
   ok(voiced.task.skills[0].audios.length === 3 && voiced.task.skills[0].audioFiles.length === 0, '技能配音源路径登记 3 条,交付为空')
@@ -269,6 +271,8 @@ try {
     skills: [{ name: '普通', desc: '效果', audios: 'D:/x.mp3, , D:/y.mp3;D:/z.mp3' }],
   })
   ok(unvoiced.task.skills[0].audios.length === 3 && unvoiced.task.skills[0].audios[0] === 'D:/x.mp3', '配音路径按逗号/分号拆分并去空')
+  const voicedImage = await tasks.setTaskImage(home, { taskId: '测试包-10', imageFile: 'image/v.png' })
+  ok(voicedImage.ok && voicedImage.task.imageFile === 'image/v.png', '配音任务先登记图片交付文件')
   await tasks.markSkillsWritten(home, { taskId: '测试包-10', skills: ['天罚', '无配音'] })
   await tasks.setSkillStatus(home, { taskId: '测试包-10', skill: '天罚', status: 'confirmed' })
   const c4 = await tasks.setSkillStatus(home, { taskId: '测试包-10', skill: '无配音', status: 'confirmed' })
@@ -287,6 +291,8 @@ try {
   // 老任务兼容:audios 为空数组(或存量任务缺失该字段)时不卡门禁
   const legacy = await tasks.createTask(home, { id: '测试包-12', folder: '测试包', type: 'character', title: '旧任务', skills: [{ name: '老技能', desc: '' }], image: 'D:/pic/old.png' })
   ok(legacy.task.skills[0].audios.length === 0, '未填配音的技能 audios 为空数组')
+  const legacyImage = await tasks.setTaskImage(home, { taskId: '测试包-12', imageFile: 'image/old.png' })
+  ok(legacyImage.ok && legacyImage.task.imageFile === 'image/old.png', '兼容源路径字段的任务仍须登记图片交付文件')
   await tasks.markSkillsWritten(home, { taskId: '测试包-12', skills: ['老技能'] })
   const c5 = await tasks.setSkillStatus(home, { taskId: '测试包-12', skill: '老技能', status: 'confirmed' })
   ok(c5.ok && c5.autoCompleted === true && c5.task.status === 'done', '空 audios 不卡门禁:全确认+有图直接自动完成')
@@ -295,7 +301,7 @@ try {
   const mode = await tasks.createTask(home, {
     id: '测试包-13', folder: '测试包', type: 'mode', title: '季节乱斗',
     modeBrief: '无身份混战大逃杀', modeNum: '5', modeWin: '幸存者胜',
-    modeRules: '季节轮换;准备阶段强制当季效果', image: '', skills: [],
+    modeRules: '季节轮换;准备阶段强制当季效果', imageSource: '', skills: [],
   })
   ok(mode.ok && mode.task.type === 'mode' && mode.task.dynamicSkills === true, 'mode 任务创建:type=mode 且 dynamicSkills 置真')
   ok(mode.task.skills.length === 0 && mode.task.modeBrief === '无身份混战大逃杀' && mode.task.modeRules === '季节轮换;准备阶段强制当季效果', 'mode 任务初始无技能节点,需求四要素留档')

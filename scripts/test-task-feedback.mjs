@@ -58,7 +58,7 @@ async function create(home, extra = {}) {
     id: '反馈任务', folder: '反馈测试包', type: 'character', title: '双技能武将',
     charInfo: '群,4体力', pile: { join: true, entries: '黑桃 7' },
     skills: [{ name: 'A', desc: '甲技能描述' }, { name: 'B', desc: '乙技能描述' }],
-    image: 'fixtures/portrait.png', writeMode: 'manual', ...extra,
+    imageSource: 'fixtures/portrait.png', writeMode: 'manual', ...extra,
   })
   assert.equal(result.ok, true)
   return persisted(home, result.task)
@@ -73,6 +73,9 @@ async function confirm(home, name) {
 
 async function completed(home, extra = {}) {
   await create(home, extra)
+  const image = await tasks.setTaskImage(home, { taskId: '反馈任务', imageFile: 'image/portrait.png' })
+  assert.equal(image.ok, true)
+  await persisted(home, image.task)
   const marked = await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['A', 'B'] })
   assert.equal(marked.ok, true)
   await confirm(home, 'A')
@@ -127,6 +130,9 @@ await test('A 已确认、B 反馈后整组回传；再次反馈 A；保留轮�
     ],
     dieAudios: ['fixtures/die.mp3'],
   })
+  const image = await tasks.setTaskImage(home, { taskId: '反馈任务', imageFile: 'image/portrait.png' })
+  assert.equal(image.ok, true)
+  await persisted(home, image.task)
   await tasks.setSkillAudioFiles(home, { taskId: '反馈任务', skill: 'A', files: ['skill/a1.mp3', 'skill/a2.mp3'] })
   await tasks.setSkillAudioFiles(home, { taskId: '反馈任务', skill: 'B', files: ['skill/b.mp3'] })
   await tasks.setDieAudioFiles(home, { taskId: '反馈任务', files: ['die/hero.mp3'] })
@@ -274,7 +280,7 @@ await test('非法 retestSkills 不改变任何登记文件或动态节点', asy
 
 await test('动态模式新增规则仍保留已有确认，且显式 retest 只重测指定规则', async (home) => {
   await create(home, {
-    type: 'mode', skills: [], image: '', modeBrief: '轮流对战', modeNum: '4',
+    type: 'mode', skills: [], imageSource: '', modeBrief: '轮流对战', modeNum: '4',
     modeWin: '存活到最后', modeRules: '保留既有规则并允许追加规则',
   })
   const initial = await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['规则甲'], notes: ['模式注意事项'] })

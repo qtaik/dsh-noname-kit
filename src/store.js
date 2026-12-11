@@ -1,9 +1,73 @@
 /** 安全读写 JSON 状态文件。写入使用同目录临时文件与 rename；解析失败时将原文件留档为 .corrupt-<时间戳>，再返回空值，保留可恢复内容。 */
 
 import { existsSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, mkdir, open, realpath, unlink } from 'node:fs/promises'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { setTimeout as delay } from 'node:timers/promises'
 import { readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+
+const lockContext = new AsyncLocalStorage()
+const fileQueues = new Map()
+
+async function runLockFrame(key, operation, inherited) {
+  const frame = { active: true, tail: Promise.resolve() }
+  const context = new Map(inherited || [])
+  context.set(key, frame)
+  try { return await lockContext.run(context, operation) }
+  finally {
+    await frame.tail
+    frame.active = false
+  }
+}
+
+/** 锁住完整读改写和相关副作用；同一文件的并列嵌套操作仍按进入顺序执行。 */
+export async function withJsonFileLock(file, operation, { timeoutMs = 30000 } = {}) {
+  await mkdir(dirname(file), { recursive: true })
+  const canonical = join(await realpath(dirname(file)), basename(file))
+  const key = process.platform === 'win32' ? canonical.toLowerCase() : canonical
+  const inherited = lockContext.getStore()
+  const held = inherited?.get(key)
+  const enqueue = async (queue, previous) => {
+    let release
+    const ticket = new Promise(resolve => { release = resolve })
+    queue.set(key, ticket)
+    await previous?.catch(() => {})
+    return { ticket, release }
+  }
+  if (held?.active) {
+    const previous = held.tail
+    let release
+    held.tail = new Promise(resolve => { release = resolve })
+    await previous
+    try { return await runLockFrame(key, operation, inherited) }
+    finally { release() }
+  }
+  const { ticket, release } = await enqueue(fileQueues, fileQueues.get(key))
+  const lockFile = canonical + '.lock'
+  let handle
+  try {
+    const deadline = Date.now() + timeoutMs
+    for (;;) {
+      try { handle = await open(lockFile, 'wx'); break }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error
+        // 不抢占旧锁：慢操作或暂停进程仍可能持锁，超时应报错而不是并发覆盖。
+        if (Date.now() >= deadline) throw Object.assign(new Error(`状态文件正在使用，锁等待超时: ${lockFile}`), { code: 'NNK_STORE_LOCK_TIMEOUT' })
+        await delay(20)
+      }
+    }
+    await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }))
+    return await runLockFrame(key, operation, inherited)
+  } finally {
+    try {
+      if (handle) { await handle.close(); await unlink(lockFile) }
+    } finally {
+      release()
+      if (fileQueues.get(key) === ticket) fileQueues.delete(key)
+    }
+  }
+}
 
 const warned = new Set()
 function warnOnce(key, message) {
