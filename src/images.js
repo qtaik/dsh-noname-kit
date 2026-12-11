@@ -1,7 +1,8 @@
 /** 将用户选定的图片复制到扩展包的 image/，并检查源文件、目标名和路径边界。 */
-import { copyFile, mkdir, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
+import { copyMediaFile } from './media-file.js'
 import { join, basename } from 'node:path'
-import { safeFolderPath } from './write.js'
+import { safeFolderPath, assertNoLinkPath } from './write.js'
 import {withBatchWrite} from './batch.js'
 
 const TARGET_NAME_RE = /^[\w\u4e00-\u9fff-]+\.(jpg|jpeg|png|gif|webp)$/i
@@ -14,7 +15,10 @@ const TARGET_NAME_RE = /^[\w\u4e00-\u9fff-]+\.(jpg|jpeg|png|gif|webp)$/i
  * @param {Array<{source:string, target:string}>} input.images - source=本地图片绝对路径;target=存入 image/ 的文件名(含扩展名)。
  * @returns {{ok:boolean, copied?:Array, errors?:Array}}
  */
-export async function copyImages(nonameDir, args) { return withBatchWrite(nonameDir,()=>copyImagesInner(nonameDir,args)) }
+export async function copyImages(nonameDir, args) {
+  try { assertNoLinkPath(nonameDir); return await withBatchWrite(nonameDir,()=>copyImagesInner(nonameDir,args)) }
+  catch (error) { return { ok: false, copied: [], errors: [{ source: '', error: error.message }] } }
+}
 async function copyImagesInner(nonameDir, { folder, images }) {
   if (!Array.isArray(images) || images.length === 0) {
     return { ok: false, errors: [{ source: '', error: 'images 不能为空' }] }
@@ -35,8 +39,7 @@ async function copyImagesInner(nonameDir, { folder, images }) {
       }
       if (target !== basename(target) || /[/\\]/.test(target)) throw new Error('目标名只能是一个文件名')
       await stat(source)
-      await mkdir(imageDir, { recursive: true })
-      await copyFile(source, join(imageDir, target))
+      await copyMediaFile(source, join(imageDir, target))
       copied.push(target)
     } catch (error) {
       errors.push({ source: item.source, error: error.message })
