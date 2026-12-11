@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { isEntryId } from './entry-id.js'
 
@@ -131,9 +132,9 @@ function moduleModel(code, file) {
     if (node.type === 'CallExpression') model.calls.push({ node, scope })
     if (node.type === 'AssignmentExpression') {
       model.assignments.push(node)
-      if (node.left.type === 'Identifier') mutations.push({ name: node.left.name, scope })
+      if (node.left.type === 'Identifier') mutations.push({ name: node.left.name, scope, node })
     }
-    if (node.type === 'UpdateExpression' && node.argument.type === 'Identifier') mutations.push({ name: node.argument.name, scope })
+    if (node.type === 'UpdateExpression' && node.argument.type === 'Identifier') mutations.push({ name: node.argument.name, scope, node })
     if (node.type === 'AssignmentExpression' && node.left.type === 'MemberExpression') model.propertyMutations.push({ target: node.left.object, node })
     if ((node.type === 'UpdateExpression' || node.type === 'UnaryExpression' && node.operator === 'delete') && node.argument.type === 'MemberExpression') model.propertyMutations.push({ target: node.argument.object, node })
     for (const [key, value] of Object.entries(node)) {
@@ -146,7 +147,12 @@ function moduleModel(code, file) {
   for (const item of mutations) {
     let at = item.scope
     while (at && !at.bindings.has(item.name)) at = at.parent
-    if (at) at.bindings.get(item.name).mutated = true
+    if (at) {
+      const binding = at.bindings.get(item.name)
+      binding.mutated = true
+      if (!binding.mutationNodes) binding.mutationNodes = []
+      binding.mutationNodes.push(item.node)
+    }
   }
   for (const statement of parsed.ast.body) {
     const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement
@@ -190,7 +196,7 @@ export function sourceModel(code, options = {}) {
   }
   function exportRef(m, name, trail) {
     const token = 'export:' + m.file + ':' + name
-    if (trail.has(token) || trail.size > MAX_DEPTH) { addIssue(m, 'Cyclic or deep export reference'); return null }
+    if (trail.has(token) || trail.size > MAX_DEPTH) { if (options.cardChecks) cardCheckIncomplete = true; addIssue(m, 'Cyclic or deep export reference'); return null }
     trail = new Set(trail).add(token)
     const ex = m.exports.filter(e => e.name === name)
     if (ex.length !== 1) return null
@@ -202,12 +208,14 @@ export function sourceModel(code, options = {}) {
     return resolve(node.type === 'FunctionDeclaration' && node.id ? node.id : node, m, trail)
   }
   function resolve(node, m, trail = new Set()) {
-    if (!node || trail.size > MAX_DEPTH) return null
+    if (trail.size > MAX_DEPTH) { if (options.cardChecks) cardCheckIncomplete = true; return null }
+    if (!node) return null
     if (node.type !== 'Identifier') return { node, m }
     let scope = m.nodeScopes.get(node) || m.root
     while (scope && !scope.bindings.has(node.name)) scope = scope.parent
     const token = m.file + ':' + scope?.id + ':' + node.name
-    if (!scope || trail.has(token)) return null
+    if (!scope) return null
+    if (trail.has(token)) { if (options.cardChecks) cardCheckIncomplete = true; return null }
     const binding = scope.bindings.get(node.name)
     if (binding.mutated) return null
     const next = new Set(trail).add(token)
@@ -395,27 +403,177 @@ export function sourceModel(code, options = {}) {
   // but retains unknown values instead of treating unresolved data as absent.
   const nodeSignature = node => JSON.stringify(node, (key, value) => ['start', 'end', 'raw'].includes(key) ? undefined : typeof value === 'bigint' ? String(value) : value)
   const packageProjection = { card: { card: true, translate: true }, character: { translate: true }, skill: { translate: true } }
-  let mutationIndex = null, mutationModelCount = -1
-  function objectMutationSignature(node, m) {
-    if (!mutationIndex || mutationModelCount !== models.size) {
-      mutationIndex = new Map()
-      mutationModelCount = models.size
-      const rootRef = (target, at, depth = 0) => {
-        if (depth > MAX_DEPTH) return null
-        const ref = resolve(target, at)
-        if (!ref) return null
-        return ref.node.type === 'MemberExpression' ? rootRef(ref.node.object, ref.m, depth + 1) : ref
-      }
-      for (const model of models.values()) for (const mutation of model.propertyMutations) {
-        if (--snapshotBudget < 0) { cardCheckIncomplete = true; break }
-        const ref = rootRef(mutation.target, model)
-        if (ref?.node.type !== 'ObjectExpression') continue
-        const key = ref.m.file + ':' + ref.node.start
-        if (!mutationIndex.has(key)) mutationIndex.set(key, [])
-        mutationIndex.get(key).push(nodeSignature(mutation.node))
+  // Unknown expressions need dependency-aware change keys, not only their own
+  // AST (e.g. d.image=art and makeCard(art)). Hash incrementally under the same
+  // bounded advisory budget; never evaluate a binding or call.
+  const fingerprints = new WeakMap()
+  function exportFingerprint(m, name, trail) {
+    const token = `fingerprint-export:${m.file}:${name}`
+    if (--snapshotBudget < 0 || trail.size > MAX_DEPTH || trail.has(token)) { cardCheckIncomplete = true; return 'limit-or-cycle' }
+    const next = new Set(trail).add(token), exports = m.exports.filter(entry => entry.name === name)
+    if (exports.length !== 1) return 'unresolved-export:' + name
+    const entry = exports[0]
+    if (!entry.source) return fingerprint(entry.node, m, next)
+    const target = importedModel(m, entry.source)
+    return target ? exportFingerprint(target, entry.node.name || entry.node.value, next) : 'unresolved-source:' + entry.source
+  }
+  function fingerprint(node, m, trail = new Set()) {
+    if (!node) return 'absent'
+    if (--snapshotBudget < 0 || trail.size > MAX_DEPTH) { cardCheckIncomplete = true; return 'limit' }
+    const token = `${m.file}:${node.type}:${node.start}:${node.end}`
+    if (trail.has(token)) {
+      if (trail.has('mutation-backref:' + token)) return 'mutation-backref'
+      cardCheckIncomplete = true
+      return 'cycle'
+    }
+    // parseSource intentionally reuses ASTs for identical text in different
+    // files; relative import dependencies still belong to their own model.
+    if (!fingerprints.has(m)) fingerprints.set(m, new WeakMap())
+    const cache = fingerprints.get(m)
+    if (cache.has(node)) return cache.get(node)
+    const next = new Set(trail).add(token), hash = createHash('sha256')
+    for (const [key, value] of Object.entries(node)) {
+      if (['start', 'end', 'raw'].includes(key)) continue
+      hash.update(key)
+      // Noncomputed member/property names are labels, not lexical references.
+      const label = key === 'key' && ['Property', 'MethodDefinition'].includes(node.type) && !node.computed
+        || key === 'property' && node.type === 'MemberExpression' && !node.computed
+      if (value?.type) hash.update(label ? nodeSignature(value) : fingerprint(value, m, next))
+      else if (Array.isArray(value)) for (const child of value) hash.update(child?.type ? fingerprint(child, m, next) : JSON.stringify(child) || 'null')
+      else hash.update(typeof value === 'bigint' ? String(value) : JSON.stringify(value) || 'null')
+    }
+    if (node.type === 'Identifier') {
+      let scope = m.nodeScopes.get(node) || m.root
+      while (scope && !scope.bindings.has(node.name)) scope = scope.parent
+      const binding = scope?.bindings.get(node.name)
+      if (binding?.imported) {
+        const target = importedModel(m, binding.imported.source)
+        hash.update(target && binding.imported.imported !== '*' ? exportFingerprint(target, binding.imported.imported, next) : JSON.stringify(binding.imported))
+      } else if (binding?.node) hash.update(fingerprint(binding.node, m, next))
+      if (binding?.mutated) {
+        hash.update('mutated')
+        for (const mutation of binding.mutationNodes || []) {
+          hash.update(mutation.operator)
+          hash.update(mutation.right ? fingerprint(mutation.right, m, next) : nodeSignature(mutation))
+        }
       }
     }
-    return mutationIndex.get(m.file + ':' + node.start)?.join('\n') || ''
+    if (node.type === 'MemberExpression' && node.object.type === 'Identifier') {
+      let scope = m.nodeScopes.get(node.object) || m.root
+      while (scope && !scope.bindings.has(node.object.name)) scope = scope.parent
+      const binding = scope?.bindings.get(node.object.name)
+      if (binding?.imported?.imported === '*') {
+        const target = importedModel(m, binding.imported.source)
+        const key = node.computed ? valueOf(node.property, m) : node.property.name
+        if (target && typeof key === 'string') hash.update(exportFingerprint(target, key, next))
+        else if (target) for (const entry of target.exports) {
+          if (snapshotBudget < 0) { cardCheckIncomplete = true; break }
+          hash.update(exportFingerprint(target, entry.name, next))
+        }
+      }
+    }
+    if (node.type === 'ObjectExpression') hash.update(objectMutationSignature(node, m, next))
+    const result = hash.digest('hex')
+    cache.set(node, result)
+    return result
+  }
+  // Resolve member aliases to the actual referenced object. If a dynamic key or
+  // spread prevents that, taint every reachable candidate, not just its holder.
+  function mutationTargets(node, m, trail = new Set(), descendants = false) {
+    if (!node || --snapshotBudget < 0 || trail.size > MAX_DEPTH) { cardCheckIncomplete = true; return [] }
+    const ref = resolve(node, m)
+    if (!ref) return []
+    node = ref.node; m = ref.m
+    const token = m.file + ':' + node.start
+    if (trail.has(token)) { cardCheckIncomplete = true; return [] }
+    const next = new Set(trail).add(token)
+    if (node.type === 'MemberExpression') {
+      const key = node.computed ? valueOf(node.property, m) : node.property.name
+      if (node.object.type === 'Identifier' && typeof key === 'string') {
+        let scope = m.nodeScopes.get(node.object) || m.root
+        while (scope && !scope.bindings.has(node.object.name)) scope = scope.parent
+        const binding = scope?.bindings.get(node.object.name)
+        if (!binding?.mutated && binding?.imported?.imported === '*') {
+          const target = importedModel(m, binding.imported.source), exported = target && exportRef(target, key, new Set())
+          if (exported) return mutationTargets(exported.node, exported.m, next, descendants)
+        }
+      }
+      const bases = mutationTargets(node.object, m, next), result = []
+      for (const base of bases) {
+        let selected = null, uncertain = typeof key !== 'string'
+        for (const prop of base.node.properties) {
+          if (prop.type === 'SpreadElement' || !fieldOf(prop)) uncertain = true
+          if (fieldOf(prop) === key) { selected = prop.value; uncertain = false }
+        }
+        if (selected && !uncertain) result.push(...mutationTargets(selected, base.m, next, descendants))
+        else result.push(...mutationTargets(base.node, base.m, next, true))
+      }
+      return result
+    }
+    const objects = staticObjects(node, m)
+    if (!objects) return []
+    const result = [...objects]
+    if (descendants) for (const object of objects) for (const prop of object.node.properties) {
+      const child = prop.type === 'SpreadElement' ? prop.argument : prop.value
+      if (child) result.push(...mutationTargets(child, object.m, next, true))
+    }
+    return result
+  }
+  let mutationIndex = null, mutationModelCount = -1
+  function mutationCauseSignature(node, m, trail) {
+    if (--snapshotBudget < 0 || trail.size > MAX_DEPTH) { cardCheckIncomplete = true; return 'limit' }
+    if (!['AssignmentExpression', 'UpdateExpression', 'UnaryExpression'].includes(node.type)) return fingerprint(node, m, trail)
+    // The write target is already identified by the index. Re-expanding its
+    // binding would manufacture a cycle for every ordinary d.image=value write.
+    const hash = createHash('sha256').update(nodeSignature(node))
+    if (node.right) hash.update(fingerprint(node.right, m, trail))
+    let target = node.left || node.argument
+    while (target?.type === 'MemberExpression') {
+      if (target.computed) hash.update(fingerprint(target.property, m, trail))
+      target = target.object
+    }
+    return hash.digest('hex')
+  }
+  function objectMutationSignature(node, m, trail = new Set()) {
+    if (!mutationIndex || mutationModelCount !== models.size) {
+      mutationIndex = new Map()
+      const record = (target, model, cause, descendants = false) => {
+        if (--snapshotBudget < 0) { cardCheckIncomplete = true; return }
+        const refs = mutationTargets(target, model, new Set(), descendants)
+        if (!refs.length) return
+        for (const ref of refs) {
+          const key = ref.m.file + ':' + ref.node.start
+          if (!mutationIndex.has(key)) mutationIndex.set(key, [])
+          mutationIndex.get(key).push({ node: cause, m: model })
+        }
+      }
+      for (const model of models.values()) {
+        for (const mutation of model.propertyMutations) record(mutation.target, model, mutation.node)
+        for (const { node: call } of model.calls) {
+          const chain = members(call.callee)?.join('.')
+          const native = intrinsic(model, call, 'Object')
+          if (native && ['Object.freeze', 'Object.values'].includes(chain)) continue
+          if (native && chain === 'Object.assign') {
+            // A fresh inline target has no earlier identity to mutate. Alias
+            // targets, including standalone assign calls, are conservatively unknown.
+            if (call.arguments[0] && call.arguments[0].type !== 'ObjectExpression') record(call.arguments[0], model, call)
+            continue
+          }
+          if (native && chain === 'Object.defineProperty' && staticObjects(call, model)) continue
+          for (const arg of call.arguments) record(arg.type === 'SpreadElement' ? arg.argument : arg, model, call, true)
+          if (call.callee.type === 'MemberExpression') record(call.callee.object, model, call, true)
+        }
+      }
+      mutationModelCount = models.size
+    }
+    // Index construction above only registers causes. Fingerprinting happens
+    // afterwards, so object dependencies can include their own writes without
+    // depending on source traversal order or recursively rebuilding the index.
+    const next = new Set(trail).add(`mutation-backref:${m.file}:${node.type}:${node.start}:${node.end}`)
+    return mutationIndex.get(m.file + ':' + node.start)?.map(cause => {
+      const token = `${cause.m.file}:${cause.node.type}:${cause.node.start}:${cause.node.end}`
+      return trail.has(token) ? 'mutation-backref' : mutationCauseSignature(cause.node, cause.m, next)
+    }).join('\n') || ''
   }
   function snapshot(node, m, trail = new Set(), projection = null) {
     if (!node || --snapshotBudget < 0 || trail.size > MAX_DEPTH) {
@@ -423,10 +581,10 @@ export function sourceModel(code, options = {}) {
       return { type: 'unknown', signature: 'limit' }
     }
     const ref = resolve(node, m)
-    if (!ref) return { type: 'unknown', signature: nodeSignature(node) }
+    if (!ref) return { type: 'unknown', signature: fingerprint(node, m) }
     node = ref.node; m = ref.m
     const token = m.file + ':' + node.start
-    if (trail.has(token)) return { type: 'unknown', signature: 'cycle' }
+    if (trail.has(token)) { cardCheckIncomplete = true; return { type: 'unknown', signature: 'cycle' } }
     const next = new Set(trail).add(token)
     if (node.type === 'Literal' && !node.regex && typeof node.value !== 'bigint') return { type: node.value === null ? 'null' : typeof node.value, value: node.value }
     if (node.type === 'TemplateLiteral' && !node.expressions.length) return { type: 'string', value: node.quasis[0].value.cooked }
@@ -443,14 +601,15 @@ export function sourceModel(code, options = {}) {
         }
       }
       const object = snapshot(node.object, m, next, typeof key === 'string' ? { [key]: projection || true } : null)
-      if (typeof key === 'string' && object.type === 'object') return object.properties.find(([name]) => name === key)?.[1] || { type: 'unknown', signature: nodeSignature(node) }
+      if (typeof key === 'string' && object.type === 'object') return object.properties.find(([name]) => name === key)?.[1] || { type: 'unknown', signature: fingerprint(node, m) }
     }
     const objects = staticObjects(node, m)
     if (objects) {
-      const properties = new Map()
+      const properties = new Map(), unknownSources = []
       let uncertain = false
       const invalidate = signature => {
         uncertain = true
+        unknownSources.push(signature)
         for (const [name] of properties) properties.set(name, { type: 'unknown', signature })
       }
       const mutations = []
@@ -462,27 +621,72 @@ export function sourceModel(code, options = {}) {
           if (prop.type === 'SpreadElement') {
             const spread = snapshot(prop.argument, object.m, next, projection)
             if (spread.type !== 'object') { invalidate(spread.signature || 'dynamic-spread'); continue }
-            if (spread.uncertain) invalidate('dynamic-spread')
+            if (spread.uncertain) invalidate(JSON.stringify(spread.unknownSources || spread))
             for (const [key, value] of spread.properties) properties.set(key, value)
             continue
           }
-          if (!name) { invalidate('dynamic-property'); continue }
+          if (!name) { invalidate(fingerprint(prop, object.m)); continue }
           properties.set(name, snapshot(prop.value, object.m, next, projection?.[name] === true ? null : projection?.[name] || null))
         }
         const signature = objectMutationSignature(object.node, object.m)
         if (signature) { mutations.push(signature); invalidate(signature) }
       }
-      return { type: 'object', properties: [...properties], uncertain, ...(mutations.length ? { mutations } : {}) }
+      return { type: 'object', properties: [...properties], uncertain, ...(unknownSources.length ? { unknownSources } : {}), ...(mutations.length ? { mutations } : {}) }
     }
-    // Function bodies are never evaluated, but their AST is part of the change key.
-    return { type: 'unknown', signature: nodeSignature(node) }
+    // Function bodies are never evaluated, but lexical dependencies participate
+    // in unknown call/function keys so dependency-only edits are not lost.
+    return { type: 'unknown', signature: fingerprint(node, m) }
   }
-  function collectCardPackage(node, m) {
-    const ref = resolve(node, m), token = ref ? ref.m.file + ':' + ref.node.start : m.file + ':' + node?.start
+  function collectCardDescriptor(node, m, registration = null, binding = null, trail = new Set()) {
+    if (!options.cardChecks) return
+    if (!node || --snapshotBudget < 0 || trail.size > MAX_DEPTH) { cardCheckIncomplete = true; return }
+    const original = node, origin = m, ref = resolve(node, m)
+    if (!ref) {
+      // Even a deep/cyclic descriptor must be visible as unresolved evidence.
+      cardPackages.push({ file: m.file, data: { type: 'unknown', signature: fingerprint(node, m) }, identity: typeof registration === 'string' ? registration : null, identityEvidence: { registration, name: null, binding, source: null, uncertain: true } })
+      return
+    }
+    node = ref.node; m = ref.m
+    const token = m.file + ':' + node.start
+    if (trail.has(token)) { cardCheckIncomplete = true; return }
+    const next = new Set(trail).add(token)
+    if (/^(?:FunctionExpression|FunctionDeclaration|ArrowFunctionExpression)$/.test(node.type)) {
+      if (node.body.type === 'ObjectExpression') collectCardDescriptor(node.body, m, registration, binding, next)
+      else {
+        const visit = n => {
+          if (!n || --snapshotBudget < 0) { cardCheckIncomplete = true; return }
+          if (n.type === 'ReturnStatement') { collectCardDescriptor(n.argument, m, registration, binding, next); return }
+          if (/Function/.test(n.type || '')) return
+          for (const value of Object.values(n)) {
+            if (Array.isArray(value)) value.forEach(child => { if (child?.type) visit(child) })
+            else if (value?.type) visit(value)
+          }
+        }
+        visit(node.body)
+      }
+      return
+    }
     if (seenCardPackages.has(token)) return
     seenCardPackages.add(token)
-    const data = snapshot(node, m, new Set(), packageProjection)
-    cardPackages.push({ file: ref?.m.file || m.file, data })
+    // Snapshot the effective descriptor first. Traversing spreads independently
+    // collects dead packages and ignores last-property-wins semantics.
+    const descriptor = snapshot(node, m, new Set(), { name: true, package: packageProjection })
+    const entry = key => descriptor.type === 'object' ? descriptor.properties.find(([name]) => name === key)?.[1] : null
+    const name = entry('name'), data = entry('package')
+    if (descriptor.type !== 'object' && descriptor.type !== 'unknown') return
+    if (!data && descriptor.type === 'object' && !descriptor.uncertain) return
+    let local = original.type === 'Identifier' ? original.name : null
+    if (!local) for (const [name, bound] of origin.root.bindings) if (bound.node === original && !bound.mutated) { local = name; break }
+    const staticName = name?.type === 'string' ? name.value : null
+    const identity = typeof registration === 'string' ? registration
+      : registration?.type === 'import' && staticName ? `import:${registration.file}:${registration.kind}:name:${staticName}`
+      : registration?.type === 'addMode' && registration.id ? `addMode:${registration.file}:${registration.id}`
+      : local && registration ? `${registration.type}:${registration.file}:${registration.kind || ''}:binding:${origin.file}:${local}` : null
+    cardPackages.push({ file: m.file, data: data || { type: 'unknown', signature: JSON.stringify(descriptor) }, identity,
+      identityEvidence: { registration, name: staticName,
+        binding: local ? origin.file + ':' + local : binding,
+        source: { file: m.file, start: node.start, end: node.end - 1 },
+        uncertain: descriptor.type !== 'object' || descriptor.uncertain || data?.type === 'unknown' } })
   }
   function addTable(node, m, kind, inferred = false, depth = 0, derived = false) {
     if (depth > MAX_DEPTH) { addIssue(m, 'Static table depth limit', kind); return }
@@ -575,7 +779,6 @@ export function sourceModel(code, options = {}) {
       if (prop.type === 'SpreadElement') { descriptor(prop.argument, m, depth + 1, required); continue }
       if (kinds.has(name)) addTable(prop.value, m, name)
       else if (name === 'package') {
-        if (options.cardChecks) collectCardPackage(prop.value, m)
         descriptor(prop.value, m, depth + 1, true)
       }
       else if (name === 'characterPack') grouped(prop.value, m, 'character')
@@ -606,6 +809,7 @@ export function sourceModel(code, options = {}) {
   function register(m, call, kind, idNode, arg, flow = { conditional: false }) {
     const idValue = valueOf(idNode, m)
     const id = isEntryId(idValue) ? idValue : null
+    if (options.cardChecks) collectCardDescriptor(arg, m, { type: members(call.callee)?.join('.') === 'game.import' ? 'import' : 'addMode', file: m.file, kind, id })
     const targets = objectDescriptors(arg, m)
     const token = m.file + ':' + call.start
     if (registered.has(token)) return
@@ -638,6 +842,7 @@ export function sourceModel(code, options = {}) {
     }
     const exported = m.exports.find(e => e.name === 'default')
     if (exported) {
+      if (options.cardChecks) collectCardDescriptor(exported.node, m, `export:${m.file}:default`)
       const target = exportRef(m, 'default', new Set())
       if (target) {
         descriptor(target.node, target.m)

@@ -9,6 +9,75 @@ const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp']
 const UNKNOWN = Object.freeze({ type: 'unknown' })
 const ABSENT = Object.freeze({ type: 'absent' })
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+// Match registrations, not their traversal order. A static identity is usable
+// only when unique on BOTH sides. Duplicate/unknown identities may retain exact
+// snapshots, but a leftover pair is not evidence that they are the same object.
+function pairPackages(before, after) {
+  const matches = new Map(), used = new Set()
+  const identity = pkg => typeof pkg.identity === 'string' && pkg.identity ? pkg.identity : null
+  const groupKey = pkg => identity(pkg) ? 'identity:' + identity(pkg) : 'file:' + pkg.file
+  const group = packages => {
+    const result = new Map()
+    for (const pkg of packages) {
+      const key = groupKey(pkg)
+      if (!result.has(key)) result.set(key, [])
+      result.get(key).push(pkg)
+    }
+    return result
+  }
+  const oldGroups = group(before), newGroups = group(after)
+  const oldFiles = new Set(before.map(pkg => pkg.file))
+  const unknownFiles = new Set(before.filter(pkg => !identity(pkg)).map(pkg => pkg.file))
+  const exact = new Map()
+  for (const pkg of before) {
+    const key = groupKey(pkg)
+    if (!exact.has(key)) exact.set(key, new Map())
+    const snapshots = exact.get(key), signature = JSON.stringify(pkg.data)
+    if (!snapshots.has(signature)) snapshots.set(signature, [])
+    snapshots.get(signature).push(pkg)
+  }
+  const ambiguous = new Set()
+  for (const [key, packages] of newGroups) {
+    const oldGroup = oldGroups.get(key)
+    if (!oldGroup || (oldGroup.length === 1 && packages.length === 1)) continue
+    const counts = new Map([...exact.get(key)].map(([signature, items]) => [signature, items.length]))
+    let identical = oldGroup.length === packages.length
+    for (const pkg of packages) {
+      const signature = JSON.stringify(pkg.data), count = counts.get(signature) || 0
+      if (!count) identical = false
+      else counts.set(signature, count - 1)
+    }
+    // Even an exact survivor is ambiguous when a duplicate disappears: it may
+    // instead be the changed version of the other registration.
+    if (!identical) ambiguous.add(key)
+  }
+  for (const pkg of after) {
+    const key = groupKey(pkg), oldGroup = oldGroups.get(key)
+    if (ambiguous.has(key)) { matches.set(pkg, null); continue }
+    if (identity(pkg) && oldGroup?.length === 1 && newGroups.get(key).length === 1) {
+      matches.set(pkg, oldGroup[0].data)
+      used.add(oldGroup[0])
+    }
+  }
+  for (const pkg of after) {
+    if (matches.has(pkg)) continue
+    const key = groupKey(pkg)
+    const candidates = exact.get(key)?.get(JSON.stringify(pkg.data))
+    while (candidates?.length && used.has(candidates[candidates.length - 1])) candidates.pop()
+    const old = candidates?.pop()
+    if (old) {
+      matches.set(pkg, old.data)
+      used.add(old)
+    } else {
+      // No predecessor in a known identity group means a genuinely new
+      // registration, unless unresolved predecessors prevent that conclusion.
+      const isNew = identity(pkg) ? !oldGroups.has(key) && !unknownFiles.has(pkg.file) : !oldFiles.has(pkg.file)
+      matches.set(pkg, isNew ? ABSENT : null)
+    }
+  }
+  return matches
+}
 const inside = (root, target) => {
   const rel = relative(root, target)
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep)
@@ -16,7 +85,8 @@ const inside = (root, target) => {
 function get(object, key) {
   if (object?.type === 'absent') return ABSENT
   if (object?.type !== 'object') return object?.type === 'unknown' ? object : UNKNOWN
-  return object.properties.find(([name]) => name === key)?.[1] || (object.uncertain ? UNKNOWN : ABSENT)
+  return object.properties.find(([name]) => name === key)?.[1]
+    || (object.uncertain ? { type: 'unknown', signature: JSON.stringify(object.unknownSources || object) } : ABSENT)
 }
 
 // Check every ancestor, including ancestors of the package root. Never accept a
@@ -115,17 +185,15 @@ export async function checkChangedCards(before, after, { folder, file = 'extensi
     const gaps = loaded.coverage.gaps.length + oldGraph.errors.length + newGraph.errors.length
     if (gaps) warnings.push(incomplete(`存在 ${gaps} 个无法读取/解析的来源，以下仅是可确认部分的建议。`))
     const oldPackages = oldGraph.cardPackages || [], newPackages = newGraph.cardPackages || []
-    const oldByFile = new Map()
-    for (const pkg of oldPackages) {
-      if (!oldByFile.has(pkg.file)) oldByFile.set(pkg.file, [])
-      oldByFile.get(pkg.file).push(pkg.data)
-    }
-    const ordinals = new Map()
-    let checked = 0
+    const matched = pairPackages(oldPackages, newPackages)
+    let checked = 0, pairingReported = false
     for (const pkg of newPackages) {
-      const ordinal = ordinals.get(pkg.file) || 0
-      ordinals.set(pkg.file, ordinal + 1)
-      const old = oldByFile.get(pkg.file)?.[ordinal] || ABSENT
+      const old = matched.get(pkg)
+      if (old === null) {
+        if (!pairingReported) warnings.push(incomplete('注册/导出对象身份重复或不可确认，无法可靠配对修改前后的包；未按文件内序号推断变更，请核对相关注册来源。'))
+        pairingReported = true
+        continue
+      }
       const cards = get(get(pkg.data, 'card'), 'card'), oldCards = get(get(old, 'card'), 'card')
       if (cards.type !== 'object') {
         if (!same(cards, oldCards)) warnings.push(incomplete('package.card.card 为动态或不可解析对象，无法确认本次影响了哪些卡牌。'))
