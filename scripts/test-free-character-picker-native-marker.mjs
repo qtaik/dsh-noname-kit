@@ -47,7 +47,13 @@ async function test(name,run){try{await run();results.push({name,ok:true});conso
 
 for(const label of ['Old','Latest']){
   const root=testPaths.officialRoot(label);
-  if(!fs.existsSync(path.join(root,'noname/library/element/player.js'))){results.push({name:label+' prepared official fixture',skipped:true});console.log('skip '+label+' prepared official fixture is unavailable');continue;}
+  const missing=['player','gameEvent','content'].map(name=>path.join(root,'noname/library/element',name+'.js'))
+    .filter(file=>!fs.existsSync(file));
+  if(missing.length){
+    results.push({name:label+' prepared official fixture',skipped:true,missing});
+    console.error('Missing '+label+' official sources: '+missing.join(', '));
+    continue;
+  }
   const methods=nativeMethods(root);
   await test(label+' native chooseButtonOL preserves positional arguments, functions, counts and results',async()=>{
     const ai=function chooseAI(){return 3;},filter=function chooseFilter(){return true;},callback=function chosenCallback(){},switchToAuto=function nativeAuto(){},processAI=function nativeProcessAI(){return {bool:true,links:['caocao']};};
@@ -80,5 +86,7 @@ for(const label of ['Old','Latest']){
     const event=make(),args=event._args,range=event.selectButton,selected=event.selected,filter=event.filterButton,ai=event.ai;assert.equal(event.dialog,undefined);assert.deepEqual(Array.from(range),[1,1]);fire(event);assert.equal(hasFreeCharacterPickerMark(event,'versus'),true);assert.equal(event.dialog,undefined);assert.equal(event._args,args);assert.deepEqual(Array.from(args),[17,1,true]);assert.equal(event.selectButton,range);assert.equal(event.selected,selected);assert.equal(event.filterButton,filter);assert.equal(event.ai,ai);assert.equal(event.result,undefined);const result={links:['caocao']};event.result=result;assert.equal(event.result,result);core.dispose();
   });
 }
-if(results.some(row=>row.ok===false))process.exitCode=1;
-console.log(JSON.stringify({ok:!process.exitCode,checks:results.filter(row=>row.ok).length,scope:'Executed extracted official chooseButton, chooseButtonOL and GameEvent.send methods with modeled transport/result delivery; no game UI or real network',results,evidence}));
+const checks=results.filter(row=>row.ok).length;
+const skipped=results.filter(row=>row.skipped).length;
+if(!checks||skipped||results.some(row=>row.ok===false))process.exitCode=1;
+console.log(JSON.stringify({ok:!process.exitCode,checks,skipped,scope:'Executed extracted official chooseButton, chooseButtonOL and GameEvent.send methods with modeled transport/result delivery; no game UI or real network',results,evidence}));

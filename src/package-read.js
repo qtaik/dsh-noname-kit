@@ -84,7 +84,7 @@ export async function loadPackageSources(root) {
 /** A single shared module graph supplies every block's physical file and offsets. */
 export function packageBlocks(state) {
   const { modules, coverage } = state, file = modules.has('extension.js') ? 'extension.js' : modules.keys().next().value
-  if (!file) return { ...state, blocks: [], tables: [] }
+  if (!file) return { ...state, blocks: [], tables: [], displayNames: new Map() }
   const model = sourceModel(modules.get(file), { file, modules, allModules: true })
   for (const error of model.errors || []) readGap(coverage, 'parse-failed', error.file || file, error.message || '无法静态解析。')
   for (const item of model.unresolved || []) readGap(coverage, 'static-unresolved', item.file || file, item.reason || '动态内容无法静态确认。')
@@ -120,7 +120,7 @@ export function packageBlocks(state) {
     if (hit) block.text = hit.text
     block.virtual = !hit; block.lines = block.text.split('\n').length
   }
-  return { ...state, blocks, tables }
+  return { ...state, blocks, tables, displayNames: model.displayNames }
 }
 
 export function pageRead(items, options = {}, unit = 'characters') {

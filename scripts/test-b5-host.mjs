@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {mount, status, members} from './fixtures/online-panel.mjs';
 import {runInNewContext} from 'node:vm';
 import {fixture,deferred,drain,until,runCases,source,enter,InitialPartyCoordinator,enrollment,endpointEngineAdapter} from './fixtures/keepalive-lifecycle.mjs';
 const cases=[],test=(name,fn)=>cases.push([name,fn]);
@@ -75,8 +75,26 @@ test('guest metadata arriving before native admission queues, then flushes once 
 test('retired endpoint callbacks and status timers cannot create another native server',async()=>{
  const f=fixture();try{const k=f.endpoint();await k.command('prepare-host',{mode:'single'});const late=k.env.game.createServer,callbacks=[...f.timers.timers.values()].map(x=>x.fn),count=k.stats().nativeConnections;await k.retire();assert.throws(()=>late(),/Retired/);for(const callback of callbacks)callback();assert.equal(k.stats().nativeConnections,count);assert.equal(k.ep.resourceSnapshot().endpoint.portCallbacks,0);}finally{await f.close();}
 });
-test('workshop refresh follows next mode while actual current mode remains',()=>{
- const client=readFileSync(new URL('../client.js',import.meta.url),'utf8'),start=client.indexOf('function onlinePickEvent('),end=client.indexOf('\n    }',start)+6,effect=client.slice(client.indexOf('      React.useEffect',client.indexOf('/* 主机模式单选跟随内核')),client.indexOf('      /* 码正文只走事件流'));let selected,key;const data={mode:'single',nextMode:'identity',capacity:2},context={React:{useEffect:fn=>fn()},status:{bridge:{events:[{type:'room_members',data}]}},rmSyncKey:null,ONLINE_MODES:[{id:'identity'},{id:'single'}],setRoomMode:m=>selected=m,setRmSyncKey:m=>key=m};runInNewContext(client.slice(start,end)+'\n'+effect,context);assert.equal(selected,'identity');assert.equal(key,'identity');assert.equal(data.mode,'single');delete data.nextMode;runInNewContext(client.slice(start,end)+'\n'+effect,context);assert.equal(selected,'single');
+test('workshop refresh follows next mode while actual current mode remains',async()=>{
+  const room = event => status({phase:'room_open',lobbyOpen:true},'host',true,[event]);
+  const current = members('single');
+  current.data.nextMode = 'guozhan';
+  const panel = await mount(room(current));
+  await panel.openRoom();
+  const selected = () => panel.all().filter(node => node.tag === 'label' &&
+    node.children.some(child => child?.props?.type === 'radio' && child.props.checked)).map(node => node.props.key);
+  assert.deepEqual(selected(), ['guozhan']);
+  assert.equal(current.data.mode,'single');
+  assert.equal(current.data.capacity,2);
+  const legacy = members('single');
+  delete legacy.data.nextMode;
+  await panel.update(room(legacy));
+  assert.deepEqual(selected(), ['single']);
+  await panel.update(room(members('normal')));
+  assert.deepEqual(selected(), ['single'], 'Unknown modes must not overwrite the current selection');
+  assert.deepEqual(panel.commands, [], 'Refreshing alone must not send a mode change');
+  await panel.click('🚀 载入到游戏(按所选模式)');
+  assert.deepEqual(panel.commands, [{action:'restart_room',args:{mode:'single'}}]);
 });
 test('a peer that closes while its actual reservation reply is held is released before party acceptance',async()=>{
  const f=fixture(),reply=deferred();let c;try{

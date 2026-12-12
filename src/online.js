@@ -71,6 +71,8 @@ function readManifest(dir) {
  * 内核自检:state ok/stale/missing/unknown(语义同 preset;unknown = 插件自带
  * 源不完整,打包异常,此时不能催用户重装)。
  * 状态查询读取实际内容，不用大小/mtime 缓存代替内容验证；安装恢复记录未结案时不报 ok。
+ * bundledHash/installedHash 始终保留原始字节证据；仅换行符不同时可 state=ok 且两者不等，
+ * 由 comparison=line_endings_only 解释，不可再用原始哈希不等推断需要更新。
  */
 export function kernelStatus({ nonameDir, token }) {
   const bundledDir = bundledKernelDir()
@@ -90,6 +92,17 @@ export function kernelStatus({ nonameDir, token }) {
   let installedHash
   try { installedHash = hashKernelDir(target) }
   catch (error) { return { state: 'stale', error: '读取已安装内核失败: ' + error.message, bundledHash } }
+  let comparison = installedHash === bundledHash ? 'exact' : 'different'
+  if (comparison === 'different') {
+    // Keep public raw hashes and installation/recovery integrity checks unchanged.
+    let comparableBundled, comparableInstalled
+    try { comparableBundled = kernelContentHash(bundledDir, { normalizeTextLineEndings: true }) }
+    catch (error) { return { state: 'unknown', error: '读取自带内核失败: ' + error.message } }
+    if (!comparableBundled) return { state: 'unknown', error: '读取自带内核失败: 内核目录不存在' }
+    try { comparableInstalled = kernelContentHash(target, { normalizeTextLineEndings: true }) }
+    catch (error) { return { state: 'stale', error: '读取已安装内核失败: ' + error.message, bundledHash } }
+    if (comparableBundled && comparableBundled === comparableInstalled) comparison = 'line_endings_only'
+  }
   /* 多个 DSH 实例管理同一游戏目录时，只有绑定地址接收心跳。 */
   let boundApi = null
   /* 比较内核持有的 token 与当前插件 token，向界面提供 tokenMatches，以区分令牌失配与普通离线。 */
@@ -111,7 +124,8 @@ export function kernelStatus({ nonameDir, token }) {
     }
   } catch { /* 没装桥配置(未安装/老版本/被删) */ }
   return {
-    state: installedHash === bundledHash ? 'ok' : 'stale',
+    state: comparison === 'different' ? 'stale' : 'ok',
+    comparison,
     bundledHash,
     installedHash,
     installedAt: readManifest(target)?.installedAt ?? null,

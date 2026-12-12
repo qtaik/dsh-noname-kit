@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { createTask, getTask, listTasks, markSkillsWritten, setSkillStatus, skillFeedback } from '../src/tasks.js'
+import { createTask, getTask, listTasks, markSkillsWritten, setSkillStatus, setTaskImage, skillFeedback } from '../src/tasks.js'
 
 let passed = 0
 function check(value, label) { assert.ok(value, label); passed++; console.log('  ✓ ' + label) }
@@ -120,6 +120,12 @@ try {
   check(mixedText.includes('已标记 1 个技能待测试') && mixedText.includes('保留 1 个技能的确认状态') && mixedText.includes('可以进游戏测试'), '非零待测工具文本报告数量及下一步')
 
   await setSkillStatus(home, { taskId, skill: 'B', status: 'confirmed' })
+  const pending = await getTask(home, taskId)
+  check(pending.status !== 'done' && pending.imageSource === 'test.png' && !pending.imageFile,
+    '技能全部确认后，只有图片来源的武将仍待交付')
+  const delivered = await setTaskImage(home, { taskId, imageFile: 'image/test.png' })
+  check(delivered.ok && delivered.autoCompleted && (await getTask(home, taskId)).imageFile === 'image/test.png',
+    '登记包内图片后完成任务并保留交付路径')
   const noOp = await execute({ taskId, skills: ['A', 'B'] })
   check(noOp.ok && noOp.marked === 0 && noOp.confirmed === 2 && !noOp.reopened && (await getTask(home, taskId)).status === 'done',
     '全确认清单再次回传保持完成且无新增待测')

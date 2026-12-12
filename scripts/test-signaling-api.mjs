@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {functionSources} from './fixtures/source-functions.mjs';
 import {normalizeSignalingUrl,DEFAULT_SIGNALING_URL} from '../online-kernel/keepalive/signaling-config.js';
 import {createEngineOperationPort} from '../online-kernel/keepalive/engine-operation-port.js';
 
@@ -37,10 +38,16 @@ test('write failure and mismatched readback return errors without queueing a fal
 });
 
 const bridgeSource=fs.readFileSync(new URL('../online-kernel/src/bridge.js',import.meta.url),'utf8');
-const a=bridgeSource.indexOf('\tasync function dispatchSafe(cmd) {'),z=bridgeSource.indexOf('\n\tasync function poll()',a);
-assert.ok(a>=0&&z>a);
-const errors=[];const safe=runInNewContext('('+bridgeSource.slice(a,z).trim()+')',{dispatch:async()=>{throw Error('isolated config failure');},emit:(type,data)=>errors.push({type,data}),console:{error(){}}});
-await safe({action:'set_config',args:{key:'mqttUrl',requestId:'ui-save-2'}});
+const errors=[];
+const safe=runInNewContext('('+functionSources(bridgeSource,'executeSafe')+')',{
+  dispatch:async()=>{throw Error('isolated config failure');},console:{error(){}}
+});
+const command={action:'set_config',args:{key:'mqttUrl',requestId:'ui-save-2'}};
+const emit=(type,data)=>errors.push({type,data});
+await safe(command,{isCurrent:()=>false,emit});
+assert.equal(errors.length,0);
+await safe(command,{isCurrent:()=>true,emit});
+assert.equal(errors[0]?.type,'error');
 assert.equal(errors.length,1);assert.equal(errors[0].data.cmd,'set_config');assert.equal(errors[0].data.key,'mqttUrl');assert.equal(errors[0].data.requestId,'ui-save-2');count++;console.log('  ✓ bridge execution failures retain the current MQTT save identifier');
 
 for(const useDB of [true,false]){

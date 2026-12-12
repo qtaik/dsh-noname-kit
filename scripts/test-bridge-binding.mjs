@@ -4,6 +4,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
+import { workshopHandler } from './fixtures/workshop-handler.mjs'
 import { createServer, request as httpRequest } from 'node:http'
 import testPaths from './fixtures/test-paths.cjs'
 import batchFiles from '../online-kernel/lib/batch-files.cjs'
@@ -199,11 +200,9 @@ await test('valid port boundaries and fallback listener remain bounded', () => {
   assert.throws(() => bridgeBaseUrl({ hostHeader: 'localhost' }))
 })
 
-const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
-const handlerBody = index.slice(index.indexOf('handler: async (req, res) => {') + 'handler: '.length, index.lastIndexOf('\n  }))')).trim()
 function actualHandler(k, { webCtx = { webServer: { port: 34567 } }, onBind = () => {}, onInstall = () => {} } = {}) {
-  return runInNewContext('(' + handlerBody + ')', {
-    URL, Buffer, Date, console, active: true, nonameDir: k.root, bridgeToken: currentToken, bridgeBaseUrl, webCtx,
+  return workshopHandler({
+    active: true, nonameDir: k.root, bridgeToken: currentToken, bridgeBaseUrl, webCtx,
     bindKernelBridge: args => { onBind(); return bindKernelBridge(args) },
     installKernel: () => { onInstall(); return { ok: true, target: 'isolated-installation-stub' } },
     bridge: { snapshot: () => ({}), poll: () => ({ commands: [] }) },

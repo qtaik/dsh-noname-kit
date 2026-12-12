@@ -27,8 +27,17 @@ function copyTree(from, to) {
     else throw new Error('内核目录含链接或非常规文件: ' + entry.name)
   }
 }
-/** Exact bytes and relative names; only generated root configuration and stamp are excluded. */
-export function kernelContentHash(dir) {
+/** Only status comparison may ignore CRLF/LF in known, losslessly decoded UTF-8 text.
+ * Binary/unknown files, lone CR, BOM, whitespace and relative names remain significant. */
+function comparisonBytes(rel, bytes) {
+  if (!/\.(?:[cm]?js|json|html|css|md|txt|ya?ml|ps1|svg)$/i.test(rel) || bytes.includes(0)) return bytes
+  const text = bytes.toString('utf8')
+  if (!Buffer.from(text, 'utf8').equals(bytes)) return bytes
+  return Buffer.from(text.replace(/\r\n/g, '\n'), 'utf8')
+}
+/** Exact bytes by default: installation journals, staging and recovery must never normalize.
+ * Only generated root configuration and stamp are excluded in either mode. */
+export function kernelContentHash(dir, { normalizeTextLineEndings = false } = {}) {
   if (!fs.existsSync(dir)) return null
   const files = []
   function walk(current, prefix) {
@@ -43,7 +52,10 @@ export function kernelContentHash(dir) {
   }
   walk(dir, '')
   const hash = createHash('sha256')
-  for (const rel of files.sort()) hash.update(rel).update('\0').update(fs.readFileSync(join(dir, rel))).update('\0')
+  for (const rel of files.sort()) {
+    const bytes = fs.readFileSync(join(dir, rel))
+    hash.update(rel).update('\0').update(normalizeTextLineEndings ? comparisonBytes(rel, bytes) : bytes).update('\0')
+  }
   return hash.digest('hex')
 }
 function durableWrite(path, data, flags = 'w') {

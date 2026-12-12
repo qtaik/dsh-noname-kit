@@ -11,9 +11,10 @@ const nodes = tree => tree && typeof tree === 'object' ? [tree, ...tree.children
 const text = tree => tree && typeof tree === 'object' ? tree.children.map(text).join('') : String(tree ?? '');
 const reply = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
-function snapshot({ kernel = {}, bridge = {}, recovery = 'none' } = {}) {
+function snapshot({ kernel = {}, bridge = {}, recovery = 'none', runtimeStatus } = {}) {
   return {
     active: true,
+    runtimeStatus,
     kernel: { state: 'ok', boundApi: 'http://127.0.0.1:45678', tokenMatches: true, bridgeConfig: 'ok', ...kernel },
     bridge: { online: false, cfg: { transferLimitMB: 300 }, events: [], state: { phase: 'idle' }, ...bridge },
     batchRecovery: { status: recovery }
@@ -205,6 +206,140 @@ await test('both a new empty health card and a populated health record include e
     const panel = mount(snapshot({ bridge: { online: true, events: history } }));
     const manifest = panel.all().find(node => node.props['data-nnk-manifest']);
     assert.equal(nodes(manifest).filter(node => node.props['data-nnk-transfer-limit']).length, 1);
+  }
+});
+await test('exact and line-ending-only kernels stay installed without update-required wording or writes', () => {
+  for (const comparison of ['exact', 'line_endings_only']) {
+    const panel = mount(snapshot({ kernel: { comparison } }));
+    const installed = panel.all().find(node => node.props.className === 'nnk-ok' && text(node).includes('内核已安装'));
+    assert.ok(installed);
+    if (comparison === 'line_endings_only') assert.match(text(installed), /仅换行格式不同，无需更新/);
+    else assert.doesNotMatch(text(installed), /仅换行/);
+    assert.doesNotMatch(text(panel.tree()), /插件更新过|升级内核|必须更新|同步内核|修复内核/);
+    assert.ok(panel.button('🔁 重装内核'));
+    assert.equal(panel.calls.length, 0);
+  }
+});
+await test('matching live kernels keep both room actions available without synchronization', () => {
+  for (const comparison of ['exact', 'line_endings_only']) {
+    const panel = mount(snapshot({ kernel: { comparison }, bridge: { online: true }, runtimeStatus: 'b0_active' }));
+    for (const label of ['🏛 创建 P2P 房间', '🚪 加入房间']) {
+      const button = panel.button(label);
+      assert.ok(button);
+      assert.equal(button.props.disabled, false);
+    }
+    assert.equal(panel.button('🔄 同步内核'), undefined);
+    assert.equal(panel.calls.length, 0);
+  }
+});
+await test('different content offers a neutral synchronization action with backup and complete-restart guidance', () => {
+  const panel = mount(snapshot({ kernel: { state: 'stale', comparison: 'different' } }));
+  assert.match(text(panel.tree()), /内核内容有差异，同步时会自动备份，重启游戏后即可生效。/);
+  const hints = panel.all().filter(node => node.props.className === 'nnk-hint' && /内核内容有差异|自动备份/.test(text(node)));
+  assert.equal(hints.length, 1, 'normal synchronization guidance stays in one continuous sentence');
+  assert.ok(panel.button('🔄 同步内核'));
+  assert.equal(panel.button('⬆️ 升级内核'), undefined);
+  assert.doesNotMatch(text(panel.tree()), /插件更新过|该升级|请升级|必须更新|不代表版本一定更旧|可同步当前随包内核/);
+  assert.equal(panel.calls.length, 0);
+});
+await test('synchronization uses the existing install callback once and retains the pending-write barrier', async () => {
+  let complete;
+  const panel = mount(snapshot({ kernel: { state: 'stale', comparison: 'different' } }), [() => new Promise(resolve => { complete = resolve; })]);
+  panel.button('🔄 同步内核').props.onClick();
+  panel.render();
+  assert.deepEqual(panel.calls.map(call => [call.url, call.options.method]), [['/noname-kit-api/online/kernel/install', 'POST']]);
+  assert.equal(panel.button('🔄 同步内核').props.disabled, true);
+  assert.equal(panel.button('绑定到此 DSH').props.disabled, true);
+  panel.button('绑定到此 DSH').props.onClick();
+  assert.equal(panel.calls.length, 1);
+  complete(reply({ ok: true }));
+  await new Promise(resolve => setImmediate(resolve));
+  panel.render();
+  assert.equal(panel.button('🔄 同步内核').props.disabled, false);
+});
+await test('read failures and interrupted installs keep their error ahead of repair guidance', () => {
+  for (const kernel of [
+    { error: '读取已安装内核失败: EACCES' },
+    { recoveryPending: true, error: '上次内核安装中断，请关闭游戏后再次安装以恢复。' },
+    { recoveryPending: true }
+  ]) {
+    const panel = mount(snapshot({ kernel: { state: 'stale', ...kernel } }));
+    const error = panel.all().find(node => node.props.className === 'nnk-err');
+    assert.ok(error);
+    assert.match(text(error), kernel.error ? new RegExp(kernel.error.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) : /上次内核安装尚未恢复完成/);
+    assert.ok(panel.button('🛠 修复内核'));
+    assert.equal(panel.button('🔄 同步内核'), undefined);
+    assert.match(text(panel.tree()), /会备份原内核，完成后请完全退出并重启无名杀/);
+    assert.doesNotMatch(text(panel.tree()), /内核内容有差异|插件更新过|升级内核/);
+    assert.equal(panel.calls.length, 0);
+  }
+});
+await test('restart-required with an installed kernel prioritizes restart, never reinstall, even over transfer flags', () => {
+  for (const comparison of ['exact', 'line_endings_only']) {
+    for (const bridge of [{}, { cfg: { autoTransfer: false } }, { state: { transferAvailable: true } }]) {
+      const panel = mount(snapshot({ kernel: { comparison }, runtimeStatus: 'restart_required', bridge }));
+      assert.match(text(panel.tree()), /磁盘内核已就绪.*完全退出并重启无名杀.*无需重复安装/);
+      const runtime = panel.all().find(node => node.props.className?.includes('nnk-online-status'));
+      assert.doesNotMatch(text(runtime), /自动补传已就绪|本机已关闭自动补传|升级内核|同步内核|修复内核|重装内核/);
+      if (comparison === 'line_endings_only') assert.match(text(panel.tree()), /仅换行格式不同，无需更新/);
+      assert.equal(panel.all().filter(node => node.tag === 'button' && /安装内核|重装内核|同步内核|修复内核/.test(text(node))).length, 0);
+      assert.equal(panel.calls.length, 0);
+    }
+  }
+});
+await test('restart-required with different or unreadable disk content first asks to check then synchronize or repair', () => {
+  for (const error of [undefined, '读取已安装内核失败: EPERM']) {
+    const panel = mount(snapshot({ kernel: { state: 'stale', comparison: error ? undefined : 'different', error }, runtimeStatus: 'restart_required' }));
+    assert.match(text(panel.tree()), /请先核对磁盘内核状态；如需同步或修复，会备份原内核，完成后请完全退出并重启无名杀/);
+    assert.doesNotMatch(text(panel.tree()), /磁盘内核已就绪|无需重复安装|升级内核/);
+    assert.ok(panel.button(error ? '🛠 修复内核' : '🔄 同步内核'));
+    if (error) assert.ok(text(panel.tree()).indexOf(error) < text(panel.tree()).indexOf('运行内核状态尚未确认'));
+  }
+});
+await test('missing kernel still offers installation rather than synchronization or repair', () => {
+  const panel = mount(snapshot({ kernel: { state: 'missing' }, runtimeStatus: 'offline' }));
+  assert.ok(panel.button('📦 安装内核'));
+  assert.equal(panel.button('📦 安装内核').props.disabled, false);
+  assert.match(text(panel.tree()), /内核未安装/);
+  assert.doesNotMatch(text(panel.tree()), /同步内核|修复内核|无需重复安装/);
+});
+await test('unknown source errors suppress comparison and restart advice while binding remains disabled', () => {
+  const panel = mount(snapshot({ kernel: { state: 'unknown', comparison: 'line_endings_only', error: '读取自带内核失败: source unavailable' }, runtimeStatus: 'restart_required' }));
+  assert.match(text(panel.tree()), /读取自带内核失败: source unavailable/);
+  assert.doesNotMatch(text(panel.tree()), /内核已安装|仅换行|无需更新|磁盘内核已就绪|请先核对磁盘|同步内核|修复内核/);
+  assert.equal(panel.button('绑定到此 DSH').props.disabled, true);
+  assert.equal(panel.all().filter(node => node.tag === 'button' && /安装内核|同步内核|修复内核/.test(text(node))).length, 0);
+});
+await test('batch recovery remains first and disables all kernel write controls across comparison states', () => {
+  for (const kernel of [
+    { state: 'ok', comparison: 'exact' },
+    { state: 'ok', comparison: 'line_endings_only' },
+    { state: 'stale', comparison: 'different' },
+    { state: 'stale', recoveryPending: true, error: '中断修复待处理' },
+    { state: 'missing' },
+    { state: 'unknown', error: '源读取失败' }
+  ]) {
+    const state = snapshot({ kernel, recovery: 'required' });
+    state.batchRecovery.error = '整批恢复记录待处理';
+    const panel = mount(state);
+    assert.ok(panel.button('恢复完整批次'));
+    assert.ok(text(panel.tree()).indexOf('整批恢复记录待处理') < text(panel.tree()).indexOf('绑定到此 DSH'));
+    const controls = panel.all().filter(node => node.tag === 'button' && /安装内核|重装内核|同步内核|修复内核|绑定到此 DSH/.test(text(node)));
+    assert.ok(controls.length >= 1);
+    for (const button of controls) assert.equal(button.props.disabled, true);
+    const bind = panel.button('绑定到此 DSH');
+    if (bind.props.onClick) bind.props.onClick();
+    assert.equal(panel.calls.length, 0);
+  }
+});
+await test('new comparison wording does not hide foreign-port or token binding diagnostics', () => {
+  for (const comparison of ['exact', 'line_endings_only', 'different']) {
+    for (const foreign of [true, false]) {
+      const panel = mount(snapshot({ kernel: { state: comparison === 'different' ? 'stale' : 'ok', comparison, boundApi: 'http://127.0.0.1:' + (foreign ? '54258' : '45678'), tokenMatches: false } }));
+      assert.match(text(panel.tree()), foreign ? /当前绑定到另一个 DSH/ : /连接凭据与当前 DSH 不一致/);
+      assert.equal(panel.button('绑定到此 DSH').props.disabled, false);
+      assert.equal(panel.calls.length, 0);
+    }
   }
 });
 console.log('全部通过: ' + count + ' 项（生产界面与受控响应；不替代真实 DSH 验证）');

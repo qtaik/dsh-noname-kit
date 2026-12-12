@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,copyFileSync,existsSync,statSync,utimesSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
+import {functionSources} from './fixtures/source-functions.mjs';
 import {webcrypto} from 'node:crypto';
 import {fixture,drain,source,CarrierRuntime} from './fixtures/keepalive-lifecycle.mjs';
 const require=createRequire(import.meta.url),runtime=require('../online-kernel/lib/batch-runtime.cjs'),inventory=require('../online-kernel/lib/manifest-files.cjs');
@@ -67,13 +68,16 @@ for(const stale of ['legacy','previous-epoch'])await test(stale+' file history i
  const q=proposal({role:'host',status:'failed'});if(stale==='legacy'){delete q.scope;delete q.peerId;}else q.scope={...transferScope,partyEpoch:0};const commands=[],tree=nodes(render({state:currentState([q])},true,h,e,(...args)=>commands.push(args),{confirm:()=>true},{},()=>{}));assert.equal(tree.some(n=>n.t==='button'&&/同意本批|拒绝本批|终止本次|重新申请|重新传输|重启游戏/.test(String(n.children[0]))),false);assert.match(tree.flatMap(n=>n.children.filter(c=>typeof c==='string')).join('\n'),/历史或旧协议记录/);assert.deepEqual(commands,[]);
 });
 await test('disabled identical extensions show enable/restart guidance without a download action',()=>{
-  const start=client.indexOf('function renderManifestCard('),end=client.indexOf('function leaveRoom(',start),commands=[],bridge={state:{},cfg:{}};
-  assert.ok(start>=0&&end>start,'the actual shared manifest renderer must be extracted');
-  const helper=client.slice(client.indexOf('function onlineManifestCheck('),client.indexOf('    function onlineEventText('));
-  const impl=new Function('bridge','h','e','onlinePickEvent','onlineEventText','sendCmd','setNote','evs',helper+client.slice(start,end)+';return renderManifestCard(evs,false)');
+  const commands=[],bridge={state:{},cfg:{}};
+  const renderer=functionSources(client,'onlineManifestCheck','renderAutoTransferSwitch','renderTransferLimit','renderManifestCard');
+  const settings="const onlineScope='health',transferLimitDraft=null,bridgeOnline=true,status={};";
+  const impl=new Function('bridge','h','e','onlinePickEvent','onlineEventText','sendCmd','setNote','evs',settings+renderer+';return renderManifestCard(evs,false)');
   const binding={peerId:'disabled-peer',request:1,role:'guest'},events=[{type:'manifest_check',data:{...binding,status:'pending'}},{type:'manifest_diff',data:{...binding,verification:'verified',exts:{missing:[],disabled:['甲包'],changed:[],unverified:[],matching:[]}}},{type:'manifest_check',data:{...binding,status:'verified'}}];
   const tree=nodes([impl(bridge,h,e,(evs,type)=>evs.findLast(v=>v.type===type),()=>'',(...args)=>commands.push(args),()=>{},events)]);
-  const copy=tree.flatMap(n=>n.children.filter(c=>typeof c==='string')).join('\n');assert.match(copy,/已安装但未启用，文件内容一致：甲包/);assert.match(copy,/自行启用并重启，再重新体检；无需下载/);assert.equal(commands.length,0);assert.equal(tree.some(n=>n.t==='button'&&String(n.children[0]).includes('补传')),false);
+  const copy=tree.flatMap(n=>n.children.filter(c=>typeof c==='string')).join('\n');assert.match(copy,/已安装但未启用，文件内容一致：甲包/);assert.match(copy,/自行启用并重启，再重新体检；无需下载/);assert.equal(commands.length,0);
+  const controls=['保存补传上限','关闭自动补传'];
+  for(const label of controls)assert.equal(tree.find(n=>n.t==='button'&&n.children[0]===label)?.p.disabled,true);
+  assert.equal(tree.some(n=>n.t==='button'&&!controls.includes(n.children[0])&&String(n.children[0]).includes('补传')),false);
 });
 console.log(`\n全部通过: ${passed} 项`);
 

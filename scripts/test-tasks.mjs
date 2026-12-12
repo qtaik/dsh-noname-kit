@@ -166,7 +166,8 @@ try {
   ok(es2.ok && es2.skills.length === 1 && es2.skills[0].id === 'ts_skill2' && es2.skills[0].name === '',
     'listEntrySkills:对象形态武将的 skills 解析(无 translate 名时留空)')
   const es3 = await listEntrySkills(nonameDir, '条目包', '不存在')
-  ok(es3.ok && es3.skills.length === 0, 'listEntrySkills:条目不存在 → 空清单')
+  ok(!es3.ok && es3.skills.length === 0 && es3.coverage.complete && /未找到指定条目/.test(es3.error),
+    'listEntrySkills:明确报告条目不存在，不能把缺失条目当作无技能的武将')
   const es4 = await listEntrySkills(nonameDir, '条目包', 'ts_kapai')
   ok(es4.ok && es4.skills.length === 1 && es4.skills[0].id === 'ts_kapai_skill' && es4.skills[0].name === '图谋',
     'listEntrySkills:卡牌条目的 skills 也解析(卡牌可带技能)')
@@ -208,8 +209,10 @@ try {
   ok(mSkills.ok && mSkills.skills.length === 1 && mSkills.skills[0].id === 'yxs_s1' && mSkills.skills[0].name === '技能一',
     '多文件包:listEntrySkills 技能名跨文件聚合')
   const rdM = await readExt2(nonameDir, mf, { listBlocks: true })
-  ok(rdM.blocks.files && rdM.blocks.files.length === 2 && rdM.blocks.blocks.every((b) => b.file),
-    '多文件包:listBlocks 聚合全包并带 file 归属/文件摘要')
+  const summaries = new Map(rdM.blocks.files.map(f => [f.file, f.blocks]))
+  ok(summaries.size === 3 && summaries.get('extension.js') === 0 && summaries.get('character/character.js') === 2
+    && summaries.get('character/translate.js') === 2 && rdM.blocks.blocks.every(b => summaries.get(b.file) > 0),
+    '多文件包:listBlocks 汇总两个条目文件和零区块的入口，每个区块带文件归属')
   const rdB = await readExt2(nonameDir, mf, { block: 'character:yxs_b' })
   ok(rdB.code && rdB.block && rdB.block.file === 'character/character.js',
     '多文件包:未带 file 的按块读取自动跨文件定位')

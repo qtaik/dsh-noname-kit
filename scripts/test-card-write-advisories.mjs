@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, readdir } from 'node:fs/promis
 import { join } from 'node:path'
 import { writeExtension } from '../src/write.js'
 import { migrateAnchors } from '../src/write.js'
+import { renderExtensionWrite } from '../src/tool-output.js'
 import testPaths from './fixtures/test-paths.cjs'
 
 const root = testPaths.assertTestPath(await mkdtemp(testPaths.tempPrefix('card-write-')))
@@ -71,6 +72,41 @@ try {
     assert.equal(result.wrote, true)
     assert(cardWarnings(result).some(w => w.code === 'card-image-missing'))
     assert(!cardWarnings(result).some(w => w.code.startsWith('card-translation-')))
+  })
+  await test('a broken local image is reported in manual and automatic module edits, then clears after repair', async () => {
+    const folder = '校图包', full = join(root, 'extension', folder), file = 'cards.js'
+    const original = 'export default {fixture_card:{type:"basic",cardimage:"sha"}};'
+    await mkdir(join(full, 'image'), { recursive: true })
+    await writeFile(join(full, 'extension.js'), "import cards from './cards.js'; export default {name:'校图包',package:{card:{card:cards,translate:{fixture_card:'牌',fixture_card_info:'效果'}}}};")
+    await writeFile(join(full, file), original)
+    const broken = 'image:"extension/校图包/image/typo.png"'
+    for (const writeMode of ['manual', 'auto']) {
+      const result = await writeExtension(root, { ...base, folder, file, writeMode, edits: [{ find: 'cardimage:"sha"', replace: broken }] })
+      assert.equal(result.ok, true)
+      assert.equal(result.wrote, writeMode === 'auto')
+      const warnings = cardWarnings(result)
+      assert.deepEqual(warnings.map(w => w.code), ['card-image-missing'])
+      assert.equal(warnings[0].cardId, 'fixture_card')
+      assert.match(warnings[0].message, /image\/typo\.png/)
+      const feedback = renderExtensionWrite({ folder, file, writeMode }, result).map(part => part.text).join('\n')
+      assert(feedback.includes(warnings[0].message))
+      assert.match(feedback, /给模型的卡牌修复反馈/)
+      assert.equal(await readFile(join(full, file), 'utf8'), result.wrote ? original.replace('cardimage:"sha"', broken) : original)
+    }
+    await writeFile(join(full, 'image', 'real.jpg'), 'image fixture')
+    const fixed = await writeExtension(root, { ...base, folder, file, edits: [{ find: broken, replace: 'image:"ext:校图包/image/real.jpg"' }] })
+    assert.equal(fixed.wrote, true)
+    assert.deepEqual(cardWarnings(fixed), [])
+  })
+  await test('manual drafts and new folders cannot confirm local image existence', async () => {
+    const folder = 'DraftCard', code = pack('image:"ext:DraftCard/image/card.png"', 'fixture_card:"牌",fixture_card_info:"描述"').replace('CardFixture', folder)
+    for (const game of [null, root]) {
+      const result = await writeExtension(game, { ...base, folder, writeMode: 'manual', code })
+      assert.equal(result.ok, true)
+      assert.equal(result.wrote, false)
+      assert.deepEqual(cardWarnings(result).map(w => w.code), ['card-image-uncertain'])
+    }
+    assert(!(await readdir(join(root, 'extension'))).includes(folder))
   })
   await test('model repair via exact edits returns a clean result and preserves shared translation', async () => {
     const folder = 'RepairFixture', code = pack('type:"basic"', '', ",character:{translate:{fixture_card:'共享名',fixture_card_info:'共享描述'}}").replace("name:'CardFixture'", "name:'RepairFixture'")

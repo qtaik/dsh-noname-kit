@@ -146,9 +146,11 @@ async function collectPackages(root, options, coverage, budget) {
 function modelPackage(candidate, coverage) {
   const modules = new Map(candidate.files.map(f => [f.file, f.code]))
   const tables = [], registrations = [], tableKeys = new Set(), registrationKeys = new Set()
+  let names = new Map()
   const f = candidate.files.find(file => file.file === candidate.entryFile) || candidate.files[0]
   if (f) {
     const model = sourceModel(f.code, { file: f.file, modules, allModules: candidate.source === 'extension' })
+    names = model.displayNames
     coverage.filesRead += candidate.files.length
     if (!model.parsed && !(model.errors || []).length) issue(coverage, 'parse-failed', f.file, '无法静态解析。')
     for (const error of model.errors || []) issue(coverage, 'parse-failed', error?.file || f.file, typeof error === 'string' ? error : error.message || '无法静态解析。')
@@ -179,8 +181,6 @@ function modelPackage(candidate, coverage) {
       if (registrations.length >= LIMITS.records) { issue(coverage, 'record-limit', f.file, '注册数超过只读目录上限。'); break }
     }
   }
-  const names = new Map()
-  for (const table of tables) if (table.kind === 'translate' && typeof table.literalValue === 'string' && !table.id.endsWith('_info') && !names.has(table.id)) names.set(table.id, table.literalValue)
   for (const table of tables) if (table.kind !== 'translate' && names.has(table.id)) table.name = names.get(table.id)
   return { ...candidate, modules, tables, registrations, names }
 }

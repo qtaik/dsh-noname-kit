@@ -2355,6 +2355,7 @@ window.__ModuleLoader__.load({
       /* 优先使用内核上报的房间角色；缺少 role 时根据已计算的 hostFlow 与 guestFlow 推断。 */
       var isRoomHost = bridge.role === 'host' || !bridge.role && hostFlow;
       var kernelBad = !kernel || kernel.state === 'unknown';
+      var kernelRepair = !!(kernel && (kernel.error || kernel.recoveryPending));
       /* 回执码仅在客人侧的有效连接状态展示，防止继续使用已失效的事件内容。 */
       var answerEv = (phase === 'joining' || phase === 'answer_ready' || phase === 'entering') ? onlinePickEvent(evs, 'answer_ready') : null;
       /* 公开房号与大厅是否开放分别判断；私有大厅不得展示或复用内部房号。 */
@@ -3086,21 +3087,26 @@ window.__ModuleLoader__.load({
               ? h('div', {}, e('div', 'nnk-err', '❌ ' + ((kernel && kernel.error) || '内核状态未知')), h('button', { className: 'nnk-smallbtn', disabled: true, title: '请先确认游戏目录与内核状态' }, '绑定到此 DSH'))
               : h('div', { className: 'nnk-online-runtime' },
                 kernel.state === 'missing' ? e('div', 'nnk-hint', '内核未安装,点下面按钮安装。')
-                  : kernel.state === 'stale' ? e('div', 'nnk-hint', kernel.error || '插件更新过,内核也该升级了。')
-                    : e('div', 'nnk-ok', '✅ 内核已安装' + (bridge.kernelVersion ? '(v' + bridge.kernelVersion + ')' : '')),
-                bridge.cfg && bridge.cfg.autoTransfer === false
-                  ? e('div', 'nnk-hint', '本机已关闭自动补传，可自行安装扩展后重新体检。')
-                  : bridge.state && bridge.state.transferAvailable === true
-                  ? e('div', 'nnk-ok', '自动补传已就绪；客机逐批确认后接收并更新扩展，成功后自动启用，完整重启无名杀后生效。')
-                  : status.runtimeStatus === 'restart_required'
-                  ? e('div', 'nnk-err', '⚠️ 内核状态尚未确认：运行内核或磁盘内容不是当前版本，或旧版补传停用处理尚未就绪。请升级内核并完全重启游戏。')
-                  : status.runtimeStatus === 'b0_active'
-                    ? e('div', 'nnk-ok', '🛡 旧版补传已停用(运行标识:' + bridge.kernelBuild + ')')
-                    : null,
+                  : kernel.state === 'stale' ? h('div', {},
+                      e('div', kernelRepair ? 'nnk-err' : 'nnk-hint', kernel.error || (kernel.recoveryPending ? '上次内核安装尚未恢复完成，请关闭游戏后修复内核。' : '内核内容有差异，同步时会自动备份，重启游戏后即可生效。')),
+                      kernelRepair ? e('div', 'nnk-hint', '确认游戏已关闭、目录与权限正常后可修复内核；会备份原内核，完成后请完全退出并重启无名杀。') : null)
+                    : e('div', 'nnk-ok', '✅ 内核已安装' + (bridge.kernelVersion ? '(v' + bridge.kernelVersion + ')' : '') + (kernel.comparison === 'line_endings_only' ? '（仅换行格式不同，无需更新）' : '')),
+                status.runtimeStatus === 'restart_required'
+                  ? e('div', 'nnk-err', kernel.state === 'ok'
+                      ? '⚠️ 磁盘内核已就绪，当前运行状态尚未就绪。请完全退出并重启无名杀，使游戏加载已安装内核；无需重复安装。'
+                      : '⚠️ 运行内核状态尚未确认。请先核对磁盘内核状态；如需同步或修复，会备份原内核，完成后请完全退出并重启无名杀。')
+                  : bridge.cfg && bridge.cfg.autoTransfer === false
+                    ? e('div', 'nnk-hint', '本机已关闭自动补传，可自行安装扩展后重新体检。')
+                    : bridge.state && bridge.state.transferAvailable === true
+                      ? e('div', 'nnk-ok', '自动补传已就绪；客机逐批确认后接收并更新扩展，成功后自动启用，完整重启无名杀后生效。')
+                      : status.runtimeStatus === 'b0_active'
+                        ? e('div', 'nnk-ok', '🛡 旧版补传已停用(运行标识:' + bridge.kernelBuild + ')')
+                        : null,
                 h('div', { className: 'nnk-row' },
                   kernel.state !== 'ok'
-                    ? h('button', { className: 'nnk-submit', style: { marginTop: '0' }, disabled: installBusy || !!(status.batchRecovery && status.batchRecovery.status!=='none'), onClick: installKernel }, kernel.state === 'stale' ? '⬆️ 升级内核' : '📦 安装内核')
-                    : h('button', { className: 'nnk-smallbtn', disabled: installBusy || !!(status.batchRecovery && status.batchRecovery.status!=='none'), onClick: installKernel }, '🔁 重装内核'),
+                    ? h('button', { className: 'nnk-submit', style: { marginTop: '0' }, disabled: installBusy || !!(status.batchRecovery && status.batchRecovery.status!=='none'), onClick: installKernel }, kernel.state === 'stale' ? (kernelRepair ? '🛠 修复内核' : '🔄 同步内核') : '📦 安装内核')
+                    : status.runtimeStatus === 'restart_required' ? null
+                      : h('button', { className: 'nnk-smallbtn', disabled: installBusy || !!(status.batchRecovery && status.batchRecovery.status!=='none'), onClick: installKernel }, '🔁 重装内核'),
                   h('button', { className: 'nnk-smallbtn', disabled: installBusy || kernel.state === 'missing' || kernel.state === 'unknown' || !!(status.batchRecovery && status.batchRecovery.status !== 'none'), onClick: bindKernelBridge }, '绑定到此 DSH')),
                 h('div', { className: 'nnk-phaseline' },
                   bridgeOnline

@@ -122,11 +122,38 @@ await test('an asynchronous ordinary writer holds the lease across awaits and ne
 });
 await test('ordinary write and kernel install refuse pending recovery before recreating extension/',async()=>{
   const f=fixture();writeFileSync(f.root+'/noname.js','');crash(f,'new:乙包');assert.equal(existsSync(f.root+'/extension'),false);
+  const {writeExtension}=await import('../src/write.js'), {installKernelFiles}=await import('../src/kernel-install.js');
+  const {copyImages}=await import('../src/images.js'), {copyAudios}=await import('../src/audio.js');
+  const media=[
+    {copy:copyImages,key:'images',source:f.root+'/portrait.png',target:'portrait.png',dir:'image'},
+    {copy:copyAudios,key:'audios',source:f.root+'/voice.mp3',target:'skill/voice.mp3',dir:'audio'},
+  ];
   try{
-    const {writeExtension}=await import('../src/write.js'),{copyImages}=await import('../src/images.js'),{copyAudios}=await import('../src/audio.js'),{installKernelFiles}=await import('../src/kernel-install.js');
-    await assert.rejects(writeExtension(f.root,{folder:'新包',code:'bad'}),/离线恢复/);await assert.rejects(copyImages(f.root,{folder:'新包',images:[]}),/离线恢复/);await assert.rejects(copyAudios(f.root,{folder:'新包',audios:[]}),/离线恢复/);
-    assert.equal(installKernelFiles({root:f.root}).ok,false);assert.equal(existsSync(f.root+'/extension'),false);
-  }finally{core.recover(f.root)}old(f);
+    await assert.rejects(writeExtension(f.root,{folder:'新包',code:'bad'}),/离线恢复/);
+    for(const {copy,key,source,target} of media){
+      writeFileSync(source,'fixture-'+key);
+      for(const entries of [[],[{source,target}]]){
+        const result=await copy(f.root,{folder:'新包',[key]:entries});
+        assert.equal(result.ok,false);
+        assert.deepEqual(result.copied,[]);
+        assert.match(result.errors[0].error,/离线恢复/);
+        assert.equal(existsSync(f.root+'/extension'),false);
+      }
+    }
+    const install=installKernelFiles({root:f.root});
+    assert.equal(install.ok,false);
+    assert.match(install.error,/离线恢复/);
+    assert.equal(existsSync(f.root+'/extension'),false);
+  }finally{core.recover(f.root)}
+  old(f);
+  // Reuse the same inputs to distinguish the recovery guard from invalid media requests.
+  for(const {copy,key,source,target,dir} of media){
+    const result=await copy(f.root,{folder:'新包',[key]:[{source,target}]});
+    assert.equal(result.ok,true,JSON.stringify(result.errors));
+    assert.deepEqual(result.copied,[target]);
+    assert.deepEqual(readFileSync(f.root+'/extension/新包/'+dir+'/'+target),readFileSync(source));
+  }
+  old(f);
 });
 for(const point of ['state:rolled_back','permissions:old:甲包','publish:old'])await test('rollback process crash at '+point+' remains recoverable as the whole old batch',()=>{
   const f=fixture();crash(f,point,false,true);assert.equal(core.recover(f.root).status,'rolled_back');old(f);

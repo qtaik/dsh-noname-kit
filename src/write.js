@@ -630,7 +630,7 @@ function extractDisplayNames(code, sectionNames = ['translate'], options = {}) {
 export async function listEntries(nonameDir, folder, kind) {
   if (kind !== 'character' && kind !== 'card') return { ok: false, kind, entries: [], error: 'kind 应为 character 或 card。' }
   const { full } = safeFolderPath(nonameDir, folder), state = packageBlocks(await loadPackageSources(full))
-  const names = new Map(state.tables.filter(t => t.kind === 'translate' && typeof t.literalValue === 'string').map(t => [t.id, t.literalValue]))
+  const names = state.displayNames
   const entries = state.blocks.filter(b => b.kind === kind).map(b => ({ id: b.id, lines: b.lines, name: names.get(b.id) || '', file: b.file, ambiguous: !!b.ambiguous }))
   return { ok: entries.length > 0 || state.coverage.complete, kind, entries, coverage: state.coverage, ...(!state.coverage.complete ? { error: '静态扫描不完整，请查看 coverage；未读取的内容不能判定不存在。' } : {}) }
 }
@@ -641,7 +641,7 @@ export async function listEntrySkills(nonameDir, folder, entryId) {
   const { full } = safeFolderPath(nonameDir, folder), state = packageBlocks(await loadPackageSources(full))
   const choices = state.tables.filter(t => ['character', 'card'].includes(t.kind) && t.id === entryId)
   if (choices.length !== 1) return { ok: false, skills: [], coverage: state.coverage, error: choices.length ? '同名条目有多个物理来源，不能猜选其技能。' : state.coverage.complete ? '未找到指定条目。' : '扫描不完整，不能判定条目不存在。' }
-  const names = new Map(state.tables.filter(t => t.kind === 'translate' && typeof t.literalValue === 'string').map(t => [t.id, t.literalValue]))
+  const names = state.displayNames
   const skills = (choices[0].skillIds || []).filter(isEntryId).map(id => ({ id, name: names.get(id) || '' }))
   return { ok: true, skills, coverage: state.coverage, ...(choices[0].skillsDynamic ? { warning: '技能引用包含动态内容，仅列出静态可确认的部分。' } : {}) }
 }

@@ -192,6 +192,16 @@ await test('explicit classic cannot silently accept ESM', () => {
   assert.equal(result.style, 'classic'); assert.equal(result.ok, false)
   assert.ok(result.errors.some(error => /语法错误/.test(error.message)))
 })
+await test('manual delivery and validation use the same entry style without writing', async () => {
+  for (const style of [undefined, 'classic', 'module']) {
+    const args = { folder: 'Fixture', code: esm, file: 'extension.js', style, writeMode: 'manual' }
+    const verdict = validateFileCode(args)
+    const draft = await writeExtension(null, args)
+    assert.equal(verdict.ok, style !== 'classic')
+    assert.equal(draft.ok, verdict.ok)
+    assert.equal(draft.wrote, false)
+  }
+})
 await test('explicit module never falls back to sloppy classic compilation', () => {
   const result = validateExtensionCode({ code: 'with({}){};const pack={name:"Fixture"};', style: 'module' })
   assert.equal(result.style, 'module'); assert.equal(result.ok, false)

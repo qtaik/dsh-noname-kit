@@ -1,5 +1,5 @@
 import { lstat, realpath } from 'node:fs/promises'
-import { resolve, relative, isAbsolute, parse, join, sep } from 'node:path'
+import { resolve, relative, isAbsolute, parse, join, sep, basename } from 'node:path'
 import { loadPackageSources, PACKAGE_READ_LIMITS } from './package-read.js'
 import { sourceStructure } from './module-parser.js'
 import { isEntryId } from './entry-id.js'
@@ -107,15 +107,36 @@ async function noLinks(target, assertNoLinkPath, allowMissing = false) {
   }
   return true
 }
+// The renderer resolves ext: from extension/. Other relative assets may belong
+// to the game itself. Only probe references explicitly owned by this folder.
+function localImagePath(reference, folderName) {
+  const match = /^(?:ext:|(?:\.\/)?extension\/)([^/]+)\/(.*)$/.exec(reference.split(/[?#]/, 1)[0])
+  if (!match || !folderName) return null
+  const owner = decodeURIComponent(match[1])
+  if (process.platform === 'win32' ? owner.toLowerCase() !== folderName.toLowerCase() : owner !== folderName) return null
+  const parts = match[2].split('/', PACKAGE_READ_LIMITS.depth + 2)
+  if (parts.length > PACKAGE_READ_LIMITS.depth + 1) throw new Error('图片引用的目录层级超过检查范围。')
+  return parts.map(part => {
+    const name = decodeURIComponent(part)
+    if (!name || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
+      throw new Error('图片引用含不安全或无法识别的路径段。')
+    }
+    return name
+  }).join('/')
+}
+async function imageExists(root, file, guard) {
+  const target = resolve(root, file)
+  if (!inside(root, target)) throw new Error('图片检查路径越界。')
+  if (!await noLinks(target, guard, true)) return false
+  const info = await lstat(target), actual = await realpath(target)
+  if (!inside(root, actual)) throw new Error('图片真实路径越界。')
+  await noLinks(target, guard)
+  return info.isFile()
+}
 async function findImage(root, id, guard) {
   for (const ext of IMAGE_EXTENSIONS) {
-    const file = `image/${id}.${ext}`, target = resolve(root, file)
-    if (!inside(root, target)) throw new Error('图片检查路径越界。')
-    if (!await noLinks(target, guard, true)) continue
-    const info = await lstat(target), actual = await realpath(target)
-    if (!inside(root, actual)) throw new Error('图片真实路径越界。')
-    await noLinks(target, guard)
-    if (info.isFile()) return file
+    const file = `image/${id}.${ext}`
+    if (await imageExists(root, file, guard)) return file
   }
   return null
 }
@@ -221,15 +242,26 @@ export async function checkChangedCards(before, after, { folder, file = 'extensi
           warnings.push({ code: 'card-image-uncertain', cardId: id, file: pkg.file, message: `卡牌 ${id} 的图片字段或对象 spread 含动态/不可解析表达式，不能认定未引用图片。${loaderAdvice}` })
           continue
         }
-        // A fully static usable string may intentionally reference a shared
-        // engine material. Do not impose a local filename or fullskin recipe.
-        if (imageFields.some(value => value.type === 'string' && value.value.trim())) continue
-        if (!readableRoot) {
-          warnings.push({ code: 'card-image-uncertain', cardId: id, file: pkg.file, message: `卡牌 ${id} 未发现明确图片引用，但当前为纯源码预检（无可读取的扩展包目录），无法探测包内素材或跨文件来源，不能认定缺图。${loaderAdvice}` })
-          continue
-        }
+        // cardimage selects another card before the renderer consults image.
+        const [imageField, alias] = imageFields
+        if (alias.type === 'string' && alias.value.trim() && alias.value !== id) continue
         try {
+          const explicit = imageField.type === 'string' && imageField.value.trim().length > 0
+          const path = explicit ? localImagePath(imageField.value, root ? basename(root) : pkg.identityEvidence?.name) : null
+          if (explicit && !path) continue
+          if (!readableRoot) {
+            warnings.push({ code: 'card-image-uncertain', cardId: id, file: pkg.file, message: `卡牌 ${id} ${path ? `引用了本包图片 ${path}` : '未发现明确图片引用'}，当前为纯源码预检，无法核实包内素材，不能认定缺图。${loaderAdvice}` })
+            continue
+          }
+          if (path && await imageExists(root, path, assertNoLinkPath)) continue
           const image = await findImage(root, id, assertNoLinkPath)
+          if (path) {
+            const hint = image ? `已找到 ${image}，请核对是否为目标卡图，优先修正引用，不要重复补图。`
+              : '请核对目录、文件名与后缀，确认素材确实缺失后再补图。'
+            warnings.push({ code: image ? 'card-image-unreferenced' : 'card-image-missing', cardId: id, file: pkg.file,
+              message: `卡牌 ${id} 的 image 引用在本包中找不到对应文件「${path}」。${hint}` })
+            continue
+          }
           warnings.push({ code: image ? 'card-image-unreferenced' : 'card-image-missing', cardId: id, file: pkg.file,
             message: image ? `卡牌 ${id} 存在包内素材 ${image}，但静态定义中未发现 image/cardimage 等明确图片引用；这可能是默认约定或共享机制，并非已确认缺陷。${loaderAdvice}`
               : `卡牌 ${id} 未发现明确图片引用，也未找到包内 image/${id}.{jpg,jpeg,png,gif,webp}；可能使用引擎默认约定、别名或共享素材，不能据此断定缺图。${loaderAdvice}` })

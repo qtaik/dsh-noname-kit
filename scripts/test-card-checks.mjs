@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createRequire } from 'node:module'
 import { checkChangedCards } from '../src/card-checks.js'
 import { sourceStructure } from '../src/module-parser.js'
@@ -44,6 +44,60 @@ try {
       const warnings = await check(pack(''), pack(`foo:{${image}}`))
       assert(!warnings.some(w => w.code.startsWith('card-image-')))
     }
+  })
+  const own = 'ext:' + basename(root) + '/'
+  const withImage = (reference, extra = '') => pack('foo:{image:' + JSON.stringify(reference) + extra + '}')
+  await test('本包内的显式引用缺失时，指出目标路径及已有的同名素材', async () => {
+    const warnings = await check(pack(''), withImage(own + 'image/wrong.png'))
+    const issue = warnings.find(w => w.code === 'card-image-unreferenced')
+    assert.equal(issue?.cardId, 'foo')
+    assert.match(issue.message, /image\/wrong\.png/)
+    assert.match(issue.message, /image\/foo\.jpg/)
+    assert(!codes(warnings).includes('card-image-missing'))
+  })
+  await test('显式本包路径指向可用的普通文件，无需按卡牌 ID 改名', async () => {
+    await mkdir(join(root, 'image', '共用'))
+    await writeFile(join(root, 'image', '共用', '牌 面.png'), 'image fixture')
+    for (const prefix of [own, 'extension/' + basename(root) + '/', './extension/' + basename(root) + '/']) {
+      assert.deepEqual(await check(pack(''), withImage(prefix + 'image/共用/牌%20面.png?v=1#art')), [])
+    }
+  })
+  await test('同名 cardimage 仍从本卡取图，目录不能冒充图片文件', async () => {
+    const warnings = await check(pack(''), withImage(own + 'image/共用', ',cardimage:"foo"'))
+    assert.deepEqual(codes(warnings), ['card-image-unreferenced'])
+    assert.match(warnings[0].message, /image\/共用/)
+  })
+  await test('只变更翻译时不重查存量坏路径', async () => {
+    const before = withImage(own + 'image/wrong.png')
+    assert.deepEqual(await check(before, before.replace('描述', '新描述')), [])
+  })
+  await test('跨包、引擎路径、网络图、数据库与优先的卡牌别名不当作本包文件', async () => {
+    for (const ref of ['ext:' + basename(root) + 'Extra/missing.png', 'extension/共享包/image/a.png',
+      'image/card/sha.png', 'https://example.invalid/card.jpg', 'data:image/png;base64,AA==', 'db:extension-test:foo.png', 'character:caocao']) {
+      assert.deepEqual(await check(pack(''), withImage(ref)), [])
+    }
+    assert.deepEqual(await check(pack(''), withImage(own + 'image/wrong.png', ',cardimage:"sha"')), [])
+    const dynamic = await check(pack(''), withImage(own + 'image/wrong.png', ',cardimage:chooseAlias()'))
+    assert.deepEqual(codes(dynamic), ['card-image-uncertain'])
+  })
+  await test('拒绝越界、编码分隔符和设备路径，不能将检查失败报成缺图', async () => {
+    for (const suffix of ['../outside.png', '%2E%2e/secret.png', 'image/..%2Fsecret.png', 'image/%5Coutside.png',
+      '/absolute.png', 'C:/external.png', 'image/name.png:stream', 'image/%00.png', 'image/bad%ZZ.jpg',
+      'image/NUL.png', 'image/..\\other.png', 'deep/'.repeat(30) + 'card.jpg']) {
+      const warnings = await check(pack(''), withImage(own + suffix), { assertNoLinkPath(target) {
+        assert(target === root || target === join(root, 'extension.js'), '不应探测非法图片路径')
+      } })
+      assert.deepEqual(codes(warnings), ['card-check-incomplete'], suffix)
+      assert(!warnings.some(w => w.message.includes('不应探测非法图片路径')))
+    }
+  })
+  await test('引用经过链接目录时只提示无法核实', async () => {
+    const link = join(root, 'image', 'linked')
+    await symlink(join(root, 'image', '共用'), link, process.platform === 'win32' ? 'junction' : 'dir')
+    try {
+      const warnings = await check(pack(''), withImage(own + 'image/linked/牌 面.png'))
+      assert.deepEqual(codes(warnings), ['card-check-incomplete'])
+    } finally { await rm(link, { force: true }) }
   })
   await test('true/123 翻译不能通过质量检查', async () => {
     const warnings = await check(pack(''), pack('foo:{image:"shared"}', 'foo:true,foo_info:123'))

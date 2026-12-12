@@ -27,6 +27,19 @@ function fieldOf(prop) {
   const id = prop.key.type === 'Identifier' ? prop.key.name : prop.key.value
   return isEntryId(id) ? id : null
 }
+// Legacy display labels are read separately from editable translation blocks.
+function translationLabel(value) {
+  if (value.type === 'ArrayExpression') value = value.elements[0]
+  else if (value.type === 'ObjectExpression') {
+    if (value.properties.some(p => p.type === 'SpreadElement' || p.computed || p.kind !== 'init' || p.method)) return null
+    const fields = value.properties.filter(p => keyOf(p) === 'name')
+    if (fields.length !== 1) return null
+    value = fields[0].value
+  }
+  if (value?.type === 'Literal' && typeof value.value === 'string') return value.value
+  if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked
+  return null
+}
 function members(node) {
   if (node?.type !== 'MemberExpression') return null
   const rest = members(node.object) || (node.object.type === 'Identifier' ? [node.object.name] : null)
@@ -170,6 +183,7 @@ export function sourceModel(code, options = {}) {
   const models = new Map()
   const sections = new Map()
   const tables = []
+  const displayNames = new Map()
   const registrations = []
   const cardPackages = []
   const seenCardPackages = new Set()
@@ -701,6 +715,16 @@ export function sourceModel(code, options = {}) {
     const token = m.file + ':' + node.start + ':' + kind
     if (activeTables.has(token)) { addIssue(m, 'Cyclic table spread', kind); return }
     const explicit = node.properties.filter(p => p.type !== 'SpreadElement' && keyOf(p))
+    if (kind === 'translate' && !visitedTables.has(token)) {
+      for (const prop of explicit) {
+        const id = keyOf(prop)
+        if (id.endsWith('_info')) continue
+        const label = translationLabel(prop.value)
+        if (!label?.trim()) continue
+        // A conflicting label must not identify a different entry in the editor.
+        displayNames.set(id, displayNames.has(id) && displayNames.get(id) !== label ? '' : label)
+      }
+    }
     const own = explicit.filter(p => contentShape(p, m, kind, inferred))
     if (inferred && explicit.length && !own.length && !node.properties.some(p => p.type === 'SpreadElement')) return
     if (derived) for (const prop of node.properties) {
@@ -915,7 +939,7 @@ export function sourceModel(code, options = {}) {
   return { parsed: !!main.ast, syntaxOk: !!main.ast, parseError: main.error, parseSourceType: main.sourceType, errors,
     objects: ownObjects, sections: ownSections, comments: main.comments, assignedIds: [...new Set(assignedIds)],
     imports: main.imports, exports: main.exports.map(e => ({ name: e.name, ...(e.node.type === 'Identifier' ? { local: e.node.name } : {}) })),
-    registrations, tables, unresolved, ...(options.cardChecks ? { cardPackages, cardCheckIncomplete } : {}) }
+    registrations, tables, displayNames, unresolved, ...(options.cardChecks ? { cardPackages, cardCheckIncomplete } : {}) }
 }
 
 export function sourceStructure(code, options = {}) {

@@ -37,6 +37,7 @@ await test('Empty public lobby has no live round and may promote without derefer
 });
 await test('Guest party acceptance requires prior supported-peer capability/lobby schema',async()=>{
   const actualOwner={},otherOwner={},sent=[],sessions={peerForActualOwner:o=>o===actualOwner?'actual-host':o===otherOwner?'foreign':null,isLive:()=>true,
+    getOwner:peer=>peer==='actual-host'?actualOwner:peer==='foreign'?otherOwner:null,
     setIdentity(_id,owner,value){assert.equal(owner,actualOwner);assert.equal(value.name,'Host');},sendControl:(...v)=>sent.push(v)};
   const coordinator=new InitialPartyCoordinator({sessions,engines:{current:null},onEvent:observe});coordinator.setRole('guest');coordinator.guestPeer='actual-host';
   const accepted={type:'party-accepted',data:envelope({partySessionId:'party',roundId:'round',operationId:'operation',targetPeerId:'local-guest',slot:1,mode:'single'})};

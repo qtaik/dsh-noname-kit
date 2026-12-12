@@ -8,7 +8,8 @@ const clone=x=>JSON.parse(JSON.stringify(x)),H='1'.repeat(64),D='2'.repeat(64);
 const scope=(id,generation=3)=>({sessionId:'party',roundId:'round',documentGeneration:generation,bindingId:'binding-'+id,bindingNonce:'nonce-'+id,expectedOrigin:'http://localhost:8089'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
 // The two supported official versions share this avatar method. The fixture uses it to verify admission.
-class NativeAvatarPlayer {
+// A template literal preserves the fixture's LF method text on CRLF checkouts.
+const NativeAvatarPlayer = Function(`return class NativeAvatarPlayer {
   setAvatar(name2, name22, video, fakeme) {
     var node;
     if (this.name2 == name2) {
@@ -45,7 +46,7 @@ class NativeAvatarPlayer {
       name22
     );
   }
-}
+}`)()
 const avatarCallback='_noname_func:function (player, name3, name23) {\n        player.setAvatar(name3, name23, false);\n      }';
 function avatarFixture(version='1.11.6'){
  const player=Object.assign(new NativeAvatarPlayer(),{playerid:'actual-player',name:'re_zuoci'}),env={game:{online:true,players:[player],dead:[],additionaldead:[]},lib:{version,playerOL:{'actual-player':player},character:{re_zuoci:{}}}};

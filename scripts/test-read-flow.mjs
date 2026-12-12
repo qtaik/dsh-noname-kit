@@ -28,6 +28,37 @@ await check('physical file selection sees imported definitions', async () => { c
 await check('entry selection shares package graph', async () => { const r = await listEntries(game,'Graph','character'); assert.equal(r.entries[0].file,'defs.js'); assert.equal(r.entries[0].id,'hero'); const s=await listEntrySkills(game,'Graph','hero'); assert.deepEqual(s.skills,[{id:'guard',name:'守护'}]) })
 await check('catalog and extension agree on physical entry', async () => { const r=await readCatalog(game,{source:'extension',kind:'character',pack:'Graph',entry:'skill:guard'}); assert.equal(r.ok,true); assert.equal(r.code,'guard:{content(){}}'); assert.equal(r.file,'extension/Graph/defs.js') })
 
+await put('Labels', 'extension.js', [
+  'const character = {hero:["male","wei",4,["guard","move"]], ambiguous:["female","qun",3,[]]};',
+  'const card = {charm:{type:"trick"}};',
+  'const translate = {hero:["凌霜","简介"], charm:{name:"疾风符"}, ambiguous:"甲", ambiguous:["乙"], hero_info:"描述"};',
+].join('\n'))
+await put('Labels', 'character/translate.js', 'export default {guard:{name:"格挡"}, move:{name:"移步"}}')
+await check('legacy labels work in the editor and across separate translation files', async () => {
+  const chars = await listEntries(game, 'Labels', 'character')
+  assert.equal(chars.entries.find(e => e.id === 'hero').name, '凌霜')
+  assert.equal(chars.entries.find(e => e.id === 'ambiguous').name, '')
+  const cards = await listEntries(game, 'Labels', 'card')
+  assert.equal(cards.entries.find(e => e.id === 'charm').name, '疾风符')
+  const skills = await listEntrySkills(game, 'Labels', 'hero')
+  assert.deepEqual(skills.skills, [{id:'guard', name:'格挡'}, {id:'move', name:'移步'}])
+})
+await check('catalog agrees with the editor without exposing object labels for block edits', async () => {
+  const result = await listCatalog(game, {source:'extension', kind:'card', pack:'Labels', includeEntries:true})
+  assert.equal(result.packs[0].entries.find(e => e.kind === 'card' && e.id === 'charm').name, '疾风符')
+  const blocks = await read('Labels', { listBlocks:true })
+  assert(!blocks.blocks.blocks.some(b => b.key === 'translate:charm'))
+})
+await check('dynamic, nested, computed and conflicting names are never executed or guessed', async () => {
+  const values = ['[unknown(), "简介"]', '{get name(){ throw Error("never run") }}', '{details:{name:"嵌套"}}',
+    '{name:"旧名", ...runtime}', '{["name"]:"计算"}', '{name:"甲",name:"乙"}', '{name: `动态${tick()}`}', '{name:42}']
+  const entries = values.map((v,i) => 'c'+i+':{type:"trick"}').join(',')
+  const labels = values.map((v,i) => 'c'+i+':'+v).join(',')
+  await put('UncertainLabels','extension.js','const card={'+entries+'};const translate={'+labels+'};')
+  const cards = await listEntries(game, 'UncertainLabels', 'card')
+  assert.equal(cards.entries.length, values.length)
+  assert(cards.entries.every(e => e.name === ''))
+})
 await put('Duplicate','extension.js',"const skill={same:{n:1},same:{n:2}};const translate={same:'一',same:'二',same_info:'描述'};")
 await check('same-file duplicate skill read refuses to guess',async()=>{const r=await read('Duplicate',{block:'skill:same'});assert.equal(r.code,undefined);assert.equal(r.ambiguous.sources.length,2)})
 await check('same-file duplicate translation read refuses to guess',async()=>{const r=await read('Duplicate',{block:'translate:same'});assert.equal(r.code,undefined);assert.equal(r.ambiguous.sources.length,3)})

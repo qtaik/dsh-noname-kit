@@ -262,7 +262,7 @@ export function apply(ctx, config) {
     parameters: {
       code: { type: 'string', required: true, description: 'Complete content of the file being checked, not an isolated skill property.' },
       file: { type: 'string', description: 'Package-relative .js or .json path. Defaults to extension.js; e.g. skill.js, character/character.js or info.json.' },
-      style: { type: 'string', enum: ['classic', 'module'], description: 'Authoring style hint — the tool detects the actual style and only warns on mismatch. Sub-directory module files of multi-file packs are always checked as ESM.' },
+      style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
       kind: { type: 'string', enum: ['character', 'card'], description: 'Structure hints to apply (character/card). Omit to skip.' },
       folder: { type: 'string', description: 'Target folder, for name-consistency check.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
@@ -417,7 +417,7 @@ export function apply(ctx, config) {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
       file: { type: 'string', description: 'Relative .js path inside the extension package for multi-file packs (e.g. character/character.js). Defaults to extension.js. Block-mode requires that file to be anchored (workshop migrate button first).' },
       code: { type: 'string', description: 'Complete content of the selected file. Required in full-text mode; omit in block mode.' },
-      style: { type: 'string', enum: ['classic', 'module'], description: 'Authoring style hint — the tool detects the actual style and only warns on mismatch. Sub-directory module files of multi-file packs are always checked as ESM.' },
+      style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
       kind: { type: 'string', enum: ['character', 'card'], description: 'Structure hints to apply (character/card). Omit to skip.' },
       infoJson: { type: 'string', description: 'Companion info.json content, parsed before any source write. This does not enable arbitrary JSON file writes.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },

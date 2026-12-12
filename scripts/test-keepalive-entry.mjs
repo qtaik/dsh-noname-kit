@@ -1,10 +1,9 @@
 import testPaths from './fixtures/test-paths.cjs';
-import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import vm from 'node:vm';import {EventEmitter} from 'node:events';import {pathToFileURL,fileURLToPath} from 'node:url';
+import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import vm from 'node:vm';import {EventEmitter} from 'node:events';
 const W=testPaths.sourceRoot(),out=testPaths.tempPrefix('keepalive-entry-')+new Date().toISOString().replace(/[:.]/g,'-');
 fs.mkdirSync(out);
-for(const file of ['engine-binding.js','initial-party.js','round-settlement.js','native-settlement.js','round-continuation.js','plugin-room.js','lobby-owner.js'])fs.copyFileSync(path.join(W,'online-kernel/keepalive',file),path.join(out,file));fs.copyFileSync(path.join(W,'online-kernel/src/bridge.js'),path.join(out,'bridge.js'));
-const {EngineBindingManager}=await import(pathToFileURL(path.join(out,'engine-binding.js')));
-const {InitialPartyCoordinator}=await import(pathToFileURL(path.join(out,'initial-party.js')));
+const {EngineBindingManager}=await import(testPaths.sourceUrl('online-kernel/keepalive/engine-binding.js'));
+const {InitialPartyCoordinator}=await import(testPaths.sourceUrl('online-kernel/keepalive/initial-party.js'));
 const tests=[];async function test(name,fn){try{await fn();tests.push({name,ok:true});console.log('ok',name);}catch(error){tests.push({name,ok:false,error:String(error),stack:error.stack});console.error('FAIL',name,error);}}
 const scope=(round='r',generation=1)=>({sessionId:'p',roundId:round,documentGeneration:generation,bindingId:'b'+generation,bindingNonce:'n'+generation,expectedOrigin:'http://localhost:8089'});
 function startupFixture(role,preference,current=true,savedMode='identity'){
@@ -145,10 +144,14 @@ await test('Bridge serially awaits async commands and reports rejected commands'
   let intervalSeq=0,postResolve;const ctx={window:{__nnk__:nnk,addEventListener(){}},location:{origin:'http://localhost'},document:{},console,AbortController,URL,Date,Promise,setTimeout,clearTimeout,fetch:(url,options)=>{
     if(options?.method!=='POST')return Promise.resolve({ok:true,json:async()=>({baseUrl:'http://127.0.0.1:3081/noname-kit-api',token:'t'})});posted.push(JSON.parse(options.body));return new Promise(resolve=>{postResolve=resolve;});},
  setInterval(fn){intervals.set(++intervalSeq,fn);return intervalSeq;},clearInterval(id){intervals.delete(id);}};
- vm.runInNewContext(fs.readFileSync(path.join(out,'bridge.js'),'utf8'),ctx);
+ vm.runInNewContext(fs.readFileSync(path.join(W,'online-kernel/src/bridge.js'),'utf8'),ctx);
  await nnk.modules.bridge.init({dispatch:async cmd=>{calls.push('start '+cmd.action);await Promise.resolve();if(cmd.action==='bad')throw Error('async rejected');calls.push('end '+cmd.action);}});
   await waitUntil(()=>posted.length===1);
-  postResolve({ok:true,json:async()=>({commands:[{action:'bad'},{action:'good'}]})});await waitUntil(()=>!nnk.modules.bridge.snapshot().polling);
+  postResolve({ok:true,json:async()=>({commands:[{action:'bad'},{action:'good'}]})});
+  await waitUntil(()=>{
+    const state=nnk.modules.bridge.snapshot();
+    return !state.polling&&!state.commandRunning&&state.commandPending===0;
+  });
  assert.deepEqual(calls,['start bad','start good','end good']);assert.equal(nnk.modules.bridge.snapshot().events,1);
   [...intervals.values()][0]();await waitUntil(()=>posted.length===2);assert.equal(posted.at(-1).events[0].data.cmd,'bad');
   nnk.modules.bridge.stop('old');postResolve({ok:true,json:async()=>({commands:[{action:'late'}]})});await waitUntil(()=>!nnk.modules.bridge.snapshot().polling);assert.equal(calls.includes('start late'),false);assert.equal(intervals.size,0);

@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { webcrypto } from 'node:crypto'
 import { runInNewContext } from 'node:vm'
+import { functionSources } from './fixtures/source-functions.mjs'
 const req=createRequire(import.meta.url), base=testPaths.tempDir();mkdirSync(base,{recursive:true})
 const root=mkdtempSync(base+'/b6-consent-');
 for(const name of ['甲包','乙包']) { mkdirSync(root+'/extension/'+name,{recursive:true});writeFileSync(root+'/extension/'+name+'/extension.js','executable-'+name);writeFileSync(root+'/extension/'+name+'/data.json','{"a":1}') }
@@ -50,9 +51,39 @@ await test('lost refusal receipts expire and converge to the stronger terminal s
 await test('racing cancellation and timeout converge without reviving auth',async()=>{const k=fixture();await k.offer();k.host.api.cancel(k.binding(k.host));k.tick(120000);await k.pump();assert.equal(k.snapshot(k.host).status,'cancelled');assert.equal(k.snapshot(k.guest).status,'cancelled')})
 await test('heartbeat summaries retain binding and actual totals without file lists',async()=>{const k=fixture();await k.offer();const summary=k.guest.api.summaries()[0];assert.equal(summary.digest,k.snapshot(k.guest).digest);assert.equal(summary.batch.count,4);assert.equal(summary.batch.extensions[0].fileCount,2);assert.equal(summary.batch.extensions[0].files,undefined);assert.ok(k.guest.events.every(e=>!e.data?.batch))})
 await test('actual kernel heartbeat dispatch verifies local IDs before granting consent',async()=>{
-  const k=fixture(),b=await k.offer(),ctx=k.contexts[1],bodies=[];ctx.location={origin:'https://probe'};ctx.window.addEventListener=()=>{};ctx.AbortController=AbortController;ctx.setInterval=()=>0;
-  ctx.fetch=(url,opts)=>{if(!opts?.body)return Promise.resolve({ok:true,json:async()=>({baseUrl:'https://bridge',token:'test'})});bodies.push(JSON.parse(opts.body));return Promise.resolve({ok:true,json:async()=>({commands:[{action:'batch_decision',args:{...b,session:'0'.repeat(32),yes:true}},{action:'batch_decision',args:{...b,yes:true}}]})})};
-  runInNewContext(src('bridge'),ctx);k.guest.nnk.modules.bridge.init();await k.pump();assert.equal(k.snapshot(k.guest).status,'authorized_paused');assert.equal(bodies[0].state.batchProposals[0].digest,b.digest);assert.equal(bodies[0].state.batchProposals[0].batch.extensions[0].files,undefined)
+  const k=fixture(), binding=await k.offer(), ctx=k.contexts[1], posts=[];
+  const baseUrl='http://127.0.0.1:34567/noname-kit-api';
+  let poll;
+  Object.assign(ctx, {
+    URL, AbortController, location:{origin:'https://probe'}, clearInterval(){},
+    setInterval(fn){poll=fn;return 1},
+    async fetch(url,opts){
+      if(!opts?.body)return {ok:true,json:async()=>({baseUrl,token:'test'})};
+      posts.push({url,body:JSON.parse(opts.body)});
+      const decision=posts.length===1 ? {...binding,session:'0'.repeat(32)} : binding;
+      return {ok:true,json:async()=>({commands:[{action:'batch_decision',args:{...decision,yes:true}}]})};
+    }
+  });
+  ctx.window.addEventListener=()=>{};
+  runInNewContext(src('bridge'),ctx);
+  const bridge=k.guest.nnk.modules.bridge;
+  try{
+    await bridge.init();
+    await k.pump();
+    assert.equal(posts.length,1);
+    assert.equal(posts[0].url,baseUrl+'/online/bridge');
+    const summary=posts[0].body.state.batchProposals[0];
+    assert.equal(summary.digest,binding.digest);
+    assert.equal(summary.batch.extensions[0].files,undefined);
+    assert.equal(k.snapshot(k.guest).status,'pending');
+    assert.equal(k.snapshot(k.host).status,'pending');
+    await poll();
+    await k.pump();
+    assert.equal(posts.length,2);
+    assert.ok(posts[1].body.events.some(event=>event.type==='error' && /授权未生效/.test(event.data.message)));
+    assert.equal(k.snapshot(k.guest).status,'authorized_paused');
+    assert.equal(k.snapshot(k.host).status,'authorized_paused');
+  }finally{bridge.stop()}
 })
 await test('guest disposal and natural host close invalidate auth without replacing native close',async()=>{const k=fixture(),b=await k.offer();k.guest.api.decide({...b,yes:true});await k.pump();let h=0,g=0;k.host.s.onclose=()=>h++;k.guest.s.onclose=()=>g++;k.guest.s.dispose();k.host.c.close();assert.equal(k.snapshot(k.guest).status,'disconnected');assert.equal(g,0);assert.equal(h,1);assert.equal(k.timers.size,0)})
 for(const key of ['session','peerSession','proposal','digest'])await test('stale '+key+' cannot authorize',async()=>{const k=fixture(),b=await k.offer();assert.equal(k.guest.api.decide({...b,[key]:'0'.repeat(key==='digest'?64:32),yes:true}),false);assert.equal(k.snapshot(k.guest).status,'pending')})
@@ -66,9 +97,9 @@ for(const paths of [['A','a'],['a','a/b']])await test('Windows path collision '+
 await test('oversize, missing entry and duplicate extension reject whole proposal',()=>{const k=fixture(),f={path:'extension.js',size:0,sha256:'a'.repeat(64)};for(const extensions of [[{name:'安全',files:[{...f,size:301*1048576}]}],[{name:'安全',files:[{...f,path:'data'}]}],[{name:'A',files:[f]},{name:'a',files:[f]}]])assert.throws(()=>k.host.api.normalize({extensions}))})
 await test('cancel racing asynchronous digest cannot show fresh pending proposal',async()=>{const k=fixture();k.tick(0);await k.pump();await k.host.api.propose(k.host.s,['甲包','乙包']);const msg=k.queue.shift();k.guest.c.onmessage({data:msg.raw});k.guest.api.cancelAll();await k.pump();assert.equal(k.snapshot(k.guest).status,'cancelled');assert.equal(k.snapshot(k.host).status,'cancelled')})
 await test('actual UI renders choices without implicit yes and sends immutable binding',async()=>{
-  const source=readFileSync(new URL('../client.js',import.meta.url),'utf8'),start=source.indexOf('function renderBatchProposals()'),end=source.indexOf('\n      function renderManifestCard',start),commands=[];
+  const source=readFileSync(new URL('../client.js',import.meta.url),'utf8'),commands=[];
   const k=fixture();await k.offer();const scope={carrierSessionId:'legacy-consent-ui-adapter',partyEpoch:0},q={...k.snapshot(k.guest),peerId:'legacy-ui-peer',scope,expires:Date.now()+120000},uiBinding={...k.binding(k.guest),peerId:q.peerId,scope},bridge={state:{batchProposals:[q],transferScope:scope,transferAvailable:true}},h=(t,p,...children)=>({t,p,children:children.flat()}),e=(t,c,x)=>h(t,{className:c},x);
-  let confirmed=false,confirmCalls=0;const renderImpl=new Function('bridge','bridgeOnline','h','e','sendCmd','window','batchUi','setBatchUi',source.slice(start,end)+';return renderBatchProposals();');
+  let confirmed=false,confirmCalls=0;const renderImpl=new Function('bridge','bridgeOnline','h','e','sendCmd','window','batchUi','setBatchUi',functionSources(source,'renderBatchProposals')+';return renderBatchProposals();');
   const render=(...args)=>renderImpl(...args,{confirm:()=>{confirmCalls++;return confirmed}},{},()=>{});const tree=render(bridge,true,h,e,(...args)=>commands.push(args));assert.equal(commands.length,0);
   const all=[];function walk(n){if(!n||typeof n!=='object')return;all.push(n);n.children?.forEach(walk)}tree.forEach(walk);
   const yes=all.find(n=>n.t==='button'&&n.children[0]==='同意本批并接收'),no=all.find(n=>n.t==='button'&&n.children[0]==='拒绝本批'),cancel=all.find(n=>n.t==='button'&&n.children[0]==='终止本次补传');assert.ok(yes&&no&&cancel);

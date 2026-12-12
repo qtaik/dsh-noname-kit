@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
+import { functionSources } from './fixtures/source-functions.mjs'
 import * as guardModule from '../src/guard.js'
 import { readWorkingDirectory } from '../presets/noname-dev/working-directory.mjs'
 import { bundledKernelBuild, bundledKernelVersion, createBridgeSession, kernelRuntimeStatus } from '../src/online.js'
@@ -233,11 +234,11 @@ test('缺包清单定向体检,无归属结果被忽略且重检不自动补传'
   k.acks.pop() // Manifest 上报不是 transfer ack
   assertContained(k)
 })
-test('已下发/旧桥命令的真实 dispatch 仍不能绕过 start 门禁', async () => {
+await asyncTest('已下发/旧桥命令的真实 dispatch 仍不能绕过 start 门禁', async () => {
   const k = kernel()
-  const dispatchCode = sliceBetween(source('online-kernel/src/bridge.js'), 'async function dispatch(cmd)', '/* 命令执行报错')
+  const dispatchCode = functionSources(source('online-kernel/src/bridge.js'), 'dispatch')
   const dispatch = runInNewContext(dispatchCode + '\ndispatch', { nnk: k.nnk, commandOverride:null })
-  await dispatch({ action: 'transfer_pack', args: { name: '包' } })
+  await dispatch({ action: 'transfer_pack', args: { name: '包' } }, { emit: k.nnk.modules.bridge.emit })
   assert.ok(k.events.some((e) => e.type === 'transfer_failed' && e.data.code === 'TRANSFER_PAUSED'))
   assertContained(k)
 })
@@ -270,12 +271,12 @@ for (const action of ['create_room', 'join_room', 'cancel', 'clear_quarantine', 
 }
 
 // UI 真函数渲染:旧 transfer_done 历史不能让当前缺包消失。
-const cardCode = sliceBetween(source('client.js'), 'function renderManifestCard(', 'function leaveRoom(')
+const cardCode = functionSources(source('client.js'), 'onlineManifestCheck', 'renderAutoTransferSwitch', 'renderTransferLimit', 'renderManifestCard')
 const h = (tag, props, ...children) => ({ tag, props: props || {}, children: children.flat() })
-const helperCode = sliceBetween(source('client.js'), 'function onlineManifestCheck(', 'function onlineEventText(')
-const render = runInNewContext(helperCode + cardCode + '\nrenderManifestCard', {
+const transferSettings = { onlineScope: 'health', transferLimitDraft: null, bridgeOnline: true, status: {} }
+const render = runInNewContext(cardCode + '\nrenderManifestCard', {
   h, e: (tag, cls, ...children) => h(tag, { className: cls }, ...children),
-  bridge: { cfg: {}, kernelVersion: '0.3.67' }, setNote() {}, sendCmd() { throw Error('暂停按钮不应发命令') },
+  ...transferSettings, bridge: { cfg: {}, kernelVersion: '0.3.67' }, setNote() {}, sendCmd() { throw Error('暂停按钮不应发命令') },
   onlinePickEvent: (evs, type) => evs.findLast((ev) => ev.type === type), onlineEventText: (ev) => ev.data.message,
 })
 const nodes = (tree) => tree && typeof tree === 'object' ? [tree, ...tree.children.flatMap(nodes)] : []
@@ -292,7 +293,10 @@ for (const host of [true, false]) test('体检卡片 ' + (host ? '主机' : '客
   assert.match(text(tree), /缺以下扩展/)
   assert.doesNotMatch(text(tree), /双方扩展一致|已补传|旧版成功/)
   for (const card of [emptyTree, tree]) {
-    const transferActions = nodes(card).filter((n) => n.tag === 'button' && /补传|同意本批|拒绝本批|取消本批|重新提议|重载/.test(text(n)))
+    const buttons = nodes(card).filter(n => n.tag === 'button')
+    const settings = ['保存补传上限', '关闭自动补传']
+    for (const label of settings) assert.equal(buttons.find(n => text(n) === label)?.props.disabled, true)
+    const transferActions = buttons.filter(n => !settings.includes(text(n)) && /补传|同意本批|拒绝本批|取消本批|重新提议|重载/.test(text(n)))
     assert.equal(transferActions.length, 0, '旧协议记录只能体检，不能取得补传或重载操作')
     assert.match(text(card), /补传当前不可用|请自行安装或待补传条件就绪/)
   }
@@ -305,8 +309,8 @@ for (const host of [true, false]) test('体检卡片 ' + (host ? '主机' : '客
 
 const current = { online: true, kernelVersion: bundledKernelVersion(), kernelBuild: bundledKernelBuild(), transferPaused: true, bootStage: 'ready' }
 test('安装与运行版本具有独立暂停标识', () => {
-  assert.equal(current.kernelVersion, '0.3.90')
-  assert.equal(current.kernelBuild, bundledKernelBuild())
+  assert.equal(current.kernelVersion, '0.3.99')
+  assert.equal(current.kernelBuild, 'keepalive-1.10.8')
   assert.ok(current.kernelBuild)
   assert.equal(kernelRuntimeStatus({ state: 'ok' }, current), 'b0_active')
 })
