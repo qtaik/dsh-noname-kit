@@ -62,12 +62,13 @@ dsh plugin --profile web add dsh-noname-kit@2.0.0
 
 无名杀开发模式可直接提交需求，首轮即可使用开发工具，其余工具按需发现。开发上下文仅在该模式注入，不影响其他模式。静态校验无法代替游戏测试。
 
-<details>
-<summary>查看工坊任务表单</summary>
+### 工坊操作示例
 
-![工坊任务表单](docs/screenshots/workshop.png)
+在「任务」里选择「创建新扩展包」，将类型设为「自定义机制」，就能展开「预约技」示例，对照填写表单。
 
-</details>
+<p align="center">
+  <a href="docs/screenshots/workshop.png"><img src="docs/screenshots/workshop.png" width="460" alt="工坊任务表单，展示新建扩展包和填写自定义机制的操作"></a>
+</p>
 
 ## 项目工作台
 
