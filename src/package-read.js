@@ -28,7 +28,7 @@ async function checkedPath(root, target, directory = false) {
 }
 
 /** Preflight and reserve the byte budget before allocating or reading source text. */
-export async function readBoundedUtf8(root, target, maximum = PACKAGE_READ_LIMITS.fileBytes) {
+export async function readBoundedBytes(root, target, maximum) {
   const checked = await checkedPath(root, target)
   if (checked.info.size > maximum) throw Object.assign(new Error(`文件为 ${checked.info.size} 字节，超过本次只读上限 ${maximum} 字节；5 GiB 上限仅用于分块搜索，不用于 AST 解析。请用搜索定位并缩小读取范围。`), { code: 'resource-limit' })
   const handle = await open(checked.actual, 'r')
@@ -44,10 +44,42 @@ export async function readBoundedUtf8(root, target, maximum = PACKAGE_READ_LIMIT
     }
     const after = await handle.stat(), checkedAgain = await checkedPath(root, target)
     if (length !== before.size || before.size !== after.size || before.mtimeMs !== after.mtimeMs || checkedAgain.actual !== checked.actual || checkedAgain.info.dev !== before.dev || checkedAgain.info.ino !== before.ino || checkedAgain.info.size !== before.size || checkedAgain.info.mtimeMs !== before.mtimeMs) throw new Error('读取期间文件已更换。')
-    const raw = bytes.subarray(0, length), code = raw.toString('utf8')
-    if (!Buffer.from(code, 'utf8').equals(raw)) throw new Error('文件不是可无损读取的 UTF-8。')
-    return { code, bytes: length, hash: createHash('sha256').update(raw).digest('hex') }
+    return bytes.subarray(0, length)
   } finally { await handle.close() }
+}
+
+// Ranges come from the static project scan, never from client-supplied byte positions.
+export async function readIndexedSlices(root, target, stamp, spans) {
+  const changed = () => new Error('源文件已变化，请刷新项目后重新查看武将源码。')
+  const same = info => info.isFile() && ['dev','ino','size','mtimeMs','ctimeMs'].every(k => info[k] === stamp[k])
+  const checked = await checkedPath(root, target)
+  if (checked.info.size > PACKAGE_READ_LIMITS.fileBytes || !same(checked.info)) throw changed()
+  const handle = await open(checked.actual, 'r')
+  try {
+    if (!same(await handle.stat())) throw changed()
+    const parts = new Map()
+    for (const span of spans) {
+      const {offset, length, hash} = span
+      if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length <= 0 || offset + length > stamp.size) throw changed()
+      const bytes = Buffer.alloc(length)
+      for (let n=0; n<length;) {
+        const {bytesRead} = await handle.read(bytes, n, length-n, offset+n)
+        if (!bytesRead) throw changed()
+        n += bytesRead
+      }
+      if (createHash('sha256').update(bytes).digest('hex') !== hash) throw changed()
+      parts.set(span, bytes.toString('utf8'))
+    }
+    const after = await checkedPath(root, target)
+    if (after.actual !== checked.actual || !same(after.info) || !same(await handle.stat())) throw changed()
+    return parts
+  } finally { await handle.close() }
+}
+
+export async function readBoundedUtf8(root, target, maximum = PACKAGE_READ_LIMITS.fileBytes) {
+  const raw = await readBoundedBytes(root, target, maximum), code = raw.toString('utf8')
+  if (!Buffer.from(code, 'utf8').equals(raw)) throw new Error('文件不是可无损读取的 UTF-8。')
+  return { code, bytes: raw.length, hash: createHash('sha256').update(raw).digest('hex') }
 }
 
 export async function loadPackageSources(root) {

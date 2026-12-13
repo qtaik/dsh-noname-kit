@@ -746,6 +746,13 @@ export function sourceModel(code, options = {}) {
       }
       if (id === kind && prop.value.type === 'ObjectExpression') { addTable(prop.value, m, kind, false, depth + 1, derived); continue }
       if (kinds.has(id) || ['package', 'help', 'config', 'content', 'precontent', 'name', 'author', 'version', 'connect', 'type', 'list', 'editable', 'arenaReady'].includes(id)) continue
+      // The project browser may inspect indirect entries without making them writable blocks.
+      if (options.projectEntry && kind !== 'translate') {
+        const ref = resolve(prop.value, m)
+        const value = ref && characterConstructor(ref.node, ref.m) ? ref.node.arguments[0] : ref?.node
+        options.projectEntry({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, value,
+          field: n => resolve(n, ref?.m || m)?.node, source: ref?.m.file || m.file })
+      }
       if (!contentShape(prop, m, kind, inferred)) continue
       const key = m.file + ':' + prop.start + ':' + kind
       if (physical.has(key)) continue
@@ -912,6 +919,9 @@ export function sourceModel(code, options = {}) {
   for (const m of models.values()) {
     const scopeDepth = scope => { let n = 0; for (; scope; scope = scope.parent) if (scope.fn) n++; return n }
     for (const { node, scope } of [...m.calls].sort((a, b) => scopeDepth(a.scope) - scopeDepth(b.scope) || a.node.start - b.node.start)) {
+      if (options.projectGroup && members(node.callee)?.join('.') === 'game.addGroup' && hostGame(m, scope) && registrationFlow(m, node).reachable) {
+        options.projectGroup(valueOf(node.arguments[0], m), valueOf(node.arguments[1], m))
+      }
       if (members(node.callee)?.join('.') !== 'game.addMode') continue
       const flow = registrationFlow(m, node)
       if (!flow.reachable) continue

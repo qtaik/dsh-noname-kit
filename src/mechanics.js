@@ -166,19 +166,23 @@ export async function listMechanics(nonameDir, folder, { excludeFile = '' } = {}
     if (rootGap) return { ok: false, mechanics: [], error: `无法读取扩展包「${folder}」：${rootGap.message}` }
 
     const warnings = coverage.gaps.map(gap => `机制扫描不完整，${gap.file || folder}：${gap.message}`)
-    const definitions = []
-    for (const [file, code] of modules) {
-      if (process.platform === 'win32' ? file.toLowerCase() === excludeFile.toLowerCase() : file === excludeFile) continue
-      const scanned = scanMechanics(code, file)
-      if (scanned.error) warnings.push(`机制扫描不完整，${scanned.error}`)
-      for (const warning of scanned.warnings) warnings.push(warning)
-      for (const definition of scanned.definitions) definitions.push(definition)
-    }
-    const mechanics = availableMechanics(definitions, warnings)
-    const availableIds = new Set(mechanics.map(item => item.id))
-    const unavailableIds = [...new Set(definitions.flatMap(({ claims }) => [...claims]).filter(id => !availableIds.has(id)))]
-    return { ok: true, mechanics, ...(warnings.length ? { warnings } : {}), ...(unavailableIds.length ? { unavailableIds } : {}) }
+    return mechanicsFromSources(modules, excludeFile, warnings)
   } catch (error) {
     return { ok: false, mechanics: [], error: error.message }
   }
+}
+
+export function mechanicsFromSources(modules, excludeFile = '', warnings = []) {
+  const definitions = []
+  for (const [file, code] of modules) {
+    if (process.platform === 'win32' ? file.toLowerCase() === excludeFile.toLowerCase() : file === excludeFile) continue
+    const scanned = scanMechanics(code, file)
+    if (scanned.error) warnings.push(`机制扫描不完整，${scanned.error}`)
+    for (const warning of scanned.warnings) warnings.push(warning)
+    for (const definition of scanned.definitions) definitions.push(definition)
+  }
+  const mechanics = availableMechanics(definitions, warnings)
+  const availableIds = new Set(mechanics.map(item => item.id))
+  const unavailableIds = [...new Set(definitions.flatMap(({ claims }) => [...claims]).filter(id => !availableIds.has(id)))]
+  return { ok: true, mechanics, ...(warnings.length ? { warnings } : {}), ...(unavailableIds.length ? { unavailableIds } : {}) }
 }

@@ -17,6 +17,7 @@ import { searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
+import { readProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
 import { writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
 import { listMechanics } from './src/mechanics.js'
@@ -805,6 +806,37 @@ export function apply(ctx, config) {
             res.off('close', cancel)
           }
           return
+        }
+        if (req.method === 'GET' && url.pathname.startsWith('/noname-kit-api/project')) {
+          const route = url.pathname.slice('/noname-kit-api/'.length)
+          const headers = { 'x-content-type-options': 'nosniff', 'cache-control': 'no-store', 'cross-origin-resource-policy': 'same-origin' }
+          if (req.headers['sec-fetch-site'] === 'cross-site') return json(403, { ok: false, error: '只能从本机工坊读取项目。' })
+          if (['project-ui.js', 'project-source.js', 'project-acorn.mjs', 'project.css'].includes(route)) {
+            const path = route === 'project-acorn.mjs' ? import.meta.resolve('acorn') : './src/' + route
+            const bytes = readFileSync(new URL(path, import.meta.url))
+            res.writeHead(200, { ...headers, 'content-type': route.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8' })
+            return res.end(bytes)
+          }
+          if (!active) return json(503, { ok: false, error: '请先在工坊设置中配置游戏目录。' })
+          const folder = url.searchParams.get('folder'), file = url.searchParams.get('file')
+          try {
+            if (route === 'project') return json(200, await readProject(nonameDir, folder))
+            if (route === 'project/character-source') {
+              return json(200, await readHeroSource(nonameDir, folder, {
+                id: url.searchParams.get('id'), file, start: Number(url.searchParams.get('start')),
+                snapshot: url.searchParams.get('snapshot')
+              }))
+            }
+            if (route === 'project/source') return json(200, await readProjectSource(nonameDir, folder, file, url.searchParams.has('line') ? Number(url.searchParams.get('line')) : null))
+            if (route === 'project/image') {
+              const { bytes, type } = await readProjectImage(nonameDir, folder, file)
+              res.writeHead(200, { ...headers, 'content-type': type, 'content-length': bytes.length })
+              return res.end(bytes)
+            }
+          } catch (error) {
+            return json(400, { ok: false, error: error.message })
+          }
+          return json(404, { ok: false, error: '未知的项目请求。' })
         }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/icon.png') {
           if (!iconResource) {

@@ -1,0 +1,261 @@
+import { opendir, lstat } from 'node:fs/promises'
+import { join, posix } from 'node:path'
+import { assertNoLinkPath, extRootOf, safeFolderPath } from './write.js'
+import { readBoundedBytes, readBoundedUtf8, loadPackageSources, readGap, PACKAGE_READ_LIMITS } from './package-read.js'
+import { sourceModel } from './module-parser.js'
+import { mechanicsFromSources } from './mechanics.js'
+import { isEntryId } from './entry-id.js'
+import { indexHeroSources, heroLinks, heroSource } from './project-hero.js'
+
+const IMAGE = /\.(?:jpe?g|png|gif|webp)$/i
+const AUDIO = /\.(?:mp3|ogg|wav|m4a|aac|flac|opus)$/i
+const assets = ['image','images','audio','video','character','card']
+const groups = new Map(Object.entries({ wei: '魏', shu: '蜀', wu: '吴', qun: '群', jin: '晋', shen: '神', ye: '野', key: 'Key' }))
+// High-resolution portraits can exceed the parser's per-file limit.
+const maxImage = 64 * 1024 * 1024
+const mediaKey = s => process.platform === 'win32' ? s.toLowerCase() : s
+const validPart = s => s && s.length <= 255 && !/^[.]|[. ]$|[\\/:*?"<>|\x00-\x1f]/.test(s) && !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(s)
+const validFile = s => typeof s === 'string' && s.length <= 1024 && s.split('/').every(validPart)
+
+// Folder names allowed for browsing may be broader than names accepted by the writer.
+async function folderRoot(dir, folder) {
+  if (!dir || typeof folder !== 'string' || !validPart(folder)) throw new Error('请选择有效的扩展包。')
+  const root = join(extRootOf(dir), folder)
+  assertNoLinkPath(root)
+  if (!(await lstat(root)).isDirectory()) throw new Error('请选择扩展包目录。')
+  return root
+}
+
+function scalar(node) {
+  if (node?.type === 'Literal' && ['number','string','boolean'].includes(typeof node.value)) return node.value
+  if (node?.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked
+}
+const text = (v, max = 160) => typeof v === 'string' ? v.slice(0, max) : ''
+const propKey = p => p.computed || p.kind !== 'init' ? null : p.key?.name ?? scalar(p.key)
+function fieldAt(object, key) {
+  let value
+  for (const p of object?.properties || []) {
+    if (p.type === 'SpreadElement' || p.computed) value = undefined
+    else if (propKey(p) === key) value = p.value
+  }
+  return value
+}
+
+function mechanicCalls(node) {
+  const refs = new Set(), pending = [node]
+  while (pending.length) {
+    const item = pending.pop()
+    const member = item.type === 'CallExpression' && item.callee
+    if (member?.type === 'MemberExpression' && !member.computed && member.object.type === 'Identifier' &&
+        member.object.name.startsWith('nnkMechanic_') && ['createSkill','resolve'].includes(member.property.name)) {
+      refs.add(member.object.name.slice('nnkMechanic_'.length))
+    }
+    for (const value of Object.values(item)) {
+      if (Array.isArray(value)) { for (const el of value) if (el?.type) pending.push(el) }
+      else if (value?.type) pending.push(value)
+    }
+  }
+  return [...refs]
+}
+
+function describe({kind, id, file, start, end, value, field}) {
+  if (!value || !isEntryId(id)) return
+  const row = { kind, id, file, start, end }
+  const get = (k, index) => field(value.type === 'ArrayExpression' ? value.elements[index] : fieldAt(value, k))
+  const str = (k, index) => text(scalar(get(k, index)))
+  if (kind === 'skill') {
+    if (!['ObjectExpression','CallExpression'].includes(value.type)) return
+    const mechanismIds = mechanicCalls(value)
+    if (value.type === 'CallExpression' && !mechanismIds.length) return
+    const audio = get('audio')
+    return { ...row, mechanismIds, audio: audio ? scalar(audio) ?? null : undefined }
+  }
+  if (value.type !== 'ObjectExpression' && !(kind === 'character' && value.type === 'ArrayExpression')) return
+  const arr = get('skills', 3)
+  const ids = (arr?.elements || []).map(n => scalar(field(n))).filter(isEntryId)
+  row.skills = [...new Set(ids)]
+  row.dynamic = !!arr && (!arr.elements || ids.length !== arr.elements.length) || !arr && (kind === 'character' || !!fieldAt(value,'skills'))
+  if (kind === 'character') {
+    row.group = str('group', 1)
+    row.sex = str('sex', 0)
+    row.hp = scalar(get('hp', 2)) ?? null
+    row.maxHp = scalar(get('maxHp')) ?? null
+  } else row.type = str('type')
+  const tags = (get('trashBin',4)?.elements || []).map(n => scalar(field(n))).filter(t => typeof t === 'string')
+  row.img = str('img') || tags.find(t => /^(ext:|db:|character:|extension\/)/.test(t)) || ''
+  row.customImage = !!fieldAt(value,'img') || !!row.img
+  return row
+}
+
+async function mediaIndex(root, coverage) {
+  const found = new Map(), incomplete = new Set()
+  let count = 0
+  async function visit(rel, depth) {
+    if (depth > 6) throw new Error('素材目录层数超出扫描范围。')
+    const dir = join(root,rel)
+    assertNoLinkPath(dir)
+    const iter = await opendir(dir)
+    for await (const ent of iter) {
+      if (++count > 24000) throw new Error('素材条目超过 24000 项。')
+      if (!validPart(ent.name) || ent.name === 'backup') continue
+      const file = posix.join(rel,ent.name)
+      if (ent.isSymbolicLink()) { incomplete.add(rel.split('/')[0]); readGap(coverage,'media-link',file,'跳过目录链接或符号链接。'); continue }
+      if (ent.isDirectory() && (rel || assets.includes(ent.name))) await visit(file,depth+1)
+      if (!ent.isFile() || !validFile(file) || !(IMAGE.test(file) || AUDIO.test(file) || /\.(?:mp4|webm|m4v|mov|ogv)$/i.test(file))) continue
+      found.set(mediaKey(file),file)
+    }
+  }
+  try { await visit('',0) }
+  catch (error) { incomplete.add(''); readGap(coverage,'media-incomplete','',error.message) }
+  return {found, incomplete}
+}
+function addMedia(entries, folder, media) {
+  const { found, incomplete } = media, lookup = file => found.get(mediaKey(file))
+  const skills = new Map()
+  for (const s of entries.filter(t => t.kind === 'skill')) {
+    const audio = s.audio
+    const prefix = 'ext:'+folder+'/audio/skill:'
+    const count = typeof audio === 'string' && audio.startsWith(prefix) ? Number(audio.slice(prefix.length)) : 0
+    const files = []
+    let state = 'unknown'
+    if (Number.isInteger(count) && count > 0 && count <= 300) {
+      for (let j=1;j<=count;j++) {
+        const file = lookup('audio/skill/'+s.id+j+'.mp3')
+        if (file) files.push(file)
+      }
+      state = files.length === count ? 'ready' : 'missing'
+    } else if (audio === false) state = 'off'
+    else if (audio === undefined) {
+      const f = lookup('audio/skill/'+s.id+'1.mp3') || lookup('audio/skill/'+s.id+'.mp3')
+      if (f) files.push(f)
+      else state = 'none'
+    }
+    if (incomplete.size && state !== 'ready' && state !== 'off') state = 'unknown'
+    s.voice = state
+    s.audioFiles = files
+    if (!s.ambiguous) skills.set(s.id,s)
+  }
+  for (const h of entries.filter(t => ['character','card'].includes(t.kind))) {
+    const ref = h.img.replaceAll('\\','/')
+    const prefix = ['ext:'+folder+'/', 'extension/'+folder+'/'].find(p => ref.startsWith(p))
+    const path = prefix ? ref.slice(prefix.length) : ref
+    const local = path && validFile(path) && IMAGE.test(path) && (path.indexOf('/') < 0 || assets.includes(path.split('/')[0]))
+    const candidates = []
+    if (local) candidates.push(path)
+    else if (!h.customImage) for (const dir of ['image/', 'image/'+h.kind+'/', h.kind+'/', 'images/', '']) {
+      for (const ext of ['jpg','png','webp','jpeg','gif']) candidates.push(dir+h.id+'.'+ext)
+    }
+    h.picture = candidates.map(lookup).find(Boolean) || ''
+    h.art = h.picture ? 'ready' : !candidates.length || incomplete.size ? 'unknown' : 'missing'
+    const states = h.skills.map(id=>skills.get(id)?.voice || 'unknown')
+    h.voice = states.includes('missing') ? 'missing' : h.dynamic || states.includes('unknown') || !states.length ? 'unknown'
+      : states.includes('none') ? 'none' : states.includes('ready') ? 'ready' : 'off'
+  }
+}
+
+function lineCounter(code) {
+  const positions = []
+  for (let i=code.indexOf('\n');i>=0;i=code.indexOf('\n',i+1)) positions.push(i)
+  return offset => {
+    let lo=0, hi=positions.length
+    while (lo<hi) { const mid=(lo+hi)>>1; if (positions[mid]<offset) lo=mid+1; else hi=mid }
+    return lo+1
+  }
+}
+
+export async function readProject(dir, folder) {
+  const root = await folderRoot(dir,folder)
+  const {modules,coverage} = await loadPackageSources(root)
+  const warnings = [], rows = [], labels = new Map(), descriptions = new Map(), details = new Map()
+  const entry = modules.has('extension.js') ? 'extension.js' : modules.keys().next().value
+  const model = entry && sourceModel(modules.get(entry), {
+    file:entry, modules, allModules:true,
+    projectEntry(data) {
+      const row = describe(data)
+      if (!row) return
+      rows.push(row)
+      if (row.kind==='character' || row.kind==='skill') details.set(row,heroLinks(data,{scalar,fieldAt,propKey}))
+    },
+    projectGroup(id, label) {
+      if (isEntryId(id) && text(label)) labels.set(id,text(label))
+    },
+  })
+  for (const error of model?.errors || []) readGap(coverage,'parse-failed',error.file,error.message)
+  for (const gap of model?.unresolved || []) readGap(coverage,'unresolved',gap.file,gap.reason)
+  for (const t of model?.tables || []) {
+    if (t.kind !== 'translate' || !t.id.endsWith('_info') || !t.literalValue) continue
+    const id = t.id.slice(0,-5)
+    descriptions.set(id,descriptions.has(id) ? '' : text(t.literalValue,3500))
+  }
+  for (const r of model?.registrations || []) {
+    if (r.kind !== 'mode' || !r.id) continue
+    rows.push({kind:'mode',id:r.id,file:r.file,start:r.start??r.descriptor?.open??0,end:r.end??r.descriptor?.close??0,conditional:r.conditional})
+  }
+  const data = mechanicsFromSources(modules)
+  const distinct = new Map(), counts = new Map()
+  for (const row of rows) distinct.set(JSON.stringify([row.file,row.start,row.kind,row.id]),row)
+  const entries = [...distinct.values()]
+  const lines = new Map([...modules].map(([file,code])=>[file,lineCounter(code)]))
+  for (const row of entries) {
+    const key = row.kind+':'+row.id
+    counts.set(key,(counts.get(key)||0)+1)
+  }
+  const known = new Set(data.mechanics.filter(m=>m.kind!=='global-rule').map(m=>m.id))
+  for (const row of entries) {
+    row.ambiguous = counts.get(row.kind+':'+row.id)>1
+    row.name = text(model.displayNames.get(row.id)) || row.id
+    row.description = descriptions.get(row.id) || ''
+    row.line = lines.get(row.file)?.(row.start) || 1
+    if (row.group) row.faction = labels.get(row.group) || groups.get(row.group) || text(model.displayNames.get(row.group)) || row.group
+    if (row.mechanismIds) row.mechanismIds = row.mechanismIds.filter(id=>known.has(id))
+  }
+  await indexHeroSources(root,modules,coverage.snapshot,entries,model?.tables,details)
+  const media = await mediaIndex(root,coverage)
+  addMedia(entries,folder,media)
+  const files = [...modules.keys()]
+  let version = ''
+  try {
+    const meta = await readBoundedUtf8(root,join(root,'info.json'),PACKAGE_READ_LIMITS.metadataBytes)
+    files.push('info.json')
+    version = text(JSON.parse(meta.code).version,60)
+  } catch (error) { if (error.code !== 'ENOENT') warnings.push('无法解析 info.json。') }
+  let editable = true
+  try { safeFolderPath(dir,folder) } catch { editable=false }
+  if (!editable) warnings.push('目录名超出工坊写入支持范围，仅供浏览。')
+  if (!entry) warnings.push('没有可读取的 JavaScript 文件。')
+  if (entries.some(t=>t.ambiguous)) warnings.push('部分 ID 有多个来源，已停用这些条目的编辑入口。')
+  return {ok:true, folder, version, editable, entries, files, media:[...media.found.values()], mechanics:data.mechanics,
+    warnings:[...warnings,...(data.warnings||[])],coverage}
+}
+
+export async function readHeroSource(dir,folder,selection) {
+  return heroSource(await folderRoot(dir,folder),selection)
+}
+
+export async function readProjectImage(dir,folder,file) {
+  if (!validFile(file) || !IMAGE.test(file) || (file.includes('/') && !assets.includes(file.split('/')[0]))) throw new Error('无效的立绘路径。')
+  const root = await folderRoot(dir,folder)
+  const bytes = await readBoundedBytes(root,join(root,file),maxImage)
+  const format = bytes.subarray(0,8).toString('hex')
+  const mime = format === '89504e470d0a1a0a' ? 'png' : format.startsWith('ffd8ff') ? 'jpeg'
+    : /^GIF8[79]a/.test(bytes.toString('ascii',0,6)) ? 'gif'
+    : bytes.toString('ascii',0,4)==='RIFF' && bytes.toString('ascii',8,12)==='WEBP' ? 'webp' : null
+  if (!mime) throw new Error('不支持的立绘格式。')
+  return {bytes,type:'image/'+mime}
+}
+
+export async function readProjectSource(dir,folder,file,line) {
+  if (!validFile(file) || (file!=='info.json' && !file.endsWith('.js')) || file.split('/').some(p=>['backup','node_modules'].includes(p))) throw new Error('无效的源码路径。')
+  const root = await folderRoot(dir,folder)
+  const {code} = await readBoundedUtf8(root,join(root,file))
+  // The reader scrolls and searches one bounded snapshot. A line request is a short excerpt.
+  if (line === null) return {ok:true, file, first:1, code, clipped:false}
+  const first = Number.isSafeInteger(line) && line>0 ? line : 1
+  let offset=0
+  for (let n=1;n<first;n++) {
+    offset=code.indexOf('\n',offset)+1
+    if (!offset) throw new Error('目标行不存在，请刷新项目。')
+  }
+  const part = code.slice(offset,offset+64000).split('\n',120).join('\n')
+  return {ok:true, file, first, code:part, clipped:offset+part.length<code.length}
+}

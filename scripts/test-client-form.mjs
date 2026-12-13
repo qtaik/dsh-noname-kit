@@ -86,12 +86,17 @@ const React = {
 
 // ── fetch 桩:请求悬置,由用例手动放行(模拟任意到达顺序) ────
 const requests = []
+let holdIds = false
 function fetchStub(url, opts) {
   return new Promise((resolve) => {
     requests.push({
       url: String(url), opts, answered: false,
       reply(body) { this.answered = true; resolve({ json: () => Promise.resolve(body) }) },
     })
+    if (!holdIds && !opts?.method) {
+      if (url.endsWith('/tasks')) requests.at(-1).reply({ tasks: [] })
+      if (url.includes('/history?folder=')) requests.at(-1).reply({ history: { tasks: [], notes: [] } })
+    }
   })
 }
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -118,7 +123,12 @@ function render() {
   })
   return tree
 }
-function mount() { requests.length = 0; sent = []; preset = 'noname-dev'; inst = { hooks: [], cursor: 0, scheduled: false }; render() }
+function mount(options = {}) {
+  holdIds = !!options.holdIds
+  requests.length = 0; sent = []; preset = 'noname-dev'
+  inst = { hooks: [], cursor: 0, scheduled: false }
+  render()
+}
 function form() { return inst.hooks[0].value }
 async function flush() { await settle(); for (let i = 0; i < 20 && inst.scheduled; i++) { render(); await settle() } await settle() }
 function walk(node, out) {
@@ -207,7 +217,7 @@ const submitBtn = () => findAll((n) => n.type === 'button' && n.props.className 
 try {
   // ═══ 进入「编辑已有扩展包 + 目标=编辑已有」,选包 A(慢)再立刻切包 B(快) ═══
   console.log('场景 0:搭台(编辑模式 → 目标=编辑已有 → 连切两包)')
-  mount()
+  mount({ holdIds: true })
   clickRadio('模式edit')
   await flush()
   const folders = req((r) => r.url.endsWith('/settings?allExtensions=1'))
@@ -243,7 +253,7 @@ try {
   const histA = req((r) => r.url.includes('/history?folder=A'))
   const extB = req((r) => r.url.includes('/extension?folder=B'))
   const histB = req((r) => r.url.includes('/history?folder=B'))
-  ok(extA && histA && extB && histB, '两个包的 extension/history 请求都发出(经 /tasks 链)')
+  ok(extA && histA && extB && histB, '两个包的 extension/history 请求都发出')
   extB.reply({ code: 'game.import("extension",function(){})' })   // B：老式 game.import
   histB.reply({ folder: 'B', history: { tasks: [], notes: [] }, backups: [] })
   await flush()
@@ -313,6 +323,7 @@ try {
 
   // ── 6) 回归:🆕 创建新扩展包 + 🎲 新玩法 的消息口径不变 ──
   console.log('场景 6:创建新包的模式分支没被改坏')
+  holdIds = false
   clickRadio('模式new')
   await flush()
   fieldByLabel('任务ID').props.onChange({ target: { value: 'probe-mode-02' } })
@@ -761,6 +772,80 @@ try {
   const modified = await submitTask('mechanic-edit')
   ok(modified.body.target.kind === 'mechanic' && modified.body.target.id === 'cs_draw' && modified.body.mechanic.kind === 'global-rule' && modified.body.title === '轮首补给', '编辑机制沿用名称、ID 和类型，允许只填写具体改动')
   ok(modified.message.includes('extension.js:19') && modified.message.includes('本次规则改动: 从第二轮起才摸牌'), '编辑派单带原定义位置和改动内容')
+
+  console.log('场景 19:先填任务 ID 再选包，登记处全局判重，归档只看当前包')
+  mount({ holdIds: true })
+  const taskGet = () => req(r => r.url.endsWith('/tasks') && !r.opts?.method)
+  const selectPackage = async value => {
+    folderSelect().props.onChange({ target: { value } })
+    await flush()
+    return requests.findLast(r => !r.answered && r.url.endsWith('/history?folder=' + value))
+  }
+  const idWarning = () => findAll(n => n.props.role === 'alert').map(textOf).join('')
+  const records = { tasks: [
+    { id: '旧任务', folder: 'A', status: 'open', displayName: '显示名' },
+    { id: 'B任务', folder: 'B', status: 'done' },
+    { id: 'A-02', folder: 'B', status: 'done' },
+  ] }
+  const archiveA = { history: { tasks: [{ taskId: 'A-03' }, { taskId: '旧任务' }], notes: [] } }
+  findAll(n => n.type === 'input' && String(n.props.placeholder).startsWith('技能名'))[0].props.onChange({ target: { value: '测试技能' } })
+  await change('任务ID', '  旧任务  ')
+  taskGet().reply(records)
+  await flush()
+  ok(idWarning().includes('旧任务') && idWarning().includes('「A」') && submitBtn().props.disabled, '未选包前已提示登记处的冲突，忽略首尾空格')
+  clickRadio('模式edit')
+  await flush()
+  req(r => r.url.endsWith('/settings?allExtensions=1')).reply({ nonameDir: 'D:/Games/noname', extensions: ['A', 'B'] })
+  await flush()
+  const oldA = await selectPackage('A')
+  ok(idWarning().includes('旧任务') && !textOf(tree).includes('此包暂无任务记录'), '同包归档未返回时仍显示冲突，不误报暂无记录')
+  const oldB = await selectPackage('B')
+  ok(idWarning().includes('「A」') && fieldByLabel('任务ID').props.value.trim() === '旧任务', '选其他包后保留输入，明确指出 ID 被哪个包占用')
+  submitBtn().props.onClick()
+  await flush()
+  ok(!requests.some(r => r.opts?.method === 'POST') && !sent.length && !form().busy, '冲突时不登记、不发送给模型')
+  await change('任务ID', '显示名')
+  ok(!idWarning() && submitBtn().props.disabled, '显示名称可以重复，归档仍在加载时暂缓提交')
+  const newA = await selectPackage('A')
+  newA.reply(archiveA)
+  await flush()
+  oldA.reply({ history: { tasks: [], notes: ['旧结果'] } })
+  oldB.reply({ history: { tasks: [{ taskId: '显示名' }] } })
+  await flush()
+  ok(!idWarning() && !submitBtn().props.disabled && !form().notes.length, 'A → B → A 的迟到响应不污染当前包')
+  await change('任务ID', 'A-03')
+  ok(idWarning().includes('归档') && submitBtn().props.disabled, '先选包再填 ID，仍能识别只在本包归档的历史任务')
+  await change('任务ID', 'B任务')
+  ok(idWarning().includes('「B」') && !textOf(tree).includes('B任务(已完成)'), '其他包已完成任务仍占用 ID，但不混入当前包清单')
+  ok(requests.filter(r => r.url.endsWith('/tasks')).length === 1, '输入过程中复用登记处结果')
+  await change('任务ID', '')
+  ok(!idWarning() && !submitBtn().props.disabled, '清空 ID 自动解除冲突')
+  submitBtn().props.onClick()
+  await flush()
+  taskGet().reply(records)
+  req(r => r.url.endsWith('/settings')).reply({ nonameDir: 'D:/Games/noname' })
+  await flush()
+  const automatic = req(r => r.url.endsWith('/tasks') && r.opts?.method === 'POST')
+  ok(JSON.parse(automatic.opts.body).id === 'A-04', '自动编号同时跳过跨包占用和当前包归档')
+  automatic.reply({ ok: true })
+  await flush()
+  await change('任务ID', 'A-04')
+  ok(sent.length === 1 && idWarning().includes('A-04'), '本次提交成功后，再次填写相同 ID 立即提示')
+  clickRadio('模式new')
+  await flush()
+  clickRadio('模式edit')
+  await flush()
+  const historyAgain = req(r => r.url.endsWith('/history?folder=A'))
+  historyAgain.reply({ error: '读取失败' })
+  await flush()
+  ok(idWarning().includes('A-04') && textOf(tree).includes('读取失败'), '切回编辑模式重查已有选择，归档读取失败不吞掉登记处冲突')
+  await change('任务ID', 'A-03')
+  findAll(n => n.type === 'button' && textOf(n) === '重新检查')[0].props.onClick()
+  await flush()
+  req(r => r.url.endsWith('/history?folder=A')).reply(archiveA)
+  taskGet().reply({ error: '读取失败' })
+  await flush()
+  ok(idWarning().includes('归档') && textOf(tree).includes('任务列表读取失败'), '重试后归档可独立提示冲突，即使登记处查询失败')
 
   console.log('\n全部通过:' + passed + ' 项')
 } catch (err) {
