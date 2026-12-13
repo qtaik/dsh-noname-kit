@@ -5,7 +5,8 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
-import { createTask, getTask, listTasks, markSkillsWritten, setSkillStatus, setTaskImage, skillFeedback } from '../src/tasks.js'
+import { workshopHandler } from './fixtures/workshop-handler.mjs'
+import { createTask, getTask, listTasks, renameTask, markSkillsWritten, setSkillStatus, setTaskImage, skillFeedback } from '../src/tasks.js'
 
 let passed = 0
 function check(value, label) { assert.ok(value, label); passed++; console.log('  ✓ ' + label) }
@@ -144,7 +145,7 @@ try {
   }
 
   const client = await readFile(new URL('../client.js', import.meta.url), 'utf8')
-  const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
+  const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
   const requests = [], prompts = [], boundIds = []
   let currentId = '当前会话', currentPreset = 'standard', afterFeedback
   let pendingRequests = 0
@@ -152,6 +153,7 @@ try {
   await createTask(home, { id: uiId, folder: '当前包', image: 'test.png', skills: [{ name: '其他已确认' }, { name: '问题技能' }, { name: '另一个已确认' }] })
   for (const skill of ['其他已确认', '另一个已确认']) await setSkillStatus(home, { taskId: uiId, skill, status: 'confirmed' })
   await markSkillsWritten(home, { taskId: uiId, skills: ['问题技能'] })
+  const renameHandler = workshopHandler({ dshHomeDir: home, active: false, renameTask })
   async function fetchStub(url, options = {}) {
     const body = options.body ? JSON.parse(options.body) : null
     requests.push({ url: String(url), body })
@@ -159,6 +161,13 @@ try {
     try {
       let value
       if (url === '/noname-kit-api/tasks') value = { tasks: (await listTasks(home)).filter(task => task.id === uiId) }
+      else if (url === '/noname-kit-api/tasks/rename') {
+        await renameHandler({
+          url, method: options.method, headers: { ...options.headers, host: '127.0.0.1:34567' },
+          socket: { remoteAddress: '127.0.0.1' },
+          async *[Symbol.asyncIterator]() { yield Buffer.from(options.body) },
+        }, { writeHead() {}, end(text) { value = JSON.parse(text) } })
+      }
       else if (url === '/noname-kit-api/tasks/feedback') {
         value = await skillFeedback(home, body)
         afterFeedback?.()
@@ -167,7 +176,7 @@ try {
       return { json: async () => plain(value) }
     } finally { pendingRequests-- }
   }
-  const components = new Function('React', 'fetch', 'console', parts + '\nreturn { CompleteCard, TaskListContent };')(React, fetchStub, console)
+  const components = new Function('React', 'fetch', 'console', 'taskNameListeners', parts + '\nreturn { CompleteCard, TaskListContent };')(React, fetchStub, console, new Set())
   const settledBlock = text => ({ call: { argsRaw: '{}' }, content: [{ type: 'text', text }] })
   const card = (text, extra = {}) => components.CompleteCard({ block: { ...settledBlock(text), ...extra } })
   const noOpCard = card(noOpText)
@@ -219,6 +228,33 @@ try {
     throw new Error('TaskListContent did not settle')
   }
   render(); await flush()
+  const taskTitle = () => textOf(nodes(tree, node => classHas(node, 'nnk-task-title'))[0])
+  const renameForm = () => nodes(tree, node => node.type === 'form')[0]
+  check(taskTitle().includes(uiId), '没有自定义名称的历史任务仍显示原 ID')
+  button(tree, '重命名').props.onClick(); await flush()
+  const draft = value => nodes(renameForm(), node => node.type === 'input')[0].props.onChange({ target: { value } })
+  draft('不保存'); await flush()
+  button(renameForm(), '取消').props.onClick(); await flush()
+  check(!renameForm() && !requests.some(item => item.url.endsWith('/rename')), '取消重命名不发送请求')
+  button(tree, '重命名').props.onClick(); await flush()
+  const otherPanel = { hooks: [], cursor: 0, scheduled: false }
+  function renderOtherPanel() {
+    current = otherPanel
+    otherPanel.cursor = 0
+    const panel = components.TaskListContent({ sessions, uiSession })
+    current = null
+    effects.splice(0).forEach(effect => effect())
+    return panel
+  }
+  renderOtherPanel(); await flush()
+  button(renderOtherPanel(), '展开技能树').props.onClick()
+  const label = '测将 · 第二版'
+  draft('  ' + label + '  '); await flush()
+  renameForm().props.onSubmit({ preventDefault() {} }); await flush()
+  check(taskTitle().includes(label) && textOf(tree).includes(uiId) && (await getTask(home, uiId)).displayName === label,
+    '重命名后列表显示新名称和原 ID，无游戏目录时也能保存')
+  const synced = renderOtherPanel()
+  check(textOf(synced).includes(label) && textOf(synced).includes('收起'), '另一处任务列表同步名称并保持展开')
   button(tree, '展开技能树').props.onClick(); await flush()
   function skillRow(name) {
     const found = nodes(tree, node => classHas(node, 'nnk-task-skill') && nodes(node, child => child.type === 'b' && textOf(child).endsWith('. ' + name)).length)
@@ -255,6 +291,7 @@ try {
   check(prompt.includes('skills 只填本轮实际修复的任务技能名称') && prompt.includes('不要照抄整个任务清单')
     && prompt.includes('同时列入 skills 和 retestSkills') && prompt.includes('未修改的已确认技能不得列入 retestSkills'), '反馈 prompt 明确仅回传本轮修复及精确重测规则')
   const saved = await getTask(home, uiId)
+  check(saved.displayName === label && !prompt.includes(label), '列表名称在反馈后保留且不进入给模型的任务消息')
   check(saved.skills.map(skill => skill.status).join() === 'confirmed,open,confirmed' && saved.feedbacks[0].issue === issue,
     '反馈真实落盘仅打开问题技能，其余确认状态保留')
   check(confirmed('其他已确认') && confirmed('另一个已确认') && nodes(skillRow('问题技能'), node => classHas(node, 'nnk-status-open')).length === 1,

@@ -53,7 +53,8 @@ window.__ModuleLoader__.load({
       '.nnk-ok{color:var(--dsw-alias-state-success-primary);font-size:13px;margin-top:8px;overflow-wrap:anywhere}',
       '.nnk-taskrow{border:1px solid var(--dsw-alias-border-l2);border-radius:var(--nnk-rs);padding:10px 12px;margin-bottom:8px;font-size:13px;transition:border-color var(--nnk-t)}',
       '.nnk-taskrow:hover{border-color:var(--dsw-alias-border-l1)}',
-      '.nnk-taskmeta{color:var(--dsw-alias-label-secondary);font-size:12px;margin-top:4px}',
+      '.nnk-taskmeta{color:var(--dsw-alias-label-secondary);font-size:12px;margin-top:4px;overflow-wrap:anywhere}',
+      '.nnk-task-title b{overflow-wrap:anywhere;white-space:pre-wrap}',
       '.nnk-note{background:var(--dsw-alias-bg-layer-2);border-radius:6px;padding:6px 10px;font-size:12px;margin:4px 0;color:var(--dsw-alias-label-primary)}',
       '.nnk-copy{border:1px solid var(--dsw-alias-border-l2);border-radius:7px;padding:4px 12px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:12px;margin-top:8px;transition:border-color var(--nnk-t)}',
       '.nnk-copy:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary)}',
@@ -74,6 +75,11 @@ window.__ModuleLoader__.load({
       '.nnk-status-done{color:var(--dsw-alias-state-success-primary)}',
       '.nnk-mini{width:100%;box-sizing:border-box;min-height:56px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;padding:6px 8px;resize:vertical;margin-top:6px}',
       '.nnk-smallbtn{border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:3px 10px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:11px;margin:4px 6px 0 0;transition:border-color var(--nnk-t),color var(--nnk-t)}',
+      '.nnk-path-row{display:flex;align-items:stretch;gap:8px;min-width:0;flex-wrap:wrap}',
+      '.nnk-path-row .nnk-input{flex:1 1 125px;min-width:0;width:auto}',
+      '.nnk-path-row .nnk-smallbtn{flex:none;white-space:nowrap;margin:0;min-height:34px}',
+      '.nnk-skill-fields .nnk-path-field{margin-top:4px}',
+      '.nnk-path-summary{overflow-wrap:anywhere;font-size:12px;line-height:1.5;margin-top:4px}',
       '.nnk-smallbtn:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}',
       '.nnk-fbrow{border-left:3px solid var(--dsw-alias-border-l2);padding:2px 8px;margin:4px 0;font-size:12px;color:var(--dsw-alias-label-secondary)}',
       '.nnk-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-warn-primary);margin-left:5px;vertical-align:middle}',
@@ -514,6 +520,71 @@ window.__ModuleLoader__.load({
       var at = label.search(/[（(]/);
       if (at < 0) return label;
       return [label.slice(0, at), h('span', { key: 'detail', className: 'nnk-label-detail' }, label.slice(at))];
+    }
+
+    function splitAudioPaths(value) {
+      // 资源管理器选中的文件名也可能含有分隔符，带引号的路径按一条处理。
+      return (String(value || '').match(/"[^"]*"|[^,，;；\r\n"]+/g) || [])
+        .map(function (s) { return s.trim().replace(/^"(.*)"$/, '$1') }).filter(Boolean).slice(0, 10);
+    }
+
+    function PathInput(props) {
+      var id = 'nnk-path-' + React.useId();
+      var state = React.useState({}), info = state[0], setInfo = state[1];
+      var pending = React.useRef(null), latest = React.useRef(props);
+      latest.current = props;
+      React.useEffect(function () {
+        return function () { if (pending.current) pending.current.abort() };
+      }, []);
+      var directory = props.kind === 'directory', multi = props.kind === 'audios';
+      var button = directory ? '选择文件夹' : '选择文件';
+      var paths = multi ? splitAudioPaths(props.value) : [String(props.value || '').trim()];
+      var names = paths.map(function (path) {
+        return path.replace(/^"|"$/g, '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      }).filter(Boolean);
+      var choose = async function () {
+        if (pending.current || props.disabled) return;
+        var request = new AbortController();
+        pending.current = request;
+        setInfo({ busy: true });
+        try {
+          var response = await fetch('/noname-kit-api/pick-path', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ kind: props.kind }), signal: request.signal,
+          });
+          var result = await response.json();
+          if (request.signal.aborted) return;
+          if (!result.ok || !Array.isArray(result.paths)) {
+            setInfo({ error: result.error || '无法选择，请手动填写完整路径。' });
+            return;
+          }
+          if (result.paths.length && !latest.current.disabled && latest.current.value === props.value) {
+            var value = multi ? result.paths.map(function (path) {
+              return /[,，;；]/.test(path) ? '"' + path + '"' : path;
+            }).join(', ') : result.paths[0];
+            latest.current.onValue(value);
+          }
+          setInfo({});
+        } catch (error) {
+          if (!request.signal.aborted) setInfo({ error: '无法打开选择窗口，请重试或手动填写完整路径。' });
+        } finally {
+          pending.current = null;
+        }
+      };
+      return h('div', { className: props.label ? 'nnk-field' : 'nnk-path-field', 'data-nnk-field': props.fieldKey },
+        props.label ? h('label', { className: 'nnk-label', htmlFor: id }, fieldLabelParts(props.label)) : null,
+        h('div', { className: 'nnk-path-row' },
+          h('input', { id: id, type: 'text', className: 'nnk-input', value: props.value, placeholder: props.placeholder, title: props.value || undefined,
+            'aria-label': props.name || props.label, maxLength: props.maxLength, disabled: props.disabled || info.busy, autoFocus: props.autoFocus,
+            onChange: function (ev) { if (info.error) setInfo({}); props.onValue(ev.target.value) } }),
+          h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!(props.disabled || info.busy), onClick: choose,
+            title: multi ? '按住 Ctrl 或 Shift 可多选，最多 10 段' : button,
+            'aria-label': button + ' · ' + (props.name || props.label) }, info.busy ? '选择中…' : button)
+        ),
+        names.length ? h('div', { className: 'nnk-hint nnk-path-summary', 'data-nnk-literal': true, title: props.value },
+          (multi ? '配音 ' + names.length + ' 段 · ' : directory ? '文件夹 · ' : '文件 · ') + names.join('、')) : null,
+        info.error ? h('div', { className: 'nnk-err', role: 'alert' }, info.error) : null
+      );
     }
 
     function FormField(props) {
@@ -1043,10 +1114,6 @@ window.__ModuleLoader__.load({
         setForm(function (prev) { return Object.assign({}, prev, { busy: true, err: '' }) });
 
         var type = form.type;
-        // 配音源路径:逗号/分号/换行分隔,一条到多条随意(服务端截到 10 条)
-        var splitAudioPaths = function (v) {
-          return String(v || '').split(/[,，;；\n]/).map(function (t) { return t.trim() }).filter(Boolean).slice(0, 10);
-        };
         var newSkillRows = type === 'character' && (!editingExisting || form.addSkills)
           ? filledSkills.map(function (s) { return { name: s.name.trim(), desc: s.desc.trim(), audios: splitAudioPaths(s.audios), mechanicIds: s.mechanicIds || [] } })
           : [];
@@ -1343,7 +1410,7 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'nnk-skill-inner nnk-description-editor', inert: hidden ? '' : undefined, 'aria-hidden': hidden || undefined }, h('div', { className: 'nnk-skill-fields' },
               h('input', { className: 'nnk-input', value: s.name, placeholder: '技能名(显示名,例: 挥砍)', style: { marginBottom: '4px' }, onChange: function (ev) { setSkill(idx, 'name')(ev.target.value) } }),
               h('textarea', { className: 'nnk-textarea', style: { minHeight: '60px' }, value: s.desc, placeholder: '效果:触发/频率/目标/数值/边界', onChange: function (ev) { setSkill(idx, 'desc')(ev.target.value) } }),
-              h('input', { className: 'nnk-input', value: s.audios || '', placeholder: '配音文件(可选;本地 mp3 路径,多句用逗号分隔)——复制进包内 audio/skill/ 后按 内部ID1.mp3、内部ID2.mp3 编号', style: { marginTop: '4px' }, onChange: function (ev) { setSkill(idx, 'audios')(ev.target.value) } }),
+              h(PathInput, { kind: 'audios', name: '技能 ' + (idx + 1) + ' 配音', value: s.audios || '', placeholder: '技能配音（可选，MP3 可多选，手填用逗号分隔）', onValue: setSkill(idx, 'audios') }),
               mechanicPicker(s.mechanicIds, setSkill(idx, 'mechanicIds'))
                 )),
                 s.desc ? h('div', { className: 'nnk-description-summary', 'aria-hidden': !hidden || undefined, 'data-nnk-literal': true }, h('span', { className: 'nnk-description-excerpt' }, s.desc)) : null
@@ -1495,7 +1562,7 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: form.createFaction, 'aria-controls': skillScope + '-faction', 'aria-expanded': form.createFaction, onChange: function (ev) { set('createFaction')(ev.target.checked) } }), '创建新势力'),
           form.createFaction ? h('div', { id: skillScope + '-faction', className: 'nnk-option-fields' },
             optionField('factionName', '新势力名称', form.factionName, '例：星海', 60),
-            optionField('factionImage', '势力图片路径', form.factionImage, '例：D:\\素材\\星海.png', 500),
+            h(PathInput, { kind: 'image', label: '势力图片路径', fieldKey: 'factionImage', value: form.factionImage, placeholder: '例：D:\\素材\\星海.png', maxLength: 500, onValue: set('factionImage') }),
             h('label', { className: 'nnk-option-toggle' },
               h('input', { type: 'checkbox', checked: !!form.factionColor, onChange: function (ev) { set('factionColor')(ev.target.checked ? '#808080' : '') } }), '自定义势力颜色'),
             form.factionColor ? h('div', { className: 'nnk-faction-color' },
@@ -1503,21 +1570,21 @@ window.__ModuleLoader__.load({
               h('code', null, form.factionColor.toUpperCase())) : null,
             e('div', 'nnk-hint', '填写本地图片的完整路径，新武将将使用这个势力。')) : null
         ) : null,
-        (form.type === 'mode' || isMechanic) ? null : h('div', { key: 'img', className: 'nnk-field' },
-          e('label', 'nnk-label', fieldLabelParts('图片路径(武将立绘/卡牌图;可选)')),
-          h('input', { className: 'nnk-input', value: form.image, placeholder: '例: D:\\pic\\hero.png —— AI 复制进扩展包 image/ 后按 ID 命名', onChange: function (ev) { set('image')(ev.target.value) } })
-        ),
+        (form.type === 'mode' || isMechanic) ? null : h(PathInput, {
+          key: 'img-' + form.type, kind: 'image', label: '图片路径(武将立绘/卡牌图;可选)', value: form.image,
+          placeholder: '例：D:\\pic\\hero.png', onValue: set('image')
+        }),
         form.type === 'character' ? h('div', { key: 'video-option', className: 'nnk-character-option' },
           h('label', { className: 'nnk-option-toggle' },
             h('input', { type: 'checkbox', checked: form.usePortraitVideo, 'aria-controls': skillScope + '-portrait-video', 'aria-expanded': form.usePortraitVideo, onChange: function (ev) { set('usePortraitVideo')(ev.target.checked) } }), '使用视频作为动态立绘'),
           form.usePortraitVideo ? h('div', { id: skillScope + '-portrait-video', className: 'nnk-option-fields' },
-            optionField('portraitVideo', '动态立绘视频路径', form.portraitVideo, '例：D:\\素材\\武将.mp4', 500),
+            h(PathInput, { kind: 'video', label: '动态立绘视频路径', fieldKey: 'portraitVideo', value: form.portraitVideo, placeholder: '例：D:\\素材\\武将.mp4', maxLength: 500, onValue: set('portraitVideo') }),
             e('div', 'nnk-hint', '填写本地视频的完整路径，支持 MP4、WebM、M4V、MOV、OGV。' + (editingExisting ? '原静态立绘会保留，取消勾选表示本次不修改动态立绘。' : '上方仍可填写静态立绘，供视频无法播放时显示。'))) : null
         ) : null,
-        !editingExisting && form.type === 'character' ? h('div', { key: 'dieaudio', className: 'nnk-field' },
-          e('label', 'nnk-label', fieldLabelParts('阵亡语音文件(可选;本地 mp3,多句逗号分隔)')),
-          h('input', { className: 'nnk-input', value: form.dieAudios, placeholder: '例: D:\\audio\\die1.mp3 —— 复制进扩展包 audio/die/ 后按武将ID命名,引擎自动播放', onChange: function (ev) { set('dieAudios')(ev.target.value) } })
-        ) : null,
+        !editingExisting && form.type === 'character' ? h(PathInput, {
+          key: 'dieaudio', kind: 'audios', label: '阵亡语音文件(可选，MP3 可多选，手填用逗号分隔)', value: form.dieAudios,
+          placeholder: '例：D:\\audio\\die1.mp3', onValue: set('dieAudios')
+        }) : null,
         (editingExisting || form.type === 'mode' || isMechanic) ? null : (form.type === 'character' ? skillRows() : [
           h(FormField, { fieldKey: 'card-effect', label: '卡牌效果', value: form.skills[0].desc, foldable: true },
           h('textarea', { className: 'nnk-textarea', value: form.skills[0].desc, placeholder: '效果:类型/花色点数需求/效果/边界', onChange: (function () {
@@ -1843,7 +1910,7 @@ window.__ModuleLoader__.load({
         e('div', 'nnk-hint', form.nonameDir
           ? '当前: ' + form.nonameDir + '(' + (form.source === 'cordis.yml' ? '由配置文件指定' : '工坊设置') + ')'
           : '尚未配置游戏目录。新建扩展包可选择「手动复制」。'),
-        h('input', { className: 'nnk-input', value: form.manual, placeholder: '填游戏根目录(那一层里能看到 extension 文件夹)', onChange: function (ev) { set({ manual: ev.target.value }) } }),
+        h(PathInput, { kind: 'directory', name: '游戏目录', value: form.manual, disabled: form.busy, placeholder: '选择能看到 extension 文件夹的游戏目录', onValue: function (value) { set({ manual: value, err: '' }) } }),
         h('div', { style: { marginTop: '6px' } },
           h('button', { className: 'nnk-smallbtn', disabled: form.scanning || form.busy, onClick: scan }, form.scanning ? '扫描中…' : (form.scanned ? '🔍 重新扫描本机' : '🔍 自动扫描本机')),
           form.manual.trim() ? h('button', { className: 'nnk-smallbtn', disabled: form.busy, onClick: function () { saveDir(form.manual) } }, '💾 保存所填目录') : null
@@ -3436,13 +3503,17 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // 两个入口可同时打开。只同步名称，避免刷新列表打断另一边正在输入的反馈。
+    var taskNameListeners = new Set();
+
     /** 任务列表内容(浮窗与工坊子页共用):进行中/已完成分区、反馈、删除。 */
     function TaskListContent(props) {
       var sessions = props && props.sessions;
       var uiSession = props && props.uiSession;
       var data = React.useState({ list: [], loading: false, expanded: null, fbFor: null, issue: '', busy: false, err: '', msg: '', imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageBusy: false, imageErr: '' });
       var box = data[0], setBox = data[1];
-      var imageRequest = React.useRef(null);
+      var imageRequest = React.useRef(null), audioRequest = React.useRef(false);
+      var renameRequest = React.useRef(false);
       var setD = function (patch) { setBox(function (prev) { return Object.assign({}, prev, patch) }) };
 
       var load = function () {
@@ -3451,7 +3522,19 @@ window.__ModuleLoader__.load({
           setD({ loading: false, list: body.tasks || [] });
         }, function () { setD({ loading: false, err: '任务列表获取失败' }) });
       };
-      React.useEffect(function () { load() }, []);
+      React.useEffect(function () {
+        load();
+        function updateName(taskId, displayName) {
+          setBox(function (prev) {
+            var list = prev.list.map(function (item) {
+              return item.id === taskId ? Object.assign({}, item, { displayName: displayName }) : item;
+            });
+            return Object.assign({}, prev, { list: list });
+          });
+        }
+        taskNameListeners.add(updateName);
+        return function () { taskNameListeners.delete(updateName) };
+      }, []);
 
       var SKILL_BADGE = { open: ['nnk-status-open', '🟡待实现'], written: ['nnk-status-written', '🟠待测试'], confirmed: ['nnk-status-done', '✅已确认'] };
 
@@ -3465,7 +3548,7 @@ window.__ModuleLoader__.load({
           load();
         }, function (error) { setD({ err: error && error.message || String(error) }) });
       };
-      var cleanImageSource = function (value) {
+      var cleanMediaSource = function (value) {
         var source = String(value || '').trim();
         if ((source[0] === '"' && source[source.length - 1] === '"') || (source[0] === "'" && source[source.length - 1] === "'")) source = source.slice(1, -1).trim();
         return source;
@@ -3499,7 +3582,7 @@ window.__ModuleLoader__.load({
       var submitImage = function (task, ev) {
         if (ev) ev.preventDefault();
         if (imageRequest.current) return;
-        var source = cleanImageSource(box.imageSource);
+        var source = cleanMediaSource(box.imageSource);
         if (!source) { setD({ imageErr: '请输入图片的本地路径' }); return }
         var fileName = box.imageName.trim() || source.split(/[\\/]/).pop() || '';
         if (!fileName) { setD({ imageErr: '请输入包内保存的图片文件名' }); return }
@@ -3524,30 +3607,37 @@ window.__ModuleLoader__.load({
           if (imageRequest.current === request) imageRequest.current = null;
         });
       };
-      /** 补配音:源路径 → 目标(skill/…或die/…)→ 技能配音再问归属技能。
-       * 与补图同语义:复制进包 + 登记任务一步到位,补齐触发自动完成。 */
-      var addAudio = function (task) {
-        var p = window.prompt('配音文件本地路径(mp3):', '');
-        if (!p || !p.trim()) return;
-        var t = window.prompt('存入包内的目标(相对 audio/ 目录):\n技能配音: skill/内部ID1.mp3(多句从 1 连号)\n阵亡语音: die/武将ID.mp3', 'skill/');
-        if (!t || !t.trim()) return;
-        t = t.trim().replace(/\\/g, '/');
-        var skill = '';
-        if (/^skill\//i.test(t)) {
-          var names = (Array.isArray(task.skills) ? task.skills : []).map(function (s) { return s.name }).join('、');
-          skill = window.prompt('这句配音属于哪个技能?(填任务里的技能显示名:\n' + names + ')', '');
-          if (!skill || !skill.trim()) return;
-          skill = skill.trim();
-        }
-        fetch('/noname-kit-api/tasks/audio', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ taskId: task.id, folder: task.folder, source: p.trim(), target: t, skill: skill }),
-        }).then(function (r) { return r.json() }).then(function (b) {
+      var openAudio = function (task) {
+        if (audioRequest.current || box.audioFor === task.id) return;
+        var missing = (task.skills || []).filter(function (s) { return (s.audios || []).length > (s.audioFiles || []).length });
+        setD({ audioFor: task.id, audioSource: '', audioName: '', audioSkill: missing.length === 1 ? missing[0].name : missing.length ? null : '', err: '', msg: '' });
+      };
+      var addAudio = async function (task) {
+        if (audioRequest.current || box.audioFor !== task.id) return;
+        var source = cleanMediaSource(box.audioSource);
+        var name = box.audioName.trim(), skill = box.audioSkill;
+        if (!source) { setD({ err: '请输入配音的本地路径' }); return }
+        if (skill == null) { setD({ err: '请选择配音归属' }); return }
+        if (!name || /[\\/]/.test(name)) { setD({ err: '请填写包内的 MP3 文件名，无需填写目录' }); return }
+        var target = (skill ? 'skill/' : 'die/') + name;
+        audioRequest.current = true;
+        setD({ audioBusy: true, err: '', msg: '' });
+        try {
+          var response = await fetch('/noname-kit-api/tasks/audio', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ taskId: task.id, folder: task.folder, source: source, target: target, skill: skill }),
+          });
+          var b = await response.json();
           var delivered = Array.isArray(b.copied) && b.copied.length > 0;
           var message = mediaResultMessage(task, b, '配音', '🔊');
-          setD({ msg: delivered ? message : '', err: delivered ? '' : message });
+          setD(delivered ? { audioFor: null, audioSource: '', audioName: '', msg: message, err: '' } : { err: message });
           load();
-        }, function (error) { setD({ err: error && error.message || String(error) }) });
+        } catch (error) {
+          setD({ err: error && error.message || String(error) });
+        } finally {
+          audioRequest.current = false;
+          setD({ audioBusy: false });
+        }
       };
       var feedbackSubmit = function (task, skill) {
         var issue = box.issue.trim();
@@ -3616,6 +3706,31 @@ window.__ModuleLoader__.load({
           load();
         }, function (error) { setD({ err: error && error.message || String(error) }) });
       };
+      var cancelRename = function () {
+        if (!renameRequest.current) setD({ renameFor: null, draftName: '', renameErr: '' });
+      };
+      var saveName = async function (task, ev) {
+        ev.preventDefault();
+        if (renameRequest.current || box.renameFor !== task.id) return;
+        renameRequest.current = true;
+        setD({ renameBusy: true, renameErr: '' });
+        try {
+          var response = await fetch('/noname-kit-api/tasks/rename', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ taskId: task.id, displayName: box.draftName.trim() }),
+          });
+          var result = await response.json();
+          if (!result.ok) throw new Error(result.error || '任务名称保存失败');
+          taskNameListeners.forEach(function (update) { update(task.id, result.displayName) });
+          setD({ renameFor: null, draftName: '' });
+        } catch (err) {
+          setD({ renameErr: err.message || '任务名称保存失败，请重试。' });
+        } finally {
+          renameRequest.current = false;
+          setD({ renameBusy: false });
+        }
+      };
+
       var removeTask = function (task) {
         var msg = '删除任务「' + task.id + '」?\n\n将清除:任务记录、轮次、反馈日志。\n不会删除:已写入的扩展代码、备份文件、历史归档。';
         if (!window.confirm(msg)) return;
@@ -3654,8 +3769,9 @@ window.__ModuleLoader__.load({
           h('div', { className: 'nnk-task-title' },
             h('span', { className: 'nnk-badge ' + (task.status === 'open' ? 'nnk-status-open' : 'nnk-status-done') },
               task.status === 'open' ? '🔵进行中' : '✅已完成'),
-            h('b', null, task.id)
+            h('b', { 'data-nnk-literal': true }, task.displayName || task.id)
           ),
+          task.displayName ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, '任务 ID：' + task.id) : null,
           h('div', { className: 'nnk-taskmeta' }, e('span', 'nnk-ui-text', '📂 '), task.folder + ' · 返工 ' + task.rounds + ' 轮 · ' + fmt(task.updatedAt)),
           task.imageFile ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, '📷 已交付图片: ' + task.imageFile) : null,
           skills.length
@@ -3663,23 +3779,42 @@ window.__ModuleLoader__.load({
             : null,
           h('div', { className: 'nnk-task-actions' },
             h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: expanded ? null : task.id, fbFor: null, msg: '' }) } }, expanded ? '收起' : (isMechanicTask ? '展开机制' : skills.length ? '展开技能树' : '展开')),
+            h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!box.renameBusy || box.renameFor === task.id, onClick: function () {
+              setD({ renameFor: task.id, draftName: task.displayName || '', renameErr: '', err: '', msg: '' });
+            } }, '重命名'),
             !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: task.id, fbFor: fbTarget && !fbTarget.skill ? null : { id: task.id, skill: '' }, issue: '', msg: '' }) } }, '🔁 反馈') : null,
             !isDoneSection && !task.imageFile && needsImage ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy, onClick: function () { addImage(task) } }, '📷 补图') : null,
-            !isDoneSection && audioNeed(task) ? h('button', { className: 'nnk-smallbtn', onClick: function () { addAudio(task) } }, '🔊 补配音') : null,
+            !isDoneSection && audioNeed(task) ? h('button', { className: 'nnk-smallbtn', disabled: !!box.audioBusy, onClick: function () { openAudio(task) } }, '🔊 补配音') : null,
             !isDoneSection ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy && box.imageFor === task.id, onClick: function () { markDone(task) } }, '✅ 标记完成') : null,
             isDoneSection ? h('button', { className: 'nnk-smallbtn', title: '回到进行中:可补图/补配音或重新确认后再次收口' , onClick: function () { reopenTask(task) } }, '🔁 重开') : null,
-            h('button', { className: 'nnk-smallbtn nnk-danger', disabled: box.imageBusy && box.imageFor === task.id, onClick: function () { removeTask(task) } }, '🗑 删除')
+            h('button', { className: 'nnk-smallbtn nnk-danger', disabled: (box.imageBusy && box.imageFor === task.id) || (box.audioBusy && box.audioFor === task.id), onClick: function () { removeTask(task) } }, '🗑 删除')
           ),
+          box.renameFor === task.id ? h('form', { className: 'nnk-card', 'aria-label': '重命名任务 ' + task.id, onSubmit: function (ev) { saveName(task, ev) } },
+            h('label', { style: { display: 'block' } },
+              e('span', 'nnk-label', '任务名称'),
+              h('input', { type: 'text', className: 'nnk-input', value: box.draftName, maxLength: 60, autoFocus: true, disabled: !!box.renameBusy,
+                placeholder: task.id, onFocus: function (ev) { ev.target.select() },
+                onChange: function (ev) { setD({ draftName: ev.target.value, renameErr: '' }) },
+                onKeyDown: function (ev) {
+                  if (ev.key === 'Escape' && !ev.nativeEvent?.isComposing) { ev.stopPropagation(); cancelRename() }
+                }
+              })
+            ),
+            e('div', 'nnk-hint', '只改列表名称，任务 ID 和游戏内名称保持不变。留空可恢复默认。'),
+            box.renameErr ? h('div', { className: 'nnk-err', role: 'alert' }, box.renameErr) : null,
+            h('div', { className: 'nnk-task-actions', style: { marginTop: '8px' } },
+              h('button', { type: 'submit', className: 'nnk-smallbtn', disabled: !!box.renameBusy }, box.renameBusy ? '保存中…' : '保存名称'),
+              h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!box.renameBusy, onClick: cancelRename }, '取消')
+            )
+          ) : null,
           box.imageFor === task.id && !isDoneSection ? h('form', { className: 'nnk-card nnk-task-image', 'aria-label': '给任务' + task.id + '补图', onSubmit: function (ev) { submitImage(task, ev) } },
             e('div', 'nnk-hint', '将本地图片复制到此扩展的 image/ 目录，并登记到任务。'),
-            h('label', { style: { display: 'block', marginTop: '8px' } },
-              e('span', 'nnk-label', '图片本地路径'),
-              h('input', { className: 'nnk-input', value: box.imageSource, disabled: box.imageBusy, autoFocus: true, placeholder: '例如 D:\\图片\\武将.png', onChange: function (ev) {
-                var patch = { imageSource: ev.target.value, imageErr: '' };
-                if (!box.imageNameEdited) patch.imageName = cleanImageSource(ev.target.value).split(/[\\/]/).pop() || '';
+            h(PathInput, { kind: 'image', label: '图片本地路径', value: box.imageSource, disabled: box.imageBusy, autoFocus: true,
+              placeholder: '例如 D:\\图片\\武将.png', onValue: function (value) {
+                var patch = { imageSource: value, imageErr: '' };
+                if (!box.imageNameEdited) patch.imageName = cleanMediaSource(value).split(/[\\/]/).pop() || '';
                 setD(patch);
-              } })
-            ),
+              } }),
             h('label', { style: { display: 'block', marginTop: '8px' } },
               e('span', 'nnk-label', '包内图片文件名'),
               h('input', { className: 'nnk-input', value: box.imageName, disabled: box.imageBusy, placeholder: '例如 武将内部ID.jpg；留空使用原文件名', onChange: function (ev) { setD({ imageName: ev.target.value, imageNameEdited: true, imageErr: '' }) } })
@@ -3689,6 +3824,25 @@ window.__ModuleLoader__.load({
               h('button', { type: 'submit', className: 'nnk-smallbtn', disabled: box.imageBusy }, box.imageBusy ? '正在补图…' : '保存图片'),
               h('button', { type: 'button', className: 'nnk-smallbtn', disabled: box.imageBusy, onClick: function () { if (!imageRequest.current) setD({ imageFor: null, imageErr: '' }) } }, '取消')
             )
+          ) : null,
+          box.audioFor === task.id && !isDoneSection ? h('form', { className: 'nnk-card', 'aria-label': '给任务' + task.id + '补配音', onSubmit: function (ev) { ev.preventDefault(); addAudio(task) } },
+            h(PathInput, { kind: 'audio', label: '配音本地路径', value: box.audioSource, disabled: box.audioBusy, autoFocus: true,
+              placeholder: '例如 D:\\配音\\台词.mp3', onValue: function (value) { setD({ audioSource: value, err: '' }) } }),
+            h('label', { className: 'nnk-field', style: { display: 'block' } },
+              e('span', 'nnk-label', '配音归属'),
+              h('select', { className: 'nnk-input', value: box.audioSkill == null ? '' : box.audioSkill ? 'skill:' + box.audioSkill : 'die', disabled: box.audioBusy,
+                onChange: function (ev) { setD({ audioSkill: ev.target.value === 'die' ? '' : ev.target.value.slice(6), err: '' }) } },
+                h('option', { value: '', disabled: true }, '请选择技能或阵亡语音'),
+                skills.map(function (s, i) { return h('option', { key: i, value: 'skill:' + s.name }, '技能 · ' + s.name) }),
+                h('option', { value: 'die' }, '阵亡语音'))),
+            h('label', { style: { display: 'block' } },
+              e('span', 'nnk-label', '包内 MP3 文件名'),
+              h('input', { className: 'nnk-input', value: box.audioName, disabled: box.audioBusy, placeholder: box.audioSkill === '' ? '武将内部ID.mp3' : '技能内部ID1.mp3',
+                onChange: function (ev) { setD({ audioName: ev.target.value, err: '' }) } })),
+            box.audioSkill != null ? e('div', 'nnk-hint', '保存到 audio/' + (box.audioSkill ? 'skill/' : 'die/') + box.audioName.trim()) : null,
+            h('div', { className: 'nnk-task-actions', style: { marginTop: '8px' } },
+              h('button', { type: 'submit', className: 'nnk-smallbtn', disabled: box.audioBusy }, box.audioBusy ? '正在补配音…' : '保存配音'),
+              h('button', { type: 'button', className: 'nnk-smallbtn', disabled: box.audioBusy, onClick: function () { setD({ audioFor: null, audioSource: '', audioName: '', err: '' }) } }, '取消'))
           ) : null,
           expanded && skills.length ? h('div', { className: 'nnk-task-skills', role: 'list' }, skills.map(function (s, i) {
             var badge = SKILL_BADGE[s.status] || SKILL_BADGE.open;

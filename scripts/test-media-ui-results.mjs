@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 const { parse } = createRequire(import.meta.url)('acorn')
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'script' })
-const names = ['cleanImageSource', 'mediaResultMessage', 'submitImage', 'addAudio']
+const names = ['cleanMediaSource', 'mediaResultMessage', 'submitImage', 'addAudio']
 const declarations = new Map()
 function visit(node) {
   if (!node || typeof node !== 'object') return
@@ -22,24 +22,25 @@ function visit(node) {
 }
 visit(ast)
 for (const name of names) assert.ok(declarations.has(name), 'real client declares ' + name)
-const factory = new Function('fetch', 'setD', 'load', 'window', 'box', 'imageRequest',
+const factory = new Function('fetch', 'setD', 'load', 'box', 'imageRequest', 'audioRequest',
   names.map(name => 'var ' + declarations.get(name) + ';').join('\n') + '\nreturn {submitImage,addAudio,mediaResultMessage};')
 const task = { id: 'task-ui', folder: 'target-pack', skills: [{ name: '测试技能' }] }
 const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve() }
 function harness(kind, body, networkError = false) {
   const state = { imageSource: 'C:/fixtures/portrait.png', imageName: 'portrait.png', imageNameEdited: true,
+    audioFor: task.id, audioSource: 'C:/fixtures/voice.mp3', audioSkill: '测试技能', audioName: 'test1.mp3',
     imageFor: task.id, imageBusy: false, imageErr: '', err: '', msg: '' }
   const imageRequest = { current: null }
   const requests = []
-  const prompts = ['C:/fixtures/voice.mp3', 'skill/test1.mp3', '测试技能']
+  const audioRequest = { current: false }
   let loads = 0
   const callbacks = factory((url, options) => {
     requests.push({ url, body: JSON.parse(options.body) })
     return networkError ? Promise.reject(new Error('network unavailable')) : Promise.resolve({ json: async () => body })
-  }, patch => Object.assign(state, patch), () => { loads++ }, { prompt: () => prompts.shift() }, state, imageRequest)
+  }, patch => Object.assign(state, patch), () => { loads++ }, state, imageRequest, audioRequest)
   return { state, imageRequest, requests, get loads() { return loads }, async run() {
     if (kind === 'image') callbacks.submitImage(task, { preventDefault() {} })
-    else callbacks.addAudio(task)
+    else await callbacks.addAudio(task)
     await settle()
   } }
 }
@@ -50,6 +51,12 @@ function assertRequest(h, kind) {
   assert.equal(h.requests[0].url, '/noname-kit-api/tasks/' + kind)
   assert.equal(h.requests[0].body.taskId, task.id, 'task-card association is preserved')
   assert.equal(h.requests[0].body.folder, task.folder, 'task-card target is preserved')
+  if (kind === 'audio') {
+    assert.equal(h.requests[0].body.source, 'C:/fixtures/voice.mp3')
+    assert.equal(h.requests[0].body.target, 'skill/test1.mp3')
+    assert.equal(h.requests[0].body.skill, '测试技能')
+    assert.equal(h.state.audioBusy, false)
+  }
   assert.equal(h.loads, 1, 'refresh actual task state after any parsed result')
   if (kind === 'image') {
     assert.equal(h.state.imageBusy, false)
@@ -57,6 +64,25 @@ function assertRequest(h, kind) {
   }
 }
 
+await test('death voice uses the die directory and keeps the draft after a failed copy', async () => {
+  const h = harness('audio', { ok: false, error: '找不到文件' })
+  Object.assign(h.state, { audioSkill: '', audioName: 'hero.mp3' })
+  await h.run()
+  assert.equal(h.requests[0].body.target, 'die/hero.mp3')
+  assert.equal(h.requests[0].body.skill, '')
+  assert.equal(h.state.audioSource, 'C:/fixtures/voice.mp3')
+  assert.equal(h.state.audioFor, task.id)
+})
+await test('no delivery for a missing owner or a path in place of the file name', async () => {
+  const h = harness('audio', {})
+  h.state.audioSkill = null
+  await h.run()
+  assert.match(h.state.err, /归属/)
+  Object.assign(h.state, { audioSkill: '测试技能', audioName: '../bad.mp3' })
+  await h.run()
+  assert.match(h.state.err, /文件名/)
+  assert.equal(h.requests.length, 0)
+})
 for (const kind of ['image', 'audio']) {
   const file = kind === 'image' ? 'portrait.png' : 'skill/test1.mp3'
   const success = { ok: true, copyStatus: 'success', copied: [file], errors: [],

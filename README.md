@@ -24,7 +24,7 @@ dsh plugin --profile web add dsh-noname-kit
 安装或更新后重启 DSH，新建会话选择「无名杀开发模式」，从输入框旁的「🛠 工坊」进入。
 开发模式随插件加载，无需另外安装；DSH 0.1.6 及以下的旧宿主见[安装与更新说明](docs/usage.md#安装更新与卸载)。
 
-命令行需要与 DSH 版本匹配的 Node.js 和 pnpm。DSH 0.2.2-rc.5 要求 Node.js 24.9.0 及以上，桌面版使用自带运行时。
+桌面版自带运行时。命令行请使用与 DSH 版本匹配的 Node.js 和 pnpm。DSH 0.3.0-rc.1 支持 Node.js 24.22.3 起的 24.x，或 26.13.1 及以上版本。
 
 ## 开始使用
 

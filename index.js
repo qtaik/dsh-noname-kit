@@ -15,6 +15,7 @@ import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudio
 import { validateFileCode } from './src/validate.js'
 import { searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
+import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
 import { writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
@@ -25,11 +26,11 @@ import { copyVideos } from './src/videos.js'
 import { listExtensionFolders } from './src/detect.js'
 import { copyAudios } from './src/audio.js'
 import { createMediaDelivery, mediaToolResult } from './src/media-delivery.js'
-import { createTask, validateTaskMechanics, listTasks, skillFeedback, markSkillsWritten, setSkillStatus, setTaskImage, setSkillAudioFiles, setDieAudioFiles, withTaskMediaLock, completeById, deleteTask, reopenTask, getTask } from './src/tasks.js'
+import { createTask, validateTaskMechanics, listTasks, skillFeedback, markSkillsWritten, setSkillStatus, setTaskImage, setSkillAudioFiles, setDieAudioFiles, withTaskMediaLock, completeById, deleteTask, reopenTask, renameTask, getTask } from './src/tasks.js'
 import { bundledPresetDir, hostHasDeclarativePreset, installPreset, presetDirOf, presetStatus } from './src/preset.js'
 import { bundledKernelVersion, createBridgeSession, installKernel, bindKernelBridge, bridgeBaseUrl, kernelStatus, kernelRuntimeStatus } from './src/online.js'
 import { cachedUpdate, checkForUpdate, detectInstall, installHint } from './src/update.js'
-import { bashGuardReason, powershellGuardReason, guardMessage, pathHitsProtected } from './src/guard.js'
+import { bashGuardReason, powershellGuardReason, patchGuardReason, guardMessage, pathHitsProtected } from './src/guard.js'
 import { readJsonSafeSync, writeJsonAtomicSync } from './src/store.js'
 import { readWorkingDirectory } from './presets/noname-dev/working-directory.mjs'
 import pkg from './package.json' with { type: 'json' }
@@ -60,7 +61,7 @@ export const Config = z.object({
 })
 
 /** 这些通用工具对 extension 目录的写入会被守卫拒绝——必须走 noname_write_extension。 */
-const GUARDED_TOOLS = new Set(['write', 'tool:write', 'edit', 'tool:edit', 'bash', 'tool:bash', 'pwsh', 'tool:pwsh', 'str_replace_editor', 'tool:str_replace_editor'])
+const GUARDED_TOOLS = new Set(['write', 'tool:write', 'edit', 'tool:edit', 'apply_patch', 'tool:apply_patch', 'bash', 'tool:bash', 'pwsh', 'tool:pwsh', 'str_replace_editor', 'tool:str_replace_editor'])
 
 /** 取工具参数里的目标路径:不同写工具叫法不同(file_path / path)。 */
 function pathArgOf(exec) {
@@ -666,6 +667,8 @@ export function apply(ctx, config) {
   }
   ctx.provide('nonameKitTools', createPresetToolRegistrar(registerDeveloperTools))
 
+  const pickPath = createPathPicker({ directoryPicker: () => ctx.get?.('directoryPicker')?.capability?.() })
+
   // 扩展源码写入保护
   // 始终注册,内部动态判断 active:工坊向导热初始化后立即生效。
   // 判定逻辑在 src/guard.js(纯函数、有单测):路径归一化(反斜杠/正斜杠/
@@ -701,6 +704,10 @@ export function apply(ctx, config) {
     if (exec.name === 'bash' || exec.name === 'tool:bash' || exec.name === 'pwsh' || exec.name === 'tool:pwsh') {
       const check = exec.name === 'pwsh' || exec.name === 'tool:pwsh' ? powershellGuardReason : bashGuardReason
       const reason = check(String(exec.arguments?.command ?? ''), protectRoot, baseDirs)
+      return reason ? guardMessage(reason) : undefined
+    }
+    if (exec.name === 'apply_patch' || exec.name === 'tool:apply_patch') {
+      const reason = patchGuardReason(exec.arguments?.input, protectRoot, baseDirs)
       return reason ? guardMessage(reason) : undefined
     }
     const path = pathArgOf(exec)
@@ -784,6 +791,21 @@ export function apply(ctx, config) {
         return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
       }
       try {
+        if (req.method === 'POST' && url.pathname === '/noname-kit-api/pick-path') {
+          if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { ok: false, error: '请选择有效的文件类型。' })
+          const { kind } = await readBody()
+          if (res.destroyed) return
+          const closed = new AbortController()
+          const cancel = () => closed.abort()
+          res.once('close', cancel)
+          try {
+            const result = await pickPath(kind, AbortSignal.any([closed.signal, AbortSignal.timeout(300_000)]))
+            if (!res.destroyed) return json(result.ok ? 200 : 400, result)
+          } finally {
+            res.off('close', cancel)
+          }
+          return
+        }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/icon.png') {
           if (!iconResource) {
             const bytes = readFileSync(new URL('./docs/icon-small.png', import.meta.url))
@@ -971,6 +993,10 @@ export function apply(ctx, config) {
             audios: [{ source: src, target: String(body.target || '').trim(), skill: body.skill }],
           }, { requireTask: true })
           return json(result.ok ? 200 : 400, { ...result, ...(!result.ok ? { error: result.errors.map(e => e.error).join('; ') } : {}) })
+        }
+        if (req.method === 'POST' && url.pathname === '/noname-kit-api/tasks/rename') {
+          const result = await renameTask(dshHomeDir, await readBody())
+          return json(result.ok ? 200 : 400, result)
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/tasks/delete') {
           const body = await readBody()

@@ -40,6 +40,19 @@ const guardContext = {
 runInNewContext(index.match(/const GUARDED_TOOLS =[^\n]+/)[0] + '\n' +
   sliceBetween(index, 'function pathArgOf', '/** /detect') + '\n' +
   sliceBetween(index, 'ctx.tools.guard((exec)', "ctx.inject(['webServer']"), guardContext)
+test('多文件补丁逐个检查源路径和移动目标，普通项目补丁照常使用', () => {
+  const patch = (lines, name = 'apply_patch') => guard({
+    name, arguments: { input: ['*** Begin Patch', ...lines, '*** End Patch'].join('\r\n') },
+    agent: { session: { header: { cwd: 'D:/audit-game/work' } } },
+  })
+  for (const header of ['Add File', 'Update File', 'Delete File']) {
+    assert.ok(patch(['*** Add File: notes.txt', '+ok', '*** ' + header + ': ../extension/旧 包/extension.js']))
+  }
+  assert.ok(patch(['*** Update File: notes.txt', '*** Move to: D:/audit-game/extension/包/new.js'], 'tool:apply_patch'))
+  assert.ok(patch(['*** Update File: D:/audit-game/extension/包/a.js', '*** Move to: notes.txt']))
+  assert.equal(patch(['*** Add File: notes.txt', '+*** Delete File: extension/包/a.js', '*** Update File: ../extension-old/a.js', '*** Move to: notes2.js']), undefined)
+  assert.equal(patch(['*** Update File: notes.txt', '@@', ' *** Delete File: extension/包/a.js', '+ok']), undefined)
+})
 for (const name of ['pwsh', 'tool:pwsh']) {
   const hit = (command, extra = {}, cwd = 'E:/agent') => guard({
     name, arguments: { command, ...extra }, agent: { session: { header: { cwd } } },

@@ -267,6 +267,25 @@ export async function getTask(dshHome, taskId) {
   return registry.tasks.find((t) => t.id === taskId) || null
 }
 
+/** 列表名称独立于任务 ID 和游戏内名称，整理任务时保持原有排序。 */
+export async function renameTask(dshHome, input) {
+  const { taskId, displayName } = input ?? {}
+  if (typeof taskId !== 'string' || !taskId.trim()) return { ok: false, error: '请指定任务 ID。' }
+  if (typeof displayName !== 'string' || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(displayName) || displayName.trim().length > 60) {
+    return { ok: false, error: '任务名称须为不超过 60 字的单行文本。' }
+  }
+  const name = displayName.trim()
+  return withJsonFileLock(tasksPath(dshHome), async () => {
+    const registry = await readRegistry(dshHome)
+    const task = registry.tasks.find((t) => t.id === taskId)
+    if (!task) return { ok: false, error: '找不到此任务，请刷新任务列表。' }
+    if (name) task.displayName = name
+    else delete task.displayName
+    await writeRegistry(dshHome, registry)
+    return { ok: true, taskId, displayName: name }
+  })
+}
+
 /**
  * 重新打开已完成任务，保留技能状态、轮次和反馈。
  * 后续确认或补图仍按原有条件自动完成和归档。

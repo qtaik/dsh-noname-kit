@@ -91,6 +91,20 @@ export function pathHitsProtected(candidate, protectRoot, baseDirs) {
   return false
 }
 
+/** DSH 多文件补丁的更新段用行首空格标记上下文，正文中的示例路径不参与检查。 */
+export function patchGuardReason(input, protectRoot, baseDirs) {
+  if (typeof input !== 'string') return '无法读取补丁的目标路径'
+  let updating = false
+  for (const line of input.split(/\r?\n/)) {
+    const header = updating ? line : line.replace(/^\p{White_Space}+/u, '')
+    const match = /^\*\*\* (Add File|Update File|Delete File|Move to): (.*)$/su.exec(header)
+    if (!match) continue
+    if (match[1] !== 'Move to') updating = match[1] === 'Update File'
+    if (pathHitsProtected(match[2], protectRoot, baseDirs)) return '补丁涉及游戏 extension 目录内的文件'
+  }
+  return null
+}
+
 /** 扫引号内的内容,抽出像路径的 token(解释器一行式里路径常写在脚本字符串里)。 */
 function pathLikeInQuotes(text) {
   const out = []

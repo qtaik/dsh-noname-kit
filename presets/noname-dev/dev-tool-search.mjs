@@ -37,6 +37,20 @@ const UNLOCKABLE_INDEX = [
 ]
 
 export function apply(ctx) {
+  // On registry hosts the preset registers discovery alongside its scoped catalog.
+  if (typeof ctx.tools.setRoot === 'function') return
+  registerToolSearch(ctx, (exec) => ctx.tools.schemas(exec?.agent, exec?.toolSet).filter(({ name }) => {
+    if (typeof ctx.tools.executable === 'function') {
+      return ctx.tools.executable(name, exec?.agent, exec?.toolSet) !== undefined
+    }
+    if (typeof ctx.tools.resolveExecution === 'function') {
+      return ctx.tools.resolveExecution(name, exec?.agent, exec?.parent !== undefined) !== undefined
+    }
+    return typeof ctx.tools.get !== 'function' || ctx.tools.get(name, exec?.agent) !== undefined
+  }))
+}
+
+export function registerToolSearch(ctx, catalogFor) {
   ctx.tools.register({
     name: 'dev_tool_search',
     description: [
@@ -79,15 +93,7 @@ export function apply(ctx) {
       }
       try {
         // Resolve tools in the caller's scope so search results respect access rules.
-        const schemas = ctx.tools.schemas(exec?.agent, exec?.toolSet).filter((schema) => {
-          if (typeof ctx.tools.executable === 'function') {
-            return ctx.tools.executable(schema.name, exec?.agent, exec?.toolSet) !== undefined
-          }
-          if (typeof ctx.tools.resolveExecution === 'function') {
-            return ctx.tools.resolveExecution(schema.name, exec?.agent, exec?.parent !== undefined) !== undefined
-          }
-          return typeof ctx.tools.get !== 'function' || ctx.tools.get(schema.name, exec?.agent) !== undefined
-        })
+        const schemas = catalogFor(exec)
         const available = new Set(schemas.map((schema) => schema.name))
         const unlocked = unlock.filter((name) => available.has(name))
         const unavailable = unlock.filter((name) => !available.has(name))

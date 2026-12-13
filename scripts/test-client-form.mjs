@@ -41,7 +41,7 @@ function extractFunction(source, name) {
   }
   throw new Error('括号不配平: ' + name)
 }
-const parts = ['h', 'e', 'fieldLabelParts', 'FormField', 'textField', 'renderRadioGroup', 'formGroup', 'prepareTaskDispatch', 'NewTaskForm'].map((n) => extractFunction(src, n)).join('\n')
+const parts = ['h', 'e', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'FormField', 'textField', 'renderRadioGroup', 'formGroup', 'prepareTaskDispatch', 'NewTaskForm'].map((n) => extractFunction(src, n)).join('\n')
 const presentationDependencies = [
   "var appearanceBus = { value: 'classic', focusTarget: null, sub: function () { return function () {} } };",
   'var skillMotion = new Map(); var skillScopeSerial = 0;',
@@ -464,7 +464,28 @@ try {
   factionColor().props.onChange({ target: { value: '#7a12bc' } })
   await flush()
   ok(findAll(n => n.type === 'code' && textOf(n) === '#7A12BC').length === 1, '界面展示选中的十六进制颜色')
+  const pick = async (label, kind, paths) => {
+    const button = findAll(n => n.type === 'button' && n.props['aria-label']?.startsWith('选择文件 · ' + label))[0]
+    assert.equal(button.props.type, 'button')
+    const pending = button.props.onClick()
+    const chooser = req(r => r.url.endsWith('/pick-path'))
+    assert.deepEqual(JSON.parse(chooser.opts.body), { kind })
+    chooser.reply({ ok: true, paths })
+    await pending
+    await flush()
+  }
+  await pick('图片路径', 'image', [])
+  ok(form().image === 'D:\\素材 文件\\静态立绘.png', '取消选择时保留先前手填的图片路径')
+  const audioPaths = ['D:\\音频, 甲\\回赐，1.mp3', 'D:\\音频 乙\\回赐;2.mp3']
+  await pick('技能 1 配音', 'audios', audioPaths)
+  ok(findAll(n => n.props.className?.includes('nnk-path-summary') && textOf(n).includes('配音 2 段 · 回赐，1.mp3、回赐;2.mp3')).length === 1, '窄面板直接展示多段配音的文件名和数量')
+  await pick('阵亡语音文件', 'audios', ['D:\\音频 乙\\阵亡.mp3'])
+  await pick('势力图片路径', 'image', ['D:\\素材 文件\\星海 图.png'])
+  await pick('动态立绘视频路径', 'video', ['D:\\素材 文件\\动态 立绘.MP4'])
   const createdOptions = await submitTask('options-new')
+  assert.deepEqual(createdOptions.body.skills[0].audios, audioPaths)
+  assert.deepEqual(createdOptions.body.dieAudios, ['D:\\音频 乙\\阵亡.mp3'])
+  ok(audioPaths.every(path => createdOptions.message.includes(path)), '选中的多段技能配音保留文件名标点和顺序，任务和消息使用完整路径')
   assert.deepEqual(createdOptions.body.newFaction, { name: '星海势力', image: 'D:\\素材 文件\\星海 图.png', color: '#7A12BC' })
   ok(createdOptions.message.includes('势力颜色: #7A12BC'), '登记和发送给模型的颜色一致')
   ok(createdOptions.body.portraitVideo === 'D:\\素材 文件\\动态 立绘.MP4', '任务登记保留带空格的路径并去除复制路径的外层引号')

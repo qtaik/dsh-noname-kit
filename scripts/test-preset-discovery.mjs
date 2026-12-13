@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { apply as applyToolSearch } from '../presets/noname-dev/dev-tool-search.mjs'
 import { apply as applySkillSearch } from '../presets/noname-dev/skill-search.mjs'
-import { apply as applyBootstrap } from '../presets/noname-dev/zero-tool-bootstrap.mjs'
+import { apply as applyBootstrap, installToolRegistry } from '../presets/noname-dev/zero-tool-bootstrap.mjs'
 
 let passed = 0
 const results = []
@@ -282,6 +282,48 @@ await test('aborted loads never inject instructions after registry completion', 
 })
 await test('load without an agent context explicitly rejects injection', async () => {
   assert.match((await skillEnv.run('skill_load', { name: 'noname-extension-dev' }, {})).text, /requires an agent/)
+})
+
+await test('registry discovery respects the current scope and hides deferred tools from direct calls', async () => {
+  const agent = {}, other = {}
+  const web = { name: 'web_search', description: 'Search the web' }
+  const visible = new Set(['dev_tool_search'])
+  const allowed = new Set([agent])
+  const registrations = new Map()
+  let root, source
+  const ctx = { tools: {
+    register(tool) {
+      assert.ok(!registrations.has(tool.name), 'a preset registers each tool once')
+      registrations.set(tool.name, tool)
+    },
+    setRoot(registry) {
+      root = registry
+      root.include({
+        getAll: scope => [...registrations.values(), ...allowed.has(scope) ? [web] : []],
+        get: (name, scope) => name === web.name && allowed.has(scope) ? web : registrations.get(name),
+      })
+    },
+  } }
+  const catalog = {
+    include(registry) { source = registry },
+    getAll: scope => source.getAll(scope),
+    get: (name, scope) => source.get(name, scope),
+  }
+  applyToolSearch(ctx)
+  installToolRegistry(ctx, catalog, tools => tools.filter(tool => visible.has(tool.name)))
+  const search = root.get('dev_tool_search', agent)
+  const unlock = scope => search.execute({ query: 'web_search', toolNames: ['web_search'] }, { agent: scope })
+  assert.equal(root.get(web.name, agent), undefined)
+  assert.deepEqual(root.getAll(agent), [search])
+  assert.deepEqual((await unlock(agent)).unlocked, [web.name])
+  assert.deepEqual((await unlock(other)).unavailable, [web.name])
+  visible.add(web.name)
+  assert.equal(root.get(web.name, agent), web)
+  assert.deepEqual(root.getAll(agent), [search, web])
+  allowed.clear()
+  assert.equal(root.get(web.name, agent), undefined)
+  assert.deepEqual((await unlock(agent)).unavailable, [web.name])
+  assert.deepEqual(root.getAll(agent), [search])
 })
 
 const root = new URL('../', import.meta.url)

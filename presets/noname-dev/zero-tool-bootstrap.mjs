@@ -4,6 +4,7 @@
  * Adapted from xiaobright/dsh-anchored-standard (MIT).
  */
 
+import { registerToolSearch } from './dev-tool-search.mjs'
 import { createEpochPromotion } from './compaction-epoch.mjs'
 import { createSessionState, stateSchema } from './session-state.mjs'
 
@@ -34,6 +35,27 @@ function sourceList(value, field, fallback) {
     throw new TypeError(`${name}: ${field} must be an array of non-empty strings`)
   }
   return new Set(value)
+}
+
+// The root receives the host's scoped registrations via include(). Reading ctx.tools
+// inside it would call the root recursively. Only discovery sees non-resident entries.
+export function installToolRegistry(ctx, catalog, selectTools) {
+  const visible = (scope) => selectTools(catalog.getAll(scope), scope)
+  ctx.tools.setRoot({
+    register: (tool) => catalog.register(tool),
+    include: (source) => catalog.include(source),
+    getAll: visible,
+    get(name, scope) {
+      const tool = catalog.get(name, scope)
+      return tool && visible(scope).includes(tool) ? tool : undefined
+    },
+  })
+  registerToolSearch(ctx, (exec) => {
+    const scope = exec?.agent
+    if (!scope) return []
+    const names = new Set(catalog.getAll(scope).map(tool => tool.name))
+    return [...names].map(name => catalog.get(name, scope)).filter(Boolean)
+  })
 }
 
 export async function apply(ctx, config) {
@@ -114,7 +136,10 @@ export async function apply(ctx, config) {
     }
   }
 
-  if (typeof ctx.tools?.setExecutor === 'function' && typeof ctx.tools?.resolve === 'function'
+  if (typeof ctx.tools?.setRoot === 'function') {
+    const { NativeToolRegistry } = await import('@deepseek-ai/dsh-tools/pipeline')
+    installToolRegistry(ctx, new NativeToolRegistry(), selectTools)
+  } else if (typeof ctx.tools?.setExecutor === 'function' && typeof ctx.tools?.resolve === 'function'
     && typeof ctx.tools?.executable === 'function') {
     // DSH 0.2.2+ reads declarations from the selected executor.
     // Register it in the preset's scope so the host rebinds it when presets change.

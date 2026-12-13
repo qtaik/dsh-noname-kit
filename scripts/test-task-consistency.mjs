@@ -236,6 +236,32 @@ if (workerMode) {
     assert.ok(result.tasks.some(task => task.taskId === 'new'))
     assert.ok(result.notes.includes('new-note'))
   })
+  await test('completed tasks can be labeled and reset without editing the underlying game or delivery record', async () => {
+    const taskId = 'label-01'
+    await tasks.createTask(home, taskInput(taskId, { title: '武将原名' }))
+    await tasks.completeById(home, { taskId, summary: '已验收' })
+    const original = await tasks.getTask(home, taskId)
+    const file = join(home, 'noname-kit.tasks.json')
+    const before = await readFile(file, 'utf8')
+    for (const displayName of [42, null, undefined, '跨行\n名称', '长'.repeat(61)]) {
+      assert.equal((await tasks.renameTask(home, { taskId, displayName })).ok, false)
+    }
+    assert.equal((await tasks.renameTask(home, { taskId: 'missing', displayName: '错误任务' })).ok, false)
+    assert.equal(await readFile(file, 'utf8'), before)
+    assert.ok((await tasks.renameTask(home, { taskId, displayName: '  已完成 · 一版  ' })).ok)
+    assert.deepEqual(await tasks.getTask(home, taskId), { ...original, displayName: '已完成 · 一版' })
+    assert.ok((await tasks.renameTask(home, { taskId, displayName: '   ' })).ok)
+    assert.deepEqual(await tasks.getTask(home, taskId), original)
+    await tasks.reopenTask(home, { taskId })
+    const [renamed, feedback] = await Promise.all([
+      tasks.renameTask(home, { taskId, displayName: '修复触发' }),
+      tasks.skillFeedback(home, { taskId, skill: 'Strike', issue: '触发两次' }),
+    ])
+    assert.ok(renamed.ok && feedback.ok)
+    const current = await tasks.getTask(home, taskId)
+    assert.equal(current.displayName, '修复触发')
+    assert.equal(current.feedbacks.at(-1).issue, '触发两次')
+  })
   await test('operation errors release locks and existing foreign locks time out', async () => {
     const file = join(root, 'lock-state.json')
     await assert.rejects(withJsonFileLock(file, () => { throw new Error('expected failure') }), /expected failure/)

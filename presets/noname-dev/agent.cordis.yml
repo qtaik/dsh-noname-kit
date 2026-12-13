@@ -28,7 +28,7 @@
 # 工具选择按原生工具名工作，使用预设级呈现避免继承部署的 PTC 包装。
 - id: noname-tool-presentation
   name: '@deepseek-ai/dsh-agent-tool-presentation'
-  disabled: !!js (() => { const require = process.getBuiltinModule('node:module').createRequire(String(baseUrl)); try { require.resolve('@deepseek-ai/dsh-tool-executor-native/package.json'); return true } catch {} try { require.resolve('@deepseek-ai/dsh-agent-tool-presentation/package.json'); return false } catch { return true } })()
+  disabled: !!js (() => { const require = process.getBuiltinModule('node:module').createRequire(String(baseUrl)); try { require.resolve('@deepseek-ai/dsh-tool-executor-native/package.json'); return true } catch {} try { const presentation = require('@deepseek-ai/dsh-agent-tool-presentation/package.json'); return !!presentation.dependencies?.['@deepseek-ai/dsh-tool-registry-native'] } catch { return true } })()
   config:
     mode: native
 
