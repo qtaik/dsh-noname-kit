@@ -49,7 +49,7 @@ const pages = {
 const types = ['character','skill','card','mechanic','mode']
 const colors = {wei:'#87baf0',shu:'#e99080',wu:'#71c7a4',qun:'#dbb883',jin:'#b9a2e2',shen:'#f0cb64'}
 const category = {'skill-type':'技能类型','shared-rule':'共用规则','global-rule':'全局规则'}
-const states = {ready:'已有', missing:'缺少', unknown:'待核对', none:'未配置', off:'已禁用'}
+const states = {ready:'已有', missing:'缺少', unknown:'待核对', none:'未配置', off:'已禁用', noSkills:'暂无技能'}
 const choices = { all:'全部状态', image:'缺少立绘', voice:'配音缺失或未配置', unsure:'素材待核对', stars:'收藏武将' }
 const facets = {image:'缺少立绘',voice:'缺少配音',stars:'收藏武将'}
 const sex = {male:'男',female:'女',double:'双',none:'无'}
@@ -92,7 +92,7 @@ export function indexProject(data) {
     const k = JSON.stringify([row.kind,row.name])
     counts.set(k,(counts.get(k)||0)+1)
     if (row.kind==='character') {
-      const id=groupId(row), f=factions.get(id)||{ id, name:row.faction||'待核对', n:0 }
+      const id=groupId(row), f=factions.get(id)||{ id, name:row.faction||'待核对', color:row.factionColor, n:0 }
       f.n++
       factions.set(id,f)
     }
@@ -124,7 +124,8 @@ export function indexProject(data) {
       lists.character.filter(h=>h.picture===row.picture).length===1) return 'image'
     return task.title===row.name && counts.get(JSON.stringify([row.kind,row.name]))===1?'title':''
   }
-  return {lists,entries,byKey,skills,owners,rules,related,links,factions:[...factions.values()],search,forTask}
+  const issues=lists.character.filter(r=>filterFns.image(r)||filterFns.voice(r)||filterFns.unsure(r))
+  return {lists,entries,byKey,skills,owners,rules,related,links,factions:[...factions.values()],search,forTask,issues}
 }
 
 export function createProjectUI(React, parts) {
@@ -140,7 +141,7 @@ export function createProjectUI(React, parts) {
   const space = ()=>h('span',{className:'nnp-space'})
   const quiet = label=>h('span',{className:'nnp-quiet'},label)
   const line = (...kids)=>div('line',...kids)
-  const dot = id=>h('span',{className:'nnp-dot',style:{background:color(id)}})
+  const dot = (id,tint)=>h('span',{className:'nnp-dot',style:{background:tint||color(id)}})
   const none = label=>div('empty',label)
   const defaultTab = () => ({q:'',group:'',filter:'all',chosen:null,list:false,scroll:0})
   const artURL = (folder,file,version)=>'/noname-kit-api/project/image?'+new URLSearchParams({folder,file,v:version})
@@ -225,7 +226,7 @@ export function createProjectUI(React, parts) {
     const folderKey=JSON.stringify([settings.dir,folder])
     const data=project?.key===folderKey && project.revision===revision?project.data:empty
     const index=memo(()=>indexProject(data),[data])
-    const {lists,skills,related,rules,links,factions,entries,byKey}=index
+    const {lists,skills,related,rules,links,factions,entries,byKey,issues}=index
     const heroRow=byKey.get(heroKey)
     const heroQuery=tab==='heroCode'&&heroRow?new URLSearchParams({
       folder,id:heroRow.id,file:heroRow.file,start:heroRow.start,snapshot:data.coverage.snapshot
@@ -247,7 +248,6 @@ export function createProjectUI(React, parts) {
     const visible=heroTab?pool.filter(r=>!values.group||groupId(r)===values.group):pool
     const selected=rule||visible.find(r=>keyFor(r)===values.chosen)||visible[0]
     const mine=tasks.filter(t=>t.folder===folder&&!t.generationOnly)
-    const issues=heroes.filter(r=>covers(r,'image')||covers(r,'voice')||covers(r,'unsure'))
     const warnings=[...data.warnings,...data.coverage.gaps.map(x=>(x.file?x.file+' · ':'')+x.message)]
     const placeholder=settings.pending?'正在读取游戏目录…':!settings.dir?'请先设置游戏目录，也可以手动创建新扩展包。':!folder?'请选择已有扩展包，或创建新扩展包。':data===empty?'正在读取项目…':''
     const graphic=(row)=>h(Picture,{key:JSON.stringify([folder,row.picture,revision]),folder,row,version:revision})
@@ -429,7 +429,7 @@ export function createProjectUI(React, parts) {
     function tree(){
       const branch=(name,ic,count,fn,on,sub=false)=>b(name,fn,line(ic,txt(name),space(),count!=null?quiet(count):null),'nnp-node '+(on?'on ':'')+(sub?'sub':''),{key:name})
       const nodes=Object.keys(pages).slice(0,9).map(k=>{
-        const children=k==='character'?factions.map(f=>h(React.Fragment,{key:f.id},branch(f.name,dot(f.id),f.n,()=>go(k,{...defaultTab(),group:f.id}),tab===k&&values.group===f.id,true)))
+        const children=k==='character'?factions.map(f=>h(React.Fragment,{key:f.id},branch(f.name,dot(f.id,f.color),f.n,()=>go(k,{...defaultTab(),group:f.id}),tab===k&&values.group===f.id,true)))
           :k==='mechanic'?data.mechanics.map(r=>h(React.Fragment,{key:r.id},branch(r.name,icon('ability','var(--nnp-violet)'),links(r).length,()=>go('rule:'+r.id),rule?.id===r.id,true)))
           :k==='source'?data.files.map(f=>branch(f,icon('code','var(--nnp-gold)'),null,()=>showSource({file:f}),tab==='source'&&source?.file===f,true)):null
         const amount=lists[k]?.length??({tasks:tasks.length,media:data.media.length,source:data.files.length}[k])
@@ -449,7 +449,7 @@ export function createProjectUI(React, parts) {
       const id=keyFor(row)
       return h('article',{key:id,className:'nnp-card'+(selected===row?' selected':'')},
         b('查看 '+row.name,()=>inspect(row,true),
-          div('face',div('picture',graphic(row),h('span',{className:'nnp-faction',style:{'--f':color(row.group)}},row.faction||'?'),
+          div('face',div('picture',graphic(row),h('span',{className:'nnp-faction',title:row.faction,style:{'--f':row.factionColor||color(row.group)}},row.factionShort||row.faction||'?'),
             div('name',txt(row.name),h(Life,{row}))),
             div('caption',txt(row.skills.map(id=>skills.get(id)?.name||id).join(' · ')||row.id),covers(row,'voice')?icon('music','var(--nnp-gold)'):null)),
           'nnp-cardbtn'),starBtn(row))
@@ -479,7 +479,7 @@ export function createProjectUI(React, parts) {
       return table(col[tab],visible.map(r=>[keyFor(r),()=>inspect(r,true),[line(mark(tab),txt(r.name)),tab==='skill'?related(r).map(x=>x.name).join('、')||'—':tab==='mechanic'?category[r.category]:r.type||r.file, tab==='mechanic'?links(r).length:r.id],r===selected]))
     }
     function toolbar(){
-      const button=(id,t,n)=>b(t,()=>update({group:id,chosen:null}),line(id?dot(id):null,t,quiet(n)),'nnp-filter'+(id===values.group?' on':''),{key:id})
+      const button=(id,t,n,tint)=>b(t,()=>update({group:id,chosen:null}),line(id?dot(id,tint):null,t,quiet(n)),'nnp-filter'+(id===values.group?' on':''),{key:id})
       const totals=new Map()
       for(const r of pool)totals.set(groupId(r),(totals.get(groupId(r))||0)+1)
       const reset=values.group||values.filter!=='all'||values.q
@@ -491,7 +491,7 @@ export function createProjectUI(React, parts) {
           Object.entries(choices).map(([k,label])=>h('option',{key:k,value:k},label))):null,
         heroTab?div('styles',ib('grid','图鉴视图',()=>update({list:false}),values.list?'':'on'),ib('rows','列表视图',()=>update({list:true}),values.list?'on':'')):null,
         tab!=='home'&&['character','card','mechanic'].includes(tab)&&data.editable?ib('plus','新建'+label(tab),()=>edit(tab)):null),
-        heroTab?div('filters',button('','全部',pool.length),factions.map(f=>button(f.id,f.name,totals.get(f.id)||0)),space(),
+        heroTab?div('filters',button('','全部',pool.length),factions.map(f=>button(f.id,f.name,totals.get(f.id)||0,f.color)),space(),
           reset?b('清空筛选',()=>update({...defaultTab(),list:values.list}),null,'nnp-link'):quiet('共 '+heroes.length+' 名武将')):null)
     }
     function banner() {
@@ -625,7 +625,8 @@ export function createProjectUI(React, parts) {
       ].map(([k,v,n])=>b(v,()=>k==='tasks'&&tab==='tasks'?showTask(null):pane(k),line(v,tag(n)),bottom===k?'on':'',{key:k})),
       space(),ib(bottom?'down':'up',bottom?'收起面板':'展开面板',()=>pane(bottom||'tasks'))),
       bottom&&bottom!=='tasks'?div('panelbody',links.length?links.map(r=>link(r,bottom==='recent'?label(r.kind):
-        [covers(r,'image')?'缺少立绘':'',covers(r,'voice')?'配音'+states[r.voice]:'',covers(r,'unsure')?'待核对':''].filter(Boolean).join(' · '))):none('暂无记录')):null)
+        [covers(r,'image')?'缺少立绘':'',r.art==='unknown'?'立绘待核对':'',
+          covers(r,'voice')||r.voice==='unknown'?'配音'+states[r.voice]:''].filter(Boolean).join(' · '))):none('暂无记录')):null)
     }
     const taskMain=tab==='tasks'
     const taskOpen=taskMain||bottom==='tasks'

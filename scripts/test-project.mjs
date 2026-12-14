@@ -52,6 +52,57 @@ await check('数组和对象武将、卡牌、模式、自定义势力和翻译'
   assert.equal(index.lists.card[0].name,'雁书')
   assert.equal(index.skills.get('wave').description,'说明')
 })
+await check('按势力注册表读取简称、全名和颜色，武将归属不受分包影响',async()=>{
+  const folder='群岛'
+  await put(folder,'extension.js',`import {register} from './character/groups.js'
+    export default {name:'群岛',precontent(){register()}}`)
+  await put(folder,'character/defs.js',`
+    export const SEA = 'sea_people', WIND = 'wind_people'
+    export const groups = {
+      [SEA]: {badge:'海', title:'海民', color:[43,160,255,1], sort:'南岛', characters:['a']},
+      [WIND]: {badge:'风', title:'风族', sort:'北岛', characters:['b']},
+    }`)
+  await put(folder,'character/groups.js',`
+    import {game,lib} from '../../../noname.js'
+    import {groups as data} from './defs.js'
+    export function register(){
+      for(const key in data){
+        const row = data[key]
+        if(!lib.group.includes(key)){
+          const options = {}
+          if(row.color) options.color = row.color
+          game.addGroup(key,row.badge,row.title,options)
+        }
+      }
+      game.addGroup('leaf','叶','叶族',{color:'#6688AA'})
+      lib.characterSort.isles={'东岛':['c']}
+    }`)
+  await put(folder,'character/character.js',`
+    import {SEA,WIND} from './defs.js'
+    export default {a:{sex:'male',group:SEA,skills:[]},b:['female',WIND,3,[]],c:['male',SEA,4,[]],d:['male','leaf',3,[]]}`)
+  const view=indexProject(await readProject(game,folder))
+  assert.deepEqual(view.factions.map(f=>[f.id,f.name,f.n]),[['sea_people','海民',2],['wind_people','风族',1],['leaf','叶族',1]])
+  assert.deepEqual(view.lists.character.map(r=>[r.factionShort,r.factionColor]),[
+    ['海','#2ba0ff'],['风',undefined],['海','#2ba0ff'],['叶','#6688aa'],
+  ])
+})
+await check('不采用无关表、被遮蔽的注册、动态名称或不可信颜色',async()=>{
+  const folder='GroupChecks'
+  await put(folder,'extension.js',`
+    import {game} from '../../noname.js'
+    const data={x:{short:'甲',full:'甲方'}},other={x:{short:'乙',full:'乙方'}}
+    for(const id in data){ const info=other[id]; game.addGroup(id,info.short,info.full) }
+    function ignored(game){ game.addGroup('x','误','错误') }
+    game.addGroup('y','乙',getLabel(),{color:'url(https://invalid.example)'})
+    if(false)game.addGroup('x','误','错误')
+    const characters={a:['male','x',3,[]],b:['male','y',3,[]]}
+  `)
+  await put(folder,'fake.js',`import {game} from './noname.js'; game.addGroup('x','误','错误')`)
+  const [one,two]=indexProject(await readProject(game,folder)).lists.character
+  assert.equal(one.faction,'x')
+  assert.equal(two.faction,'乙')
+  assert.equal(two.factionColor,undefined)
+})
 await check('机制关联排除注释且支持变量引用',()=>{
   assert.deepEqual(index.links(index.rules.get('reserve')).map(x=>x.id),['timed'])
   assert.deepEqual(index.related(index.skills.get('timed')).map(x=>x.name),['听澜','海月'])
@@ -66,6 +117,79 @@ await check('素材分清外部引用、本地缺失和已识别',async()=>{
   assert.equal((await readProjectSource(game,'绘世',a.file,a.line)).code.startsWith('  hs_a:'),true)
   assert.deepEqual(await readdir(join(file,'..'),{recursive:true}),before)
   assert.equal(await readFile(file,'utf8'),code)
+})
+await check('跨文件常量、模板和字符串拼接可定位立绘，空技能列表不产生配音提醒',async()=>{
+  const folder='云海'
+  await put(folder,'extension.js',`import heroes from './character/character.js'
+    export default {name:'云海',package:{character:{character:heroes}}}`)
+  await put(folder,'character/paths.js',[
+    'export const PACK_NAME = "云海"',
+    'export const base = "extension/" + PACK_NAME + "/image/character/"',
+    'export const tags = [`ext:${PACK_NAME}/image/character/other.jpg`]',
+  ].join('\n'))
+  await put(folder,'character/character.js',[
+    'import {PACK_NAME as pack, base, tags} from "./paths.js"',
+    'import * as paths from "./paths.js"',
+    'const PACK_NAME = "别包"',
+    'export default {',
+    '  sky:{sex:"male",skills:[],img:`extension/${pack}/image/character/sky.jpg`},',
+    '  sea:{sex:"female",skills:[],img:base+"other.jpg"},',
+    '  old:["male","wu",3,[],tags],',
+    '  alt:{sex:"male",skills:[],img:"ext:"+paths.PACK_NAME+"/image/character/sky.jpg"},',
+    '  absent:{sex:"female",skills:[],img:base+"missing.jpg"}',
+    '}',
+  ].join('\n'))
+  for(const name of ['sky','other']) await put(folder,'image/character/'+name+'.jpg',png)
+  const view=indexProject(await readProject(game,folder))
+  const heroes=view.lists.character
+  assert.deepEqual(heroes.map(h=>[h.id,h.art,h.picture]),[
+    ['sky','ready','image/character/sky.jpg'],['sea','ready','image/character/other.jpg'],
+    ['old','ready','image/character/other.jpg'],['alt','ready','image/character/sky.jpg'],
+    ['absent','missing',''],
+  ])
+  assert.ok(heroes.every(h=>h.voice==='noSkills'))
+  assert.deepEqual(view.issues.map(h=>h.id),['absent'])
+  assert.equal((await readProjectImage(game,folder,heroes[0].picture)).type,'image/png')
+})
+await check('动态路径、循环、越界和外包引用不借用同名图，动态技能仍待核对',async()=>{
+  const folder='StaticOnly'
+  await put(folder,'extension.js',[
+    'const base = "image/", cycle = cycle + "/"',
+    'let pack = "StaticOnly"; pack = getPack()',
+    'const characters = {',
+    '  foreign:{sex:"male",skills:[],img:`extension/${"Other"}/image/foreign.jpg`},',
+    '  escape:{sex:"male",skills:[],img:base+"../image/escape.jpg"},',
+    '  call:{sex:"male",skills:[],img:`${pickDir()}/call.jpg`},',
+    '  loop:{sex:"male",skills:[],img:cycle+"loop.jpg"},',
+    '  changed:{sex:"male",skills:[],img:`ext:${pack}/image/changed.jpg`},',
+    '  tag:["male","wu",3,[],[`ext:${getPack()}/image/tag.jpg`]],',
+    '  dynamic:{sex:"male",skills:getSkills()},',
+    '  partial:{sex:"male",skills:["unknownSkill"]},',
+    '}',
+  ].join('\n'))
+  const unresolved=['foreign','escape','call','loop','changed','tag']
+  for(const id of [...unresolved,'dynamic','partial']) await put(folder,'image/'+id+'.jpg',png)
+  const view=indexProject(await readProject(game,folder))
+  const heroes=view.lists.character
+  assert.deepEqual(heroes.filter(h=>h.art==='unknown'&&!h.picture).map(h=>h.id),unresolved)
+  assert.deepEqual(heroes.filter(h=>h.art==='ready'&&h.voice==='unknown').map(h=>h.id),['dynamic','partial'])
+  assert.equal(view.issues.length,heroes.length)
+})
+await check('本包配音路径可用常量拼接，未配置、禁用与缺文件保持区分',async()=>{
+  const folder='Voices'
+  await put(folder,'extension.js',[
+    'const name="Voices", prefix=`ext:${name}/audio/skill:`',
+    'const skill={one:{audio:prefix+1},two:{audio:prefix+2},mute:{audio:false},unset:{},live:{audio:getAudio()}}',
+    'const character={',
+    ...['one','two','mute','unset','live'].map(id=>`  h_${id}:["male","wei",4,["${id}"],null],`),
+    '}',
+  ].join('\n'))
+  for(const id of ['one','two','mute','unset','live']) await put(folder,'image/h_'+id+'.jpg',png)
+  for(const id of ['one','two']) await put(folder,'audio/skill/'+id+'1.mp3','audio')
+  const view=indexProject(await readProject(game,folder))
+  assert.ok(view.lists.character.every(h=>h.art==='ready'))
+  assert.deepEqual(view.lists.character.map(h=>h.voice),['ready','missing','off','none','unknown'])
+  assert.deepEqual(view.issues.map(h=>h.id),['h_two','h_unset','h_live'])
 })
 await check('任务只按同包同类型引用匹配，改名不丢失目标，重名和纯生成不猜选',()=>{
   const t={folder:'绘世',type:'character',title:'海月',displayName:'改名'}

@@ -30,6 +30,38 @@ function scalar(node) {
   if (node?.type === 'Literal' && ['number','string','boolean'].includes(typeof node.value)) return node.value
   if (node?.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked
 }
+// Bound both the expansion of repeated/cyclic constants and the resulting string.
+function staticValue(node, field) {
+  let budget = 128
+  const maxLength = 2048
+  function read(n, resolve) {
+    if (--budget < 0) return
+    if (n.type === 'Literal') {
+      const v = scalar(n)
+      return typeof v === 'string' && v.length > maxLength ? undefined : v
+    }
+    if (n.type === 'BinaryExpression' && n.operator === '+') {
+      const left = resolve(n.left, read)
+      if (left === undefined) return
+      const right = resolve(n.right, read)
+      if (right === undefined || typeof left !== 'string' && typeof right !== 'string') return
+      const result = left + right
+      if (result.length <= maxLength) return result
+    }
+    if (n.type === 'TemplateLiteral') {
+      let result = n.quasis[0].value.cooked
+      if (result == null || result.length > maxLength) return
+      for (const [i, expr] of n.expressions.entries()) {
+        const part = resolve(expr, read), suffix = n.quasis[i+1].value.cooked
+        if (part === undefined || suffix == null) return
+        result += part + suffix
+        if (result.length > maxLength) return
+      }
+      return result
+    }
+  }
+  return field(node, read)
+}
 const text = (v, max = 160) => typeof v === 'string' ? v.slice(0, max) : ''
 const propKey = p => p.computed || p.kind !== 'init' ? null : p.key?.name ?? scalar(p.key)
 function fieldAt(object, key) {
@@ -39,6 +71,18 @@ function fieldAt(object, key) {
     else if (propKey(p) === key) value = p.value
   }
   return value
+}
+
+function groupColor(config, field) {
+  return field(config, (object, owner) => owner(fieldAt(object, 'color'), (node, read) => {
+    const color = scalar(node)
+    if (typeof color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color)) return color.toLowerCase()
+    if (node.type !== 'ArrayExpression' || ![3, 4].includes(node.elements.length)) return
+    const rgb = node.elements.slice(0, 3).map(n => scalar(read(n)))
+    if (rgb.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return '#' + rgb.map(n => n.toString(16).padStart(2, '0')).join('')
+    }
+  }))
 }
 
 function mechanicCalls(node) {
@@ -61,14 +105,15 @@ function mechanicCalls(node) {
 function describe({kind, id, file, start, end, value, field}) {
   if (!value || !isEntryId(id)) return
   const row = { kind, id, file, start, end }
-  const get = (k, index) => field(value.type === 'ArrayExpression' ? value.elements[index] : fieldAt(value, k))
+  const raw = (k, index) => value.type === 'ArrayExpression' ? value.elements[index] : fieldAt(value, k)
+  const get = (k, index) => field(raw(k, index))
   const str = (k, index) => text(scalar(get(k, index)))
   if (kind === 'skill') {
     if (!['ObjectExpression','CallExpression'].includes(value.type)) return
     const mechanismIds = mechanicCalls(value)
     if (value.type === 'CallExpression' && !mechanismIds.length) return
-    const audio = get('audio')
-    return { ...row, mechanismIds, audio: audio ? scalar(audio) ?? null : undefined }
+    const audio = raw('audio')
+    return { ...row, mechanismIds, audio: audio ? staticValue(audio, field) ?? null : undefined }
   }
   if (value.type !== 'ObjectExpression' && !(kind === 'character' && value.type === 'ArrayExpression')) return
   const arr = get('skills', 3)
@@ -81,9 +126,16 @@ function describe({kind, id, file, start, end, value, field}) {
     row.hp = scalar(get('hp', 2)) ?? null
     row.maxHp = scalar(get('maxHp')) ?? null
   } else row.type = str('type')
-  const tags = (get('trashBin',4)?.elements || []).map(n => scalar(field(n))).filter(t => typeof t === 'string')
-  row.img = str('img') || tags.find(t => /^(ext:|db:|character:|extension\/)/.test(t)) || ''
-  row.customImage = !!fieldAt(value,'img') || !!row.img
+  const img = raw('img'), ref = staticValue(img, field)
+  row.img = typeof ref === 'string' ? ref : ''
+  row.customImage = !!img
+  if (!img || ref === '') {
+    const extra = raw('trashBin', 4)
+    const tags = field(extra, (list, owner) => list.elements?.map(n => staticValue(n, owner)))
+    row.img = tags?.find(t => /^(ext:|db:|character:|extension\/)/.test(t)) || ''
+    // An unresolved tag may point outside this package. Don't substitute a namesake.
+    if (row.img || tags?.includes(undefined) || (extra && !tags && extra.type !== 'Literal')) row.customImage = true
+  }
   return row
 }
 
@@ -148,7 +200,8 @@ function addMedia(entries, folder, media) {
     h.picture = candidates.map(lookup).find(Boolean) || ''
     h.art = h.picture ? 'ready' : !candidates.length || incomplete.size ? 'unknown' : 'missing'
     const states = h.skills.map(id=>skills.get(id)?.voice || 'unknown')
-    h.voice = states.includes('missing') ? 'missing' : h.dynamic || states.includes('unknown') || !states.length ? 'unknown'
+    h.voice = states.includes('missing') ? 'missing' : h.dynamic || states.includes('unknown') ? 'unknown'
+      : !states.length ? (h.kind === 'character' ? 'noSkills' : 'unknown')
       : states.includes('none') ? 'none' : states.includes('ready') ? 'ready' : 'off'
   }
 }
@@ -176,8 +229,12 @@ export async function readProject(dir, folder) {
       rows.push(row)
       if (row.kind==='character' || row.kind==='skill') details.set(row,heroLinks(data,{scalar,fieldAt,propKey}))
     },
-    projectGroup(id, label) {
-      if (isEntryId(id) && text(label)) labels.set(id,text(label))
+    projectGroup(id, short, full, config, field) {
+      const badge = text(staticValue(short, field)), name = text(staticValue(full, field)) || badge
+      if (!name) return
+      const previous = labels.get(id)
+      if (previous === null || previous && (previous.name !== name || previous.badge !== badge)) labels.set(id, null)
+      else labels.set(id, {name, badge, color:groupColor(config, field)})
     },
   })
   for (const error of model?.errors || []) readGap(coverage,'parse-failed',error.file,error.message)
@@ -206,7 +263,12 @@ export async function readProject(dir, folder) {
     row.name = text(model.displayNames.get(row.id)) || row.id
     row.description = descriptions.get(row.id) || ''
     row.line = lines.get(row.file)?.(row.start) || 1
-    if (row.group) row.faction = labels.get(row.group) || groups.get(row.group) || text(model.displayNames.get(row.group)) || row.group
+    if (row.group) {
+      const group = labels.get(row.group)
+      row.faction = group?.name || groups.get(row.group) || text(model.displayNames.get(row.group)) || row.group
+      if (group?.badge) row.factionShort = group.badge
+      if (group?.color) row.factionColor = group.color
+    }
     if (row.mechanismIds) row.mechanismIds = row.mechanismIds.filter(id=>known.has(id))
   }
   await indexHeroSources(root,modules,coverage.snapshot,entries,model?.tables,details)

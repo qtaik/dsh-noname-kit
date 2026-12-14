@@ -243,6 +243,32 @@ export function sourceModel(code, options = {}) {
     const ref = resolve(node, m)
     return ref?.node.type === 'Literal' ? ref.node.value : null
   }
+  function bindingOf(node, m) {
+    if (node?.type !== 'Identifier') return
+    let scope = m.nodeScopes.get(node) || m.root
+    while (scope && !scope.bindings.has(node.name)) scope = scope.parent
+    return scope?.bindings.get(node.name)
+  }
+  function namespaceExport(node, m, key) {
+    if (typeof key !== 'string') return null
+    const binding = bindingOf(node.object, m)
+    if (binding?.mutated || binding?.imported?.imported !== '*') return null
+    const target = importedModel(m, binding.imported.source)
+    return target && exportRef(target, key, new Set())
+  }
+  // Nested expressions in an imported field belong to its defining module.
+  function projectField(m) {
+    return (node, read) => {
+      let ref = resolve(node, m)
+      if (!read) return ref?.node
+      if (ref?.node.type === 'MemberExpression') {
+        const member = ref.node
+        const key = member.computed ? valueOf(member.property, ref.m) : member.property.name
+        ref = namespaceExport(member, ref.m, key)
+      }
+      if (ref) return read(ref.node, projectField(ref.m))
+    }
+  }
   function primitive(node, m) {
     const ref = resolve(node, m)
     if (!ref) return { known: false }
@@ -274,15 +300,62 @@ export function sourceModel(code, options = {}) {
     }
     return { reachable: true, conditional }
   }
-  function hostGame(m, scope) {
+  function hostGame(m, scope, groupPreview = false) {
     let at = scope
     while (at && !at.bindings.has('game')) at = at.parent
     if (!at) return true
     const binding = at.bindings.get('game')
     if (binding.mutated) return false
-    if (binding.imported) return binding.imported.source === 'noname' && binding.imported.imported === 'game'
+    if (binding.imported) {
+      const {source, imported} = binding.imported
+      return imported === 'game' && (source === 'noname' || groupPreview && source.startsWith('.') &&
+        posix.join(posix.dirname(m.file), source) === '../../noname.js')
+    }
     return binding.node == null && at.fn?.params?.[1]?.type === 'Identifier' && at.fn.params[1].name === 'game'
       && engineFactories.has(m.file + ':' + at.fn.start)
+  }
+  function readProjectGroup(call, m) {
+    const [key, short, full, config] = call.arguments
+    const id = valueOf(key, m)
+    if (isEntryId(id)) {
+      options.projectGroup(id, short, full, config, projectField(m))
+      return
+    }
+    // A table can supply labels only if addGroup uses that table and the same loop key.
+    const binding = bindingOf(key, m)
+    if (!binding || binding.mutated) return
+    let loop = m.parents.get(call)
+    while (loop && (loop.type !== 'ForInStatement' || m.nodeScopes.get(loop) !== binding.scope)) loop = m.parents.get(loop)
+    if (loop?.left.declarations?.[0]?.id.name !== key.name) return
+    const table = resolve(loop.right, m)
+    if (table?.node.type !== 'ObjectExpression') return
+    function column(arg) {
+      const ref = resolve(arg, m)
+      if (ref?.m !== m || ref.node.type !== 'MemberExpression') return
+      const row = resolve(ref.node.object, m)
+      if (row?.m !== m || row.node.type !== 'MemberExpression' || !row.node.computed ||
+          bindingOf(row.node.property, m) !== binding) return
+      const source = resolve(row.node.object, m)
+      if (source?.m !== table.m || source.node !== table.node) return
+      return ref.node.computed ? valueOf(ref.node.property, m) : ref.node.property.name
+    }
+    const shortKey = column(short), fullKey = column(full)
+    if (!shortKey && !fullKey) return
+    for (const prop of table.node.properties) {
+      if (prop.type !== 'Property' || prop.kind !== 'init') continue
+      const name = prop.computed ? valueOf(prop.key, table.m) : keyOf(prop)
+      const row = resolve(prop.value, table.m)
+      if (!isEntryId(name) || row?.node.type !== 'ObjectExpression') continue
+      const cell = key => {
+        if (!key) return
+        for (let i = row.node.properties.length - 1; i >= 0; i--) {
+          const p = row.node.properties[i]
+          if (p.computed || p.type === 'SpreadElement') return
+          if (keyOf(p) === key) return p.value
+        }
+      }
+      options.projectGroup(name, cell(shortKey), cell(fullKey), row.node, projectField(row.m))
+    }
   }
   function characterConstructor(node, m) {
     if (node.type !== 'NewExpression' || node.arguments.length !== 1 || !['ObjectExpression', 'ArrayExpression'].includes(node.arguments[0]?.type)) return false
@@ -604,16 +677,8 @@ export function sourceModel(code, options = {}) {
     if (node.type === 'TemplateLiteral' && !node.expressions.length) return { type: 'string', value: node.quasis[0].value.cooked }
     if (node.type === 'MemberExpression') {
       const key = node.computed ? valueOf(node.property, m) : node.property.name
-      // Namespace imports are deliberately resolved only for static export names.
-      if (node.object.type === 'Identifier' && typeof key === 'string') {
-        let scope = m.nodeScopes.get(node.object) || m.root
-        while (scope && !scope.bindings.has(node.object.name)) scope = scope.parent
-        const binding = scope?.bindings.get(node.object.name)
-        if (!binding?.mutated && binding?.imported?.imported === '*') {
-          const target = importedModel(m, binding.imported.source), exported = target && exportRef(target, key, new Set())
-          if (exported) return snapshot(exported.node, exported.m, next, projection)
-        }
-      }
+      const exported = namespaceExport(node, m, key)
+      if (exported) return snapshot(exported.node, exported.m, next, projection)
       const object = snapshot(node.object, m, next, typeof key === 'string' ? { [key]: projection || true } : null)
       if (typeof key === 'string' && object.type === 'object') return object.properties.find(([name]) => name === key)?.[1] || { type: 'unknown', signature: fingerprint(node, m) }
     }
@@ -751,7 +816,7 @@ export function sourceModel(code, options = {}) {
         const ref = resolve(prop.value, m)
         const value = ref && characterConstructor(ref.node, ref.m) ? ref.node.arguments[0] : ref?.node
         options.projectEntry({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, value,
-          field: n => resolve(n, ref?.m || m)?.node, source: ref?.m.file || m.file })
+          field: projectField(ref?.m || m), source: ref?.m.file || m.file })
       }
       if (!contentShape(prop, m, kind, inferred)) continue
       const key = m.file + ':' + prop.start + ':' + kind
@@ -919,8 +984,8 @@ export function sourceModel(code, options = {}) {
   for (const m of models.values()) {
     const scopeDepth = scope => { let n = 0; for (; scope; scope = scope.parent) if (scope.fn) n++; return n }
     for (const { node, scope } of [...m.calls].sort((a, b) => scopeDepth(a.scope) - scopeDepth(b.scope) || a.node.start - b.node.start)) {
-      if (options.projectGroup && members(node.callee)?.join('.') === 'game.addGroup' && hostGame(m, scope) && registrationFlow(m, node).reachable) {
-        options.projectGroup(valueOf(node.arguments[0], m), valueOf(node.arguments[1], m))
+      if (options.projectGroup && members(node.callee)?.join('.') === 'game.addGroup' && hostGame(m, scope, true) && registrationFlow(m, node).reachable) {
+        readProjectGroup(node, m)
       }
       if (members(node.callee)?.join('.') !== 'game.addMode') continue
       const flow = registrationFlow(m, node)
