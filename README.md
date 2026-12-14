@@ -25,19 +25,19 @@ dsh plugin --profile web add dsh-noname-kit
 安装或更新后重启 DSH，新建会话选择「无名杀开发模式」，从输入框旁的「工坊」进入。
 开发模式随插件加载，无需另外安装。DSH 0.1.6 及以下版本见[安装与更新说明](docs/usage.md#安装更新与卸载)。
 
-桌面版自带运行时。命令行请使用与 DSH 版本匹配的 Node.js 和 pnpm。DSH 0.3.0-rc.1 支持 Node.js 24.22.3 起的 24.x，或 26.13.1 及以上版本。
+桌面版自带运行时。命令行请使用与 DSH 版本匹配的 Node.js 和 pnpm。DSH 0.3.0-rc.1 和 0.3.0-rc.2 支持 Node.js 24.22.3 起的 24.x，或 26.13.1 及以上版本。
 
 <details>
-<summary>从 1.x 升级到 2.0.1，仍提示「已是最新」怎么办？</summary>
+<summary>从 1.x 升级到 2.0.2，仍提示「已是最新」怎么办？</summary>
 
-在 DSH「插件」页打开 `dsh-noname-kit`，优先点击「更新到 2.0.1」。如果没有更新按钮或仍停在 1.x，请按下面对应的步骤手动更新。桌面版和 Web 版使用不同的插件配置。
+在 DSH「插件」页打开 `dsh-noname-kit`，优先点击「更新到 2.0.2」。如果没有更新按钮或仍停在 1.x，请按下面对应的步骤手动更新。桌面版和 Web 版使用不同的插件配置。
 
 **Windows 桌面版**
 
 完全退出 DSH，包括系统托盘中的程序。打开 `DeepSeek Harness.exe` 所在文件夹，在资源管理器地址栏输入 `powershell` 并回车，然后执行以下命令。
 
 ```powershell
-.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-noname-kit@2.0.1
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-noname-kit@2.0.2
 ```
 
 **Web 版**
@@ -45,10 +45,10 @@ dsh plugin --profile web add dsh-noname-kit
 停止 DSH Web 服务后，在终端执行以下命令。
 
 ```sh
-dsh plugin --profile web add dsh-noname-kit@2.0.1
+dsh plugin --profile web add dsh-noname-kit@2.0.2
 ```
 
-重新启动 DSH，打开工坊「设置 → 版本与一致性」，确认当前版本为 2.0.1。
+重新启动 DSH，打开工坊「设置 → 版本与一致性」，确认当前版本为 2.0.2。
 
 </details>
 

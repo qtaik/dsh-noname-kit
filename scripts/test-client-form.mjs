@@ -46,9 +46,9 @@ const presentationDependencies = [
   "var appearanceBus = { value: 'classic', focusTarget: null, sub: function () { return function () {} } };",
   'var skillMotion = new Map(); var skillScopeSerial = 0;',
   'var document = { getElementById: function () { return null } };',
-  "function useAppearance() { return 'classic' }",
+  "function useAppearance() { return appearanceBus.value }",
 ].join('\n')
-const makeFactory = new Function('return function (React, fetch, console) {\n' + presentationDependencies + '\n' + parts + '\n return { NewTaskForm, prepareTaskDispatch };\n}')
+const makeFactory = new Function('return function (React, fetch, console) {\n' + presentationDependencies + '\n' + parts + '\n return { NewTaskForm, prepareTaskDispatch, appearanceBus };\n}')
 const quiet = { error() {}, warn() {}, log() {} }
 
 // ── 迷你 React:业务状态与展示组件的基础 hooks ─────────────
@@ -105,7 +105,7 @@ const req = (pred) => requests.filter((r) => !r.answered && pred(r))[0]
 
 // ── 渲染循环 ────────────────────────────────────────────────
 let inst = null, tree = null, sent = []
-const { NewTaskForm, prepareTaskDispatch } = makeFactory()(React, fetchStub, quiet)
+const { NewTaskForm, prepareTaskDispatch, appearanceBus } = makeFactory()(React, fetchStub, quiet)
 let preset = 'noname-dev'
 const binding = {
   session: {
@@ -116,7 +116,11 @@ const binding = {
 const sessions = { binding: id => id === 'form-session' ? binding : undefined }
 function render() {
   cur = inst; inst.cursor = 0; inst.scheduled = false
-  tree = NewTaskForm({ prepareDispatch: () => prepareTaskDispatch(sessions, 'form-session') })
+  tree = NewTaskForm({
+    projectTarget: inst.projectTarget,
+    projectHeading: (type, editing) => (editing ? '编辑' : '创建') + type,
+    prepareDispatch: () => prepareTaskDispatch(sessions, 'form-session'),
+  })
   pendingEffects.splice(0).forEach(({ slot, fn }) => {
     slot.cleanup?.()
     slot.cleanup = fn()
@@ -126,7 +130,8 @@ function render() {
 function mount(options = {}) {
   holdIds = !!options.holdIds
   requests.length = 0; sent = []; preset = 'noname-dev'
-  inst = { hooks: [], cursor: 0, scheduled: false }
+  appearanceBus.value = options.appearance || 'classic'
+  inst = { hooks: [], cursor: 0, scheduled: false, projectTarget: options.projectTarget }
   render()
 }
 function form() { return inst.hooks[0].value }
@@ -370,12 +375,26 @@ try {
   mount()
   clickRadio('模式edit')
   await flush()
-  req(r => r.url.endsWith('/settings?allExtensions=1')).reply({ extensions: ['PartialPack'] })
+  req(r => r.url.endsWith('/settings?allExtensions=1')).reply({ nonameDir: 'D:/Games/noname', extensions: ['PartialPack'] })
   await flush()
   folderSelect().props.onChange({ target: { value: 'PartialPack' } })
   await flush()
   req(r => r.url.includes('/extension?folder=PartialPack')).reply({ code: 'game.import("extension",function(){})' })
   await flush()
+  const packageInfo = form().currentInfo
+  clickRadio('目标edit')
+  await flush()
+  req(r => r.url.includes('/entries?folder=PartialPack')).reply({ ok: true, entries: [{ id: 'e-partial' }] })
+  await flush()
+  ok(packageInfo && form().currentInfo === packageInfo, '进入编辑目标，条目列表返回后仍显示包的读取状态')
+  clickRadio('类型card')
+  await flush()
+  req(r => r.url.includes('/entries?folder=PartialPack')).reply({ ok: false, error: '卡牌列表读取出错' })
+  await flush()
+  ok(form().currentInfo === packageInfo && textOf(tree).includes('卡牌列表读取出错'), '条目错误单独显示，不覆盖扩展包读取结果')
+  clickRadio('目标create')
+  await flush()
+  ok(!textOf(tree).includes('卡牌列表读取出错'), '切回创建后不残留编辑目标的错误')
   const indexButton = () => findAll(n => n.type === 'button' && textOf(n).includes('建立区块索引'))[0]
   indexButton().props.onClick()
   await flush()
@@ -846,6 +865,35 @@ try {
   taskGet().reply({ error: '读取失败' })
   await flush()
   ok(idWarning().includes('归档') && textOf(tree).includes('任务列表读取失败'), '重试后归档可独立提示冲突，即使登记处查询失败')
+
+  console.log('场景 20:只在新版工作台收起历史 ID，冲突提示独立于历史列表')
+  const projectTarget = { folder: 'A', folders: ['A', 'B'], type: 'character' }
+  for (const options of [{ appearance: 'modern' }, { projectTarget }, { projectTarget, appearance: 'modern' }]) {
+    mount({ ...options, holdIds: true })
+    if (!options.projectTarget) {
+      clickRadio('模式edit')
+      await flush()
+      req(r => r.url.endsWith('/settings?allExtensions=1')).reply({ nonameDir: 'D:/Games/noname', extensions: ['A', 'B'] })
+      await flush()
+      await selectPackage('A')
+    }
+    await flush()
+    taskGet().reply(records)
+    req(r => r.url.endsWith('/history?folder=A')).reply(archiveA)
+    await flush()
+    const history = findAll(n => n.props.className === 'nnp-used-ids')[0]
+    if (!options.projectTarget || options.appearance !== 'modern') {
+      ok(!history && textOf(tree).includes('已用任务ID: ') && textOf(tree).includes('A-03(已归档)'), '浮窗和经典外观保留原来的历史提示')
+      continue
+    }
+    ok(history?.type === 'details' && !history.props.open && textOf(history).includes('A-03') && !textOf(history).includes('B任务'), '新版工作台默认收起本包历史 ID')
+    await change('任务ID', 'A-03')
+    ok(idWarning().includes('归档') && !textOf(history).includes('请换一个') && submitBtn().props.disabled, '历史收起时，冲突提示仍在列表外并禁用提交')
+    const otherHistory = await selectPackage('B')
+    otherHistory.reply({ history: { tasks: [], notes: [] } })
+    await flush()
+    ok(!idWarning() && !submitBtn().props.disabled && !textOf(tree).includes('旧任务'), '切包后更新历史列表和冲突状态')
+  }
 
   console.log('\n全部通过:' + passed + ' 项')
 } catch (err) {

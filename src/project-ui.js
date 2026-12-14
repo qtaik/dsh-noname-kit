@@ -631,6 +631,10 @@ export function createProjectUI(React, parts) {
     const taskMain=tab==='tasks'
     const taskOpen=taskMain||bottom==='tasks'
     const taskFilter=taskMain&&taskTarget?(t=>t.id===taskTarget.id):null
+    function projectHeading(type,editing){
+      const unit={character:'一名武将及其技能',card:'一张卡牌',mode:'一个游戏模式',mechanic:'一项自定义机制'}
+      return div('form-heading',line(mark(type),h('b',null,(editing?'编辑':'创建')+pages[type][0])),quiet('每次提交'+unit[type]))
+    }
     function legacy(child){return h(AppearanceScope,null,h('div',{className:'nnk-wrap'},child))}
     const panes={history:HistoryPanel,settings:SettingsPanel,online:OnlinePanel}
     const Native=Object.hasOwn(panes,tab)&&panes[tab]
@@ -651,8 +655,8 @@ export function createProjectUI(React, parts) {
           div('crumb',b('项目概览',()=>go('home'),line(icon('folder'),txt(folder||'工坊'))),icon('right'),txt(label(tab)),space(),
             ib('log','最近查看',()=>pane('recent'))),
           h('div',{className:'nnp-area',hidden:taskMain||original,ref:view},collection()),
-          target?h('div',{hidden:tab!=='new',className:'nnp-legacy',onChangeCapture:()=>{draft.current=true}},
-            legacy(h(NewTaskForm,{key:JSON.stringify([target.folder,target.type,target.id]),projectTarget:target,prepareDispatch:props.prepareDispatch,onRegistered:newTasks,onSent:submit}))):null,
+          target?h('div',{hidden:tab!=='new',className:'nnp-legacy nnp-compose',onChangeCapture:()=>{draft.current=true}},
+            legacy(h(NewTaskForm,{key:JSON.stringify([target.folder,target.type,target.id]),projectTarget:target,projectHeading,prepareDispatch:props.prepareDispatch,onRegistered:newTasks,onSent:submit}))):null,
           Native?div('legacy',legacy(h(Native,{...props.host,inside:true}))):null,
           bottom&&!taskMain?split('bottom',122,540):null,
           h('div',{className:'nnp-task'+(taskMain?' main':''),hidden:!taskOpen},taskPanel),

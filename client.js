@@ -744,7 +744,7 @@ window.__ModuleLoader__.load({
         style: 'classic', writeMode: 'auto',
         reference: '', busy: false, err: '',
         extList: [], extLoading: false, extError: '', currentInfo: '',
-        goal: 'create', entryId: '', entryList: [], entryLoading: false, editNotes: '', addSkills: false,
+        goal: 'create', entryId: '', entryError: '', entryList: [], entryLoading: false, editNotes: '', addSkills: false,
         entrySkills: [], entrySkillsLoading: false, pickedSkills: [],
         // 🎲 新玩法(自定义模式)专属字段
         brief: '', numConfig: '5', numCustom: '', winConfig: '', rules: '',
@@ -761,6 +761,7 @@ window.__ModuleLoader__.load({
       var skillView = skillViewState[0], setSkillView = skillViewState[1];
       var appearanceState = React.useState(function () { return typeof appearanceBus === 'undefined' ? 'classic' : appearanceBus.value });
       var appearance = appearanceState[0];
+      var inProject = !!initial && appearance === 'modern';
       React.useEffect(function () {
         if (typeof appearanceBus === 'undefined') return;
         return appearanceBus.sub(function (value) {
@@ -936,7 +937,7 @@ window.__ModuleLoader__.load({
         invalidateEntries();
         // 🎲 mode 类型两种目标都支持:新建 = 从零生成模式;编辑 = 修改已生成的模式包
         var goal = (form.type === 'mode' && mode === 'edit') ? 'edit' : 'create';
-        patch(Object.assign({ mode: mode, goal: goal, err: '', currentInfo: '', archiveIds: null, archiveFailed: false, notes: [],
+        patch(Object.assign({ mode: mode, goal: goal, err: '', entryError: '', currentInfo: '', archiveIds: null, archiveFailed: false, notes: [],
           entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
           skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (mode === 'edit' && form.extList.length === 0 && !form.extLoading) loadExtensionFolders();
@@ -949,7 +950,7 @@ window.__ModuleLoader__.load({
         var mode = form.mode;
         // 自定义模式没有条目下拉。/entries 只支持武将和卡牌。
         if (!folder || (kind !== 'character' && kind !== 'card')) { patch({ entryList: [], entryId: '', entryLoading: false, entrySkills: [], pickedSkills: [] }); return }
-        patch({ entryLoading: true });
+        patch({ entryLoading: true, entryError: '' });
         fetch('/noname-kit-api/entries?folder=' + encodeURIComponent(folder) + '&kind=' + kind).then(function (r) { return r.json() }).then(function (b) {
           setForm(function (prev) {
             if (request !== entryRequests.current.entries || prev.mode !== mode || prev.folder !== folder || prev.type !== kind || prev.goal !== 'edit') return prev; // 该响应已过期
@@ -958,13 +959,13 @@ window.__ModuleLoader__.load({
               entryList: b.ok ? (b.entries || []) : [],
               entryId: desired && b.ok && b.entries?.filter(function (v) { return v.id === desired && !v.ambiguous }).length === 1 ? desired : '',
               entrySkills: [], pickedSkills: [],
-              currentInfo: b.ok ? '' : '❌ ' + (b.error || '条目列表加载失败')
+              entryError: b.ok ? '' : (b.error || '条目列表加载失败')
             });
           });
         }, function () {
           setForm(function (prev) {
             if (request !== entryRequests.current.entries || prev.mode !== mode || prev.folder !== folder || prev.type !== kind || prev.goal !== 'edit') return prev;
-            return Object.assign({}, prev, { entryLoading: false, entryList: [], entryId: '', entrySkills: [], pickedSkills: [], currentInfo: '❌ 条目列表加载失败' });
+            return Object.assign({}, prev, { entryLoading: false, entryList: [], entryId: '', entrySkills: [], pickedSkills: [], entryError: '条目列表加载失败' });
           });
         });
       };
@@ -1006,7 +1007,7 @@ window.__ModuleLoader__.load({
 
       var switchGoal = function (goal) {
         invalidateEntries();
-        patch(Object.assign({ goal: goal, entryId: '', err: '', currentInfo: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '' },
+        patch(Object.assign({ goal: goal, entryId: '', err: '', entryError: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '' },
           form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (goal === 'edit') loadEntries(form.folder, form.type);
       };
@@ -1014,7 +1015,7 @@ window.__ModuleLoader__.load({
       var switchType = function (t) {
         invalidateEntries();
         // 🎲 mode 在编辑模式下目标恒为「编辑已有」(修改已生成的模式包)
-        var patchBody = { type: t, entryId: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false };
+        var patchBody = { type: t, entryId: '', entryError: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false };
         if (t === 'mode' && form.mode === 'edit' && form.goal !== 'edit') patchBody.goal = 'edit';
         setForm(function (prev) { return Object.assign({}, prev, patchBody) });
         if (form.mode === 'edit' && form.goal === 'edit') loadEntries(form.folder, t);
@@ -1023,26 +1024,34 @@ window.__ModuleLoader__.load({
       var pickExisting = function (folder, desired) {
         if (folder === selectedFolder && folder) return;
         invalidateEntries();
-        patch(Object.assign({ folder: folder, currentInfo: '', archiveIds: null, archiveFailed: false, notes: [], err: '', entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
+        patch(Object.assign({ folder: folder, currentInfo: '', entryError: '', archiveIds: null, archiveFailed: false, notes: [], err: '', entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
           skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (!folder) return;
         if (form.goal === 'edit') loadEntries(folder, form.type, desired);
-        // 仅更新当前扩展的读取提示和写法。
+      };
+
+      // 包的读取状态与目标条目独立。切回编辑模式时，保留的包名也要重新读取。
+      React.useEffect(function () {
+        if (!selectedFolder) return;
+        var folder = selectedFolder, active = true;
         fetch('/noname-kit-api/extension?folder=' + encodeURIComponent(folder)).then(function (r) { return r.json() }).then(function (body) {
           setForm(function (prev) {
-            if (prev.folder !== folder) return prev;
+            if (!active || prev.folder !== folder) return prev;
             if (body.error) return Object.assign({}, prev, { currentInfo: '读取失败: ' + body.error });
             var lines = body.code ? body.code.split('\n').length : 0;
             var style = body.code && body.code.indexOf('game.import(') >= 0 ? 'classic' : 'module';
             return Object.assign({}, prev, {
-              currentInfo: '✅ ' + folder + ':约 ' + lines + ' 行,' + style + '写法',
+              currentInfo: inProject
+                ? '✅ 约 ' + lines + ' 行 · ' + (style === 'module' ? 'ES Module' : 'game.import')
+                : '✅ ' + folder + ':约 ' + lines + ' 行,' + style + '写法',
               style: style,
             });
           });
         }, function () {
-          setForm(function (prev) { return prev.folder !== folder ? prev : Object.assign({}, prev, { currentInfo: '读取失败' }) });
+          setForm(function (prev) { return !active || prev.folder !== folder ? prev : Object.assign({}, prev, { currentInfo: '读取失败' }) });
         });
-      };
+        return function () { active = false };
+      }, [selectedFolder]);
 
       // 建立区块索引由用户触发。工具会备份并为条目补齐索引所需的标记和分隔符。
       // The same selection functions handle project links and manual selection.
@@ -1541,44 +1550,67 @@ window.__ModuleLoader__.load({
           ]
         ];
       };
+      // 工作台把短字段并排放置。浮窗和经典外观沿用原来的字段顺序。
+      function projectRow(className, ...children) {
+        return inProject ? h('div', { className: className }, ...children) : children;
+      }
+      function newPackageFields() {
+        var intro = h(FormField, { key: 'packageIntro', fieldKey: 'packageIntro', label: '扩展简介(可选)' },
+          h('textarea', { className: 'nnk-textarea', rows: 3, value: form.packageIntro, placeholder: '简单介绍这个扩展包', onChange: function (ev) { set('packageIntro')(ev.target.value) } }));
+        var version = optionField('packageVersion', '扩展版本', form.packageVersion, '1.0');
+        return [
+          textField('新扩展包名称(同时用作文件夹名)', form.folder, set('folder')),
+          optionField('packageAuthor', '扩展作者(可选)', form.packageAuthor, '输入作者名称'),
+          ...(inProject ? [version, intro] : [intro, version]),
+        ];
+      }
+      function taskHistory() {
+        if (!selectedFolder) return null;
+        if (!usedIds.length) return !checkingIds && !idCheckError ? e('div', 'nnk-hint', '此包暂无任务记录') : null;
+        if (!inProject) return e('div', 'nnk-hint', '已用任务ID: ' + usedIds.map(function (u) { return u.id + '(' + u.state + ')' }).join('、') + ' —— 新任务请避开这些');
+        return h('details', { key: selectedFolder, className: 'nnp-used-ids' },
+          h('summary', null, '已用任务 ID ', e('span', 'nnp-tag', usedIds.length)),
+          h('ul', null, usedIds.map(function (u) {
+            return h('li', { key: u.id }, h('code', null, u.id), h('span', null, u.state));
+          })));
+      }
       try {
       return h('div', { className: 'nnk-card nnk-task-form' },
-        e('div', 'nnk-task-heading', h('b', null, isEdit ? '编辑已有扩展包' : '创建新扩展包'), h('span', { className: 'nnk-hint' }, '　任务粒度:' + (isMechanic ? '一项自定义机制' : form.type === 'mode' ? '一个完整的自定义游戏模式' : '一个完整武将(含全部技能)或一张卡牌'))),
+        inProject ? props.projectHeading(form.type, editingExisting) : e('div', 'nnk-task-heading', h('b', null, isEdit ? '编辑已有扩展包' : '创建新扩展包'), h('span', { className: 'nnk-hint' }, '　任务粒度:' + (isMechanic ? '一项自定义机制' : form.type === 'mode' ? '一个完整的自定义游戏模式' : '一个完整武将(含全部技能)或一张卡牌'))),
         h('div', { className: 'nnk-form-fields' },
         radioGroup('模式', form.mode, [{ value: 'new', text: '🆕 创建新扩展包' }, { value: 'edit', text: '📂 编辑已有扩展包' }], switchMode),
-        textField('任务ID(留空自动按「文件夹名-序号」生成;反馈时用它精准定位)', form.taskId, function (value) { patch({ taskId: value, err: '' }) },
-          { placeholder: '例: my-pack-01', invalid: !!idConflict }),
-        idConflict && !form.busy ? h('div', { className: 'nnk-err', role: 'alert' }, idConflict + '，请换一个或留空自动生成。') : null,
-        typedId && checkingIds && !idConflict ? h('div', { className: 'nnk-hint', role: 'status' }, '正在核对任务 ID…') : null,
-        idCheckError ? h('div', { className: 'nnk-hint', role: 'status' }, idCheckError + '读取失败，任务 ID 未完全核对。',
-          h('button', { type: 'button', className: 'nnk-smallbtn', onClick: recheckIds }, '重新检查')) : null,
+        projectRow('nnp-task-id',
+          textField(inProject ? '任务ID（留空自动生成）' : '任务ID(留空自动按「文件夹名-序号」生成;反馈时用它精准定位)', form.taskId, function (value) { patch({ taskId: value, err: '' }) },
+            { placeholder: inProject ? '按「文件夹名-序号」生成' : '例: my-pack-01', invalid: !!idConflict }),
+          idConflict && !form.busy ? h('div', { className: 'nnk-err', role: 'alert' }, idConflict + '，请换一个或留空自动生成。') : null,
+          typedId && checkingIds && !idConflict ? h('div', { className: 'nnk-hint', role: 'status' }, '正在核对任务 ID…') : null,
+          idCheckError ? h('div', { className: 'nnk-hint', role: 'status' }, idCheckError + '读取失败，任务 ID 未完全核对。',
+            h('button', { type: 'button', className: 'nnk-smallbtn', onClick: recheckIds }, '重新检查')) : null,
+          inProject ? taskHistory() : null),
         isEdit
-          ? [e('label', 'nnk-label', '选择已有扩展包' + (form.extLoading ? '(加载中…)' : '')),
-             form.extError ? h('div', { className: 'nnk-err', role: 'alert' }, form.extError,
-               h('button', { type: 'button', className: 'nnk-smallbtn', disabled: form.extLoading, onClick: loadExtensionFolders }, form.extLoading ? '加载中…' : '重新加载')) : null,
-             form.extList.length === 0 && !form.extLoading && !form.extError ? e('div', 'nnk-hint', '游戏 extension 目录中没有可选的扩展包') : null,
-             h('select', { className: 'nnk-input', value: form.folder, onChange: function (ev) { pickExisting(ev.target.value) } },
-               [h('option', { key: '', value: '' }, '— 选择扩展包 —')].concat(form.extList.map(function (f) {
-                 return h('option', { key: f, value: f }, f)
-               }))),
-             form.folder ? h('button', { className: 'nnk-smallbtn', disabled: form.busy, onClick: migrateFolder, title: '给条目所在的 .js 文件插入锚点注释行,启用区块化读写(防抄错+省 token);一个代码字符都不会改,且会先自动备份。多文件包(条目在子目录模块)会对每个含条目的文件逐一处理' }, '🔨 建立区块索引') : null,
-             form.currentInfo ? e('div', 'nnk-hint', form.currentInfo) : null,
-             selectedFolder && usedIds.length
-               ? e('div', 'nnk-hint', '已用任务ID: ' + usedIds.map(function (u) { return u.id + '(' + u.state + ')' }).join('、') + ' —— 新任务请避开这些')
-               : (selectedFolder && !checkingIds && !idCheckError ? e('div', 'nnk-hint', '此包暂无任务记录') : null)]
-          : [
-            textField('新扩展包名称(同时用作文件夹名)', form.folder, set('folder')),
-            optionField('packageAuthor', '扩展作者(可选)', form.packageAuthor, '输入作者名称'),
-            h(FormField, { key: 'packageIntro', fieldKey: 'packageIntro', label: '扩展简介(可选)' },
-              h('textarea', { className: 'nnk-textarea', rows: 3, value: form.packageIntro, placeholder: '简单介绍这个扩展包', onChange: function (ev) { set('packageIntro')(ev.target.value) } })),
-            optionField('packageVersion', '扩展版本', form.packageVersion, '1.0'),
-          ],
+          ? projectRow('nnp-task-pack',
+            h('label', { className: 'nnk-label', htmlFor: skillScope + '-folder' }, '选择已有扩展包' + (form.extLoading ? '(加载中…)' : '')),
+            form.extError ? h('div', { className: 'nnk-err', role: 'alert' }, form.extError,
+              h('button', { type: 'button', className: 'nnk-smallbtn', disabled: form.extLoading, onClick: loadExtensionFolders }, form.extLoading ? '加载中…' : '重新加载')) : null,
+            form.extList.length === 0 && !form.extLoading && !form.extError ? e('div', 'nnk-hint', '游戏 extension 目录中没有可选的扩展包') : null,
+            h('select', { id: skillScope + '-folder', className: 'nnk-input', value: form.folder, onChange: function (ev) { pickExisting(ev.target.value) } },
+              [h('option', { key: '', value: '' }, '— 选择扩展包 —')].concat(form.extList.map(function (f) {
+                return h('option', { key: f, value: f }, f)
+              }))),
+            projectRow('nnp-pack-info',
+              form.folder ? h('button', { className: 'nnk-smallbtn', disabled: form.busy, onClick: migrateFolder, title: '给条目所在的 .js 文件插入锚点注释行,启用区块化读写(防抄错+省 token);一个代码字符都不会改,且会先自动备份。多文件包(条目在子目录模块)会对每个含条目的文件逐一处理' }, '🔨 建立区块索引') : null,
+              form.currentInfo ? e('div', 'nnk-hint', form.currentInfo) : null,
+            ),
+            inProject ? null : taskHistory())
+          : newPackageFields(),
         radioGroup('类型', form.type, [{ value: 'character', text: '⚔️ 武将' }, { value: 'card', text: '🃏 卡牌' }, { value: 'mode', text: '🎲 新玩法(自定义模式)' }, { value: 'mechanic', text: '自定义机制' }], switchType),
         // 编辑已有包里的自定义模式时，无需再选择新增或编辑目标。
-        isEdit && form.type !== 'mode' ? radioGroup('目标', form.goal, [{ value: 'create', text: '✨ 创建新' }, { value: 'edit', text: '✏️ 编辑已有' }], switchGoal) : null,
-        catalogFolder ? h('div', { className: 'nnk-hint' },
-          !currentCatalog || currentCatalog.loading ? '正在读取自定义机制…' : currentCatalog.error || currentCatalog.warnings.join('；'),
-          currentCatalog && !currentCatalog.loading ? h('button', { type: 'button', className: 'nnk-smallbtn', onClick: function () { catalogRevision[1](function (value) { return value + 1 }) } }, '刷新机制列表') : null) : null,
+        isEdit && form.type !== 'mode' ? projectRow('nnp-task-goal',
+          radioGroup('目标', form.goal, [{ value: 'create', text: '✨ 创建新' }, { value: 'edit', text: '✏️ 编辑已有' }], switchGoal),
+          catalogFolder ? h('div', { className: 'nnk-hint' },
+            !currentCatalog || currentCatalog.loading ? '正在读取自定义机制…' : currentCatalog.error || currentCatalog.warnings.join('；'),
+            currentCatalog && !currentCatalog.loading ? h('button', { type: 'button', className: 'nnk-smallbtn', onClick: function () { catalogRevision[1](function (value) { return value + 1 }) } }, '刷新机制列表') : null) : null
+        ) : null,
         isMechanic ? mechanismForm() : null,
         isModeCreate ? [
           e('div', 'nnk-hint', '🎲 以全新扩展包交付,生成后可随时在「📂 编辑已有扩展包」里继续调整。'),
@@ -1600,7 +1632,8 @@ window.__ModuleLoader__.load({
               var tag = en.file && en.file !== 'extension.js' ? ' · ' + en.file.replace(/\.js$/, '') : '';
               return h('option', { key: en.id, value: en.id }, en.id + (en.name ? '(' + en.name + ')' : '') + tag)
             }))) : null,
-          !form.entryLoading && form.entryList.length === 0 && form.type !== 'mode'
+          form.entryError ? h('div', { className: 'nnk-err', role: 'alert' }, form.entryError)
+            : !form.entryLoading && form.entryList.length === 0 && form.type !== 'mode'
             ? e('div', 'nnk-hint', '此包没有检测到可编辑的' + (form.type === 'card' ? '卡牌' : '武将') + '(若确实有,先点「🔨 建立区块索引」或确认该包有 extension.js)')
             : null,
           form.entryId && form.entrySkills.length ? [
@@ -1631,7 +1664,7 @@ window.__ModuleLoader__.load({
           form.addSkills && form.type === 'character' ? skillRows() : null
         ] : null,
         !isMechanic ? textField(form.type === 'mode' ? '模式名称(显示名,注册为模式翻译)' : (form.type === 'card' ? '卡牌名称' : '武将名称') + (editingExisting ? '(新显示名,可选;留空 = 不改名)' : '(显示名,会写入 translate)'), form.title, set('title'), { placeholder: form.type === 'mode' ? '例: 季节乱斗' : (form.type === 'card' ? '例: 疾风符' : '例: 凌霜') }) : null,
-        (isMechanic || (editingExisting && !(form.addSkills && form.type === 'character'))) ? null : textField('ID 前缀(防止与其他扩展包的技能/武将/卡牌重名;可选但强烈建议)', form.idPrefix, set('idPrefix'), { placeholder: '例: cs_ (则内部 ID 形如 cs_tianfa)' }),
+        (isMechanic || (editingExisting && !(form.addSkills && form.type === 'character'))) ? null : textField(inProject ? 'ID 前缀（建议填写，避免跨包重名）' : 'ID 前缀(防止与其他扩展包的技能/武将/卡牌重名;可选但强烈建议)', form.idPrefix, set('idPrefix'), { placeholder: '例: cs_ (则内部 ID 形如 cs_tianfa)' }),
         !editingExisting && form.type === 'character' ? textField('武将基本信息(势力、体力、性别…;可选)', form.charInfo, set('charInfo'), { placeholder: '例:群势力,3 体力,男性,风格偏辅助' }) : null,
         !editingExisting && form.type === 'character' ? h('div', { key: 'faction-option', className: 'nnk-character-option' },
           h('label', { className: 'nnk-option-toggle' },
@@ -1707,7 +1740,9 @@ window.__ModuleLoader__.load({
         form.err ? e('div', 'nnk-err', form.err) : null,
         h('button', { className: 'nnk-submit', disabled: form.busy || checkingIds || !!idConflict, onClick: submit },
           form.busy ? '已发送…' : idConflict ? '请更换任务 ID' : checkingIds ? '正在核对任务 ID…' : '提交需求'),
-        e('div', 'nnk-hint', '提交后，AI 会逐项核对，只询问会改变玩法的待定项，再给出完整的【需求理解确认】清单。你回复「确认」后才开始实现。')
+        e('div', 'nnk-hint', inProject
+          ? 'AI 会逐项核对需求并列出清单，等你回复「确认」后再开始实现。'
+          : '提交后，AI 会逐项核对，只询问会改变玩法的待定项，再给出完整的【需求理解确认】清单。你回复「确认」后才开始实现。')
         )
       );
       } catch (renderError) {

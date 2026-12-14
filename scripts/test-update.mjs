@@ -28,6 +28,13 @@ try {
   const version = await import('../src/version.js')
   const update = await import('../src/update.js')
 
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const supported = manifest.engines.dsh.split('||').map(value => value.trim())
+  eq(manifest.peerDependencies['@deepseek-ai/dsh-tools'], manifest.engines.dsh, '工具依赖与 DSH 宿主的版本范围一致')
+  for (const runtime of ['0.3.0-rc.1', '0.3.0-rc.2', '0.2.2-rc.5', '0.2.1-rc.5']) {
+    ok(supported.includes(runtime), '允许使用 DSH ' + runtime + ' 的用户更新插件')
+  }
+
   // ── 1) 版本解析 ──
   eq(version.parseVersion('1.2.3'), { major: 1, minor: 2, patch: 3, pre: '' }, '解析 1.2.3')
   eq(version.parseVersion('v1.2.3'), { major: 1, minor: 2, patch: 3, pre: '' }, '解析带 v 前缀')
