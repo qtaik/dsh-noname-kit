@@ -40,6 +40,20 @@ function translationLabel(value) {
   if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked
   return null
 }
+// Some old packs move card.card.translate to card.translate at startup.
+// Keep these labels local to the project view, outside the editable translation tables.
+function nestedCardText(table) {
+  const fields = table.properties.filter(p => keyOf(p) === 'translate')
+  if (fields.length !== 1 || fields[0].value.type !== 'ObjectExpression') return
+  const values = new Map()
+  for (const prop of fields[0].value.properties) {
+    const key = keyOf(prop)
+    if (!key) return
+    const value = translationLabel(prop.value)
+    values.set(key, values.has(key) || !value?.trim() ? null : value)
+  }
+  return values
+}
 function members(node) {
   if (node?.type !== 'MemberExpression') return null
   const rest = members(node.object) || (node.object.type === 'Identifier' ? [node.object.name] : null)
@@ -802,6 +816,7 @@ export function sourceModel(code, options = {}) {
     if (!sections.has(kind)) sections.set(kind, new Map())
     sections.get(kind).set(m.file + ':' + node.start, { open: node.start, close: node.end - 1, file: m.file })
     const wrapper = node.properties.some(p => keyOf(p) === kind && p.value.type === 'ObjectExpression')
+    const cardText = options.projectEntry && kind === 'card' && !wrapper ? nestedCardText(node) : undefined
     for (const prop of node.properties) {
       if (prop.type === 'SpreadElement') { addTable(prop.argument, m, kind, inferred, depth + 1, derived); continue }
       const id = keyOf(prop)
@@ -815,7 +830,7 @@ export function sourceModel(code, options = {}) {
       if (options.projectEntry && kind !== 'translate') {
         const ref = resolve(prop.value, m)
         const value = ref && characterConstructor(ref.node, ref.m) ? ref.node.arguments[0] : ref?.node
-        options.projectEntry({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, value,
+        options.projectEntry({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, value, cardText,
           field: projectField(ref?.m || m), source: ref?.m.file || m.file })
       }
       if (!contentShape(prop, m, kind, inferred)) continue

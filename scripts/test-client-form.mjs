@@ -48,7 +48,7 @@ const presentationDependencies = [
   'var document = { getElementById: function () { return null } };',
   "function useAppearance() { return appearanceBus.value }",
 ].join('\n')
-const makeFactory = new Function('return function (React, fetch, console) {\n' + presentationDependencies + '\n' + parts + '\n return { NewTaskForm, prepareTaskDispatch, appearanceBus };\n}')
+const makeFactory = new Function('return function (React, fetch, console, localStorage) {\n' + presentationDependencies + '\n' + parts + '\n return { NewTaskForm, prepareTaskDispatch, appearanceBus };\n}')
 const quiet = { error() {}, warn() {}, log() {} }
 
 // ── 迷你 React:业务状态与展示组件的基础 hooks ─────────────
@@ -105,7 +105,10 @@ const req = (pred) => requests.filter((r) => !r.answered && pred(r))[0]
 
 // ── 渲染循环 ────────────────────────────────────────────────
 let inst = null, tree = null, sent = []
-const { NewTaskForm, prepareTaskDispatch, appearanceBus } = makeFactory()(React, fetchStub, quiet)
+const saved = new Map()
+const { NewTaskForm, prepareTaskDispatch, appearanceBus } = makeFactory()(React, fetchStub, quiet, {
+  getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value),
+})
 let preset = 'noname-dev'
 const binding = {
   session: {
@@ -118,8 +121,9 @@ function render() {
   cur = inst; inst.cursor = 0; inst.scheduled = false
   tree = NewTaskForm({
     projectTarget: inst.projectTarget,
+    taskRecords: inst.taskRecords,
     projectHeading: (type, editing) => (editing ? '编辑' : '创建') + type,
-    prepareDispatch: () => prepareTaskDispatch(sessions, 'form-session'),
+    prepareDispatch: inst.prepareDispatch || (() => prepareTaskDispatch(sessions, 'form-session')),
   })
   pendingEffects.splice(0).forEach(({ slot, fn }) => {
     slot.cleanup?.()
@@ -131,7 +135,7 @@ function mount(options = {}) {
   holdIds = !!options.holdIds
   requests.length = 0; sent = []; preset = 'noname-dev'
   appearanceBus.value = options.appearance || 'classic'
-  inst = { hooks: [], cursor: 0, scheduled: false, projectTarget: options.projectTarget }
+  inst = { hooks: [], cursor: 0, scheduled: false, projectTarget: options.projectTarget, prepareDispatch: options.prepareDispatch }
   render()
 }
 function form() { return inst.hooks[0].value }
@@ -702,6 +706,37 @@ try {
   const dispatched = await submitTask('dispatch-retry')
   ok(dispatched.body.skills[0].name === '派单测试' && dispatched.message.includes('任务ID: dispatch-retry'), '切回无名杀预设后正常登记和派单')
 
+  const sessionSwitch = () => findAll(n => n.props.role === 'switch' && n.props['aria-label'] === '提交时新建会话')[0]
+  ok(sessionSwitch().props.checked === false, '默认提交到当前会话')
+  sessionSwitch().props.onChange({ target: { checked: true } })
+  await flush()
+  const choices = []
+  mount({ appearance: 'modern', prepareDispatch(newSession) {
+    choices.push(newSession)
+    return prepareTaskDispatch(sessions, 'form-session')
+  } })
+  ok(sessionSwitch().props.checked, '更换外观并重新打开表单后仍保留新建会话选择')
+  findAll(n => n.type === 'input' && String(n.props.placeholder).startsWith('技能名'))[0].props.onChange({ target: { value: '派单测试' } })
+  await flush()
+  await change('任务ID', 'new-conversation')
+  const submit = submitBtn().props.onClick
+  submit()
+  submit()
+  await flush()
+  ok(sessionSwitch().props.disabled && choices.length === 1 && choices[0] === true, '提交时锁定目标，重复点击仅处理一次')
+  req(r => r.url.endsWith('/settings')).reply({})
+  await flush()
+  const failed = req(r => r.url.endsWith('/tasks') && r.opts?.method === 'POST')
+  failed.reply({ ok: false, error: '任务 ID 被占用' })
+  await flush()
+  ok(sent.length === 0 && !sessionSwitch().props.disabled && form().err.includes('任务 ID 被占用'), '登记失败不派单，允许用户修改选择')
+  sessionSwitch().props.onChange({ target: { checked: false } })
+  await flush()
+  await submitTask('current-conversation')
+  assert.deepEqual(choices, [true, false])
+  mount()
+  ok(!sessionSwitch().props.checked, '关闭开关后再次打开仍使用当前会话')
+
   console.log('场景 17:三类机制按各自字段登记，派单保留确认流程')
   mount()
   clickRadio('类型mechanic')
@@ -839,6 +874,7 @@ try {
   ok(requests.filter(r => r.url.endsWith('/tasks')).length === 1, '输入过程中复用登记处结果')
   await change('任务ID', '')
   ok(!idWarning() && !submitBtn().props.disabled, '清空 ID 自动解除冲突')
+  ok(textOf(tree).includes('留空预计生成「A-04」'), '浮窗预览跳过跨包占用和当前包归档')
   submitBtn().props.onClick()
   await flush()
   taskGet().reply(records)
@@ -894,6 +930,38 @@ try {
     await flush()
     ok(!idWarning() && !submitBtn().props.disabled && !textOf(tree).includes('旧任务'), '切包后更新历史列表和冲突状态')
   }
+
+  console.log('场景 21:已用 ID 总数、进行中数量与自动编号分别显示')
+  mount({ projectTarget, appearance: 'modern', holdIds: true })
+  await flush()
+  const numbered = Array.from({ length: 79 }, (_, i) => ({
+    folder: 'A', id: 'A-' + String(i + 2).padStart(2, '0'), status: i === 78 ? 'open' : 'done',
+  }))
+  const summary = () => textOf(findAll(n => n.type === 'summary' && textOf(n).includes('已用任务 ID'))[0])
+  const preview = () => textOf(findAll(n => n.props.className?.includes('nnk-id-preview'))[0])
+  const replyHistory = async tasks => {
+    req(r => r.url.endsWith('/history?folder=A')).reply({ history: { tasks } })
+    await flush()
+  }
+  taskGet().reply({ tasks: numbered })
+  await flush()
+  ok(!preview() && !summary().includes('共 '), '归档未返回时不提前展示总数和建议编号')
+  await replyHistory([{ taskId: 'A-80' }])
+  await change('任务ID', 'A-80')
+  ok(summary().includes('共 79 个，其中 1 个进行中') && preview().includes('A-81'), '重复归档只计一次，第 80 号在进行中，留空预计使用 81')
+  ok(idWarning().includes('已被') && submitBtn().props.disabled, '进行中任务即使也在归档中，仍按当前登记记录提示')
+  inst.taskRecords = numbered.map(t => ({ ...t, status: 'done' })).concat({ folder: 'B', id: 'A-81', status: 'open' })
+  render()
+  await flush()
+  await replyHistory([{ taskId: 'A-80' }])
+  ok(summary().includes('共 79 个，其中 0 个进行中') && preview().includes('A-82'), '任务列表刷新后同步完成状态，其他包只影响判重和预览')
+  inst.taskRecords = numbered.slice(0, -1)
+  render()
+  await flush()
+  await replyHistory([{ taskId: 'A-80' }, { taskId: 'A-81' }])
+  ok(fieldByLabel('任务ID').props.value === 'A-80' && idWarning().includes('归档') && submitBtn().props.disabled, '保留输入，删除登记后仍按归档判重')
+  ok(summary().includes('共 80 个，其中 0 个进行中') && preview().includes('A-82'), '预览跳过只在归档中的编号')
+  ok(requests.filter(r => r.url.endsWith('/tasks')).length === 1, '使用工作台刚刷新的任务列表，不再重复请求')
 
   console.log('\n全部通过:' + passed + ' 项')
 } catch (err) {

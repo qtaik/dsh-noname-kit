@@ -42,7 +42,7 @@ function mount(service, panel = false, extra = {}) {
       }
     },
   }
-  const parts = ['h', 'e', 'readCurrentSessionId', 'prepareTaskDispatch', 'WorkshopView', 'WorkshopPanelWindow'].map(extractFunction).join('\n')
+  const parts = ['h', 'e', 'readCurrentSessionId', 'prepareTaskDispatch', 'prepareNewTaskDispatch', 'WorkshopView', 'WorkshopPanelWindow'].map(extractFunction).join('\n')
   const components = new Function('React', 'fetch', 'console', `
     var healthBus = { refresh: function () { return Promise.resolve({ preset: { state: 'ok' } }) } };
     var workshopBus = { open: true, sub: function () { return function () {} }, set: function () {} };
@@ -65,7 +65,7 @@ function mount(service, panel = false, extra = {}) {
     return { json: async () => ({ active: true }) }
   }, console)
   const Component = panel ? components.WorkshopPanelWindow : components.WorkshopView
-  const props = { sessionId: 'A', sessions: service.sessions, uiSession: service.uiSession, ...extra }
+  const props = { sessionId: 'A', sessions: service.sessions, uiSession: service.uiSession, taskNavigation: service.taskNavigation, ...extra }
   function render() {
     cursor = 0; dirty = false
     tree = Component(props)
@@ -265,6 +265,99 @@ await test('宿主返回结构化拒绝时将原因传回表单', async () => {
   value.result = { ok: false, error: { message: 'controlled host refusal' } }
   await assert.rejects(prepare().send('宿主拒绝的任务'), /controlled host refusal/)
   assert.equal(value.prompts.length, 1)
+})
+
+function workspaceService() {
+  const value = service()
+  value.open.delete('B')
+  value.creates = []
+  value.visits = []
+  value.released = 0
+  value.workspace = { workspaceId: 'project', sessionIds: ['A', 'old'] }
+  value.uiWorkspace = { openSession(id) { value.visits.push(id); value.current(id) } }
+  value.taskNavigation = () => ({
+    workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'other', sessionIds: [] }, value.workspace] }) } },
+    uiWorkspace: value.uiWorkspace,
+  })
+  value.sessions.list.getSnapshot = () => ({ byId: { A: {}, old: {} } })
+  value.sessions.create = async options => {
+    value.creates.push(options)
+    value.open.add('B')
+    return 'B'
+  }
+  value.sessions.using = async (id, options, callback) => {
+    try { return await callback({ sessionId: id, binding: value.sessionBindings.get(id) }) }
+    finally { value.released++ }
+  }
+  return value
+}
+
+await test('仅在发出已登记的需求时创建同一工作区的无名杀开发会话，后续反馈留在该会话', async () => {
+  const value = workspaceService(), prepare = await sender(value, { followCurrentSession: true })
+  const dispatch = prepare(true)
+  dispatch.check()
+  assert.deepEqual(value.creates, [])
+  await dispatch.send('新任务')
+  assert.deepEqual(value.visits, ['B'])
+  assert.equal(value.released, 1)
+  await prepare().send('继续修改')
+  assert.deepEqual(value.creates, [{ workspaceId: 'project', agentPreset: 'noname-dev' }])
+  assert.deepEqual(value.prompts, ['新任务', '继续修改'].map(text => ({ id:'B', content:[{ type:'text', text }], mode:'queue' })))
+})
+
+await test('宿主不支持或找不到工作区时提前提示，关闭开关仍可在当前会话提交', async () => {
+  for (const value of [service(), workspaceService()]) {
+    if (value.workspace) value.workspace.sessionIds = []
+    const prepare = await sender(value)
+    assert.throws(() => prepare(true), /不支持|找不到/)
+    assert.equal(value.prompts.length, 0)
+    await prepare(false).send('当前任务')
+    assert.equal(value.prompts[0].id, 'A')
+  }
+})
+
+await test('登记中切换会话或移动工作区会阻止建会话', async () => {
+  for (const move of [v => v.current('old'), v => { v.workspace.workspaceId = 'moved' }]) {
+    const value = workspaceService(), dispatch = (await sender(value))(true)
+    move(value)
+    await assert.rejects(dispatch.send('未发出'), /已切换/)
+    assert.deepEqual(value.creates, [])
+    assert.deepEqual(value.prompts, [])
+  }
+})
+
+await test('创建失败、返回已有会话或错误预设都不会改为在原会话发送', async () => {
+  for (const [change, error] of [
+    [v => { v.sessions.create = async () => { throw new Error('新建失败') } }, /新建失败/],
+    [v => { v.sessions.create = async () => 'old' }, /独立的新会话/],
+    [v => { v.sessionBindings.get('B').session.getSnapshot = () => ({ blank: false }) }, /已有内容/],
+    [v => { v.presets.B = 'standard' }, /无名杀开发模式/],
+  ]) {
+    const value = workspaceService()
+    change(value)
+    await assert.rejects((await sender(value))(true).send('不可转发'), error)
+    assert.deepEqual(value.prompts, [])
+    assert.deepEqual(value.visits, [])
+    assert.equal(value.released, value.creates.length)
+  }
+})
+
+await test('新会话拒收任务时释放绑定，不自动切走', async () => {
+  const value = workspaceService()
+  value.result = { ok: false, error: '拒绝接收' }
+  await assert.rejects((await sender(value))(true).send('任务'), /拒绝接收/)
+  assert.deepEqual(value.prompts.map(p => p.id), ['B'])
+  assert.deepEqual(value.visits, [])
+  assert.equal(value.released, 1)
+})
+
+await test('发送成功但导航失败时提示去会话列表查看，不提示重新提交', async () => {
+  const value = workspaceService()
+  value.uiWorkspace.openSession = () => { throw new Error('navigation failed') }
+  const result = await (await sender(value))(true).send('任务')
+  assert.match(result.notice, /需求已发送到新会话/)
+  assert.deepEqual(value.prompts.map(p => p.id), ['B'])
+  assert.equal(value.released, 1)
 })
 
 console.log('全部通过: ' + passed + ' 项')

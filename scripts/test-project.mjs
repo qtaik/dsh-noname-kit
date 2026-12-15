@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile, symlink, readdir, truncate } from 
 import { join } from 'node:path'
 import testPaths from './fixtures/test-paths.cjs'
 import { readProject, readHeroSource, readProjectImage, readProjectSource } from '../src/project.js'
-import { indexProject } from '../src/project-ui.js'
+import { indexProject, projectKeys } from '../src/project-ui.js'
 import * as acorn from 'acorn'
 import { heroDocument, sourceRows, sourceColors, findSource } from '../src/project-source.js'
 import { listEntries } from '../src/write.js'
@@ -21,6 +21,39 @@ async function check(label,run) {
   console.log(label)
   passed++
 }
+await check('工作台按 DSH 实际占键显示和响应快捷键，不覆盖自定义命令',()=>{
+  const pressed={ctrlKey:true,shiftKey:false,altKey:false,metaKey:false,code:'KeyP',key:'p'}
+  const bound=(code,...modifiers)=>({binding:{code,modifiers},issue:null,conflicts:[]})
+  const defaults=[
+    {...bound('KeyP','control'),id:'workspace.files',modified:false},
+    {...bound('KeyB','control'),id:'sidebar.left.toggle',modified:false},
+  ]
+  const desktop=projectKeys(defaults,false,true)
+  assert.equal(desktop.search.label,'Ctrl+P')
+  assert.equal(desktop.tree.label,'Ctrl+B')
+  assert.equal(desktop.bottom.label,'Ctrl+J')
+  assert.ok(desktop.search.matches(pressed))
+  assert.ok(desktop.tree.matches({...pressed,code:'KeyB',key:'b'}))
+  assert.ok(!desktop.search.matches({...pressed,shiftKey:true}))
+  const reserved={...defaults[0],conflicts:[desktop.search.reserve]}
+  assert.ok(desktop.search.reserve && desktop.tree.reserve)
+  assert.equal(projectKeys([reserved],false,true).search.reserve,desktop.search.reserve)
+  const custom=projectKeys([{...defaults[0],modified:true}],false,true)
+  assert.equal(custom.search.label,'Ctrl+Shift+P')
+  assert.ok(!custom.search.matches(pressed))
+  assert.ok(custom.search.matches({...pressed,shiftKey:true}))
+  assert.ok(!custom.search.matches({...pressed,shiftKey:true,altKey:true}))
+  assert.equal(projectKeys([reserved,{...bound('KeyP','control'),id:'other.command',modified:true}],false,true).search.label,'Ctrl+Shift+P')
+  assert.equal(projectKeys(defaults).search.label,'Ctrl+Shift+P')
+  assert.equal(projectKeys([...defaults,bound('KeyP','shift','control')]).search,undefined)
+  const legacy=projectKeys(null)
+  assert.equal(legacy.search.label,'Ctrl+P')
+  assert.ok(legacy.search.matches(pressed))
+  assert.ok(!legacy.search.matches({...pressed,shiftKey:true}))
+  assert.equal(projectKeys([bound('KeyP','meta')],true).search.label,'Cmd+Shift+P')
+  assert.equal(projectKeys([bound('KeyP','alt','control')]).search.label,'Ctrl+P')
+  assert.equal(projectKeys([bound('KeyF','control')]).find.label,'Ctrl+Shift+F')
+})
 const code=`
 throw new Error('Do not execute')
 game.import("extension",function(lib,game){
@@ -51,6 +84,49 @@ await check('数组和对象武将、卡牌、模式、自定义势力和翻译'
   assert.equal(index.lists.mode[0].id,'night')
   assert.equal(index.lists.card[0].name,'雁书')
   assert.equal(index.skills.get('wave').description,'说明')
+})
+await check('旧包把翻译放在卡牌表内时，大纲和搜索读取同表的静态译名，定位仍指向卡牌定义',async()=>{
+  const folder='旧卡牌包'
+  const code=`throw Error("不得执行扩展")
+game.import("extension",function(){return {
+  content(config,pack){pack.card.translate=pack.card.card.translate;delete pack.card.card.translate},
+  package:{
+    card:{card:{
+      lantern:{type:"trick"},
+      "paper_kite":{type:"equip"},
+      mirror:{type:"basic"},
+      translate:{lantern:"灯笼",lantern_info:"照明","paper_kite":"纸鸢","paper_kite_info":"飞行",mirror:"旧名",mirror_info:"旧说明",echo:"同名"}
+    },translate:{mirror:"明镜",mirror_info:"新说明"}},
+    skill:{skill:{echo:{}}}
+  }
+}})`
+  const file=await put(folder,'extension.js',code)
+  const view=indexProject(await readProject(game,folder))
+  const [lamp,kite]=view.lists.card
+  assert.deepEqual(view.lists.card.map(r=>[r.id,r.name,r.description,r.line]),[
+    ['lantern','灯笼','照明',6],['paper_kite','纸鸢','飞行',7],['mirror','明镜','新说明',8],
+  ])
+  assert.match(view.search.get(kite),/纸鸢 paper_kite/)
+  assert.equal(view.skills.get('echo').name,'echo')
+  assert.equal(code.slice(lamp.start,lamp.end+1),'lantern:{type:"trick"}')
+  assert.equal((await listEntries(game,folder,'card')).entries.find(r=>r.id===lamp.id).name,'')
+  assert.equal(await readFile(file,'utf8'),code)
+})
+await check('内嵌卡牌翻译不能覆盖冲突译名、猜测动态值或串用其他表的翻译',async()=>{
+  const folder='卡牌译名边界'
+  await put(folder,'extension.js',`export default {package:{
+    card:{card:{
+      a:{type:'basic'},b:{type:'trick'},c:{type:'equip'},d:{type:'basic'},
+      translate:{a:'甲',a:'乙',b:choose(),c:'丙',d:'丁',d_info:'旧说明',e:'戊'}
+    },translate:{c:'牌名',d_info:'正式说明'}},
+    skill:{skill:{},translate:{c:'技能名'}}
+  }}`)
+  await put(folder,'card.js',`export default {e:{type:'basic'}}`)
+  const cards=indexProject(await readProject(game,folder)).lists.card
+  assert.deepEqual(cards.map(r=>r.id).sort(),['a','b','c','d','e'])
+  for(const r of cards) if(r.id!=='d') assert.equal(r.name,r.id)
+  const d=cards.find(r=>r.id==='d')
+  assert.deepEqual([d.name,d.description],['丁','正式说明'])
 })
 await check('按势力注册表读取简称、全名和颜色，武将归属不受分包影响',async()=>{
   const folder='群岛'
@@ -117,6 +193,55 @@ await check('素材分清外部引用、本地缺失和已识别',async()=>{
   assert.equal((await readProjectSource(game,'绘世',a.file,a.line)).code.startsWith('  hs_a:'),true)
   assert.deepEqual(await readdir(join(file,'..'),{recursive:true}),before)
   assert.equal(await readFile(file,'utf8'),code)
+})
+await check('卡图按 image、共享卡图和引擎默认文件取图，图名不必等于卡牌 ID',async()=>{
+  const folder='星 舟'
+  await put(folder,'extension.js',`import cards from './card.js'
+    export default {name:'星 舟',package:{card:{card:cards}}}`)
+  await put(folder,'paths.js','export const pack="星 舟", base="extension/"+pack+"/image/"')
+  await put(folder,'card.js',[
+    'import {pack,base} from "./paths.js"',
+    'export default {',
+    '  map:{type:"trick",image:`ext:${pack}/image/card/舆图.png`,img:"image/map.jpg"},',
+    '  ship:{type:"equip",image:base+"楼船.jpg"},',
+    '  tide:{type:"delay",image:"./extension/星%20舟/image/落%20潮.png?v=2"},',
+    '  copy:{type:"basic",cardimage:"map",image:"image/copy.jpg"},',
+    '  self:{type:"basic",cardimage:"self",image:"ext:星 舟/image/楼船.jpg"},',
+    '  original:{type:"trick",fullimage:true},',
+    '  skin:{type:"trick",fullskin:true},',
+    '  legacy:{type:"basic",img:"ext:星 舟/image/楼船.jpg"},',
+    '  plain:{type:"basic"}',
+    '}',
+  ].join('\n'))
+  for(const f of ['image/card/舆图.png','image/map.jpg','image/楼船.jpg','image/落 潮.png','image/copy.jpg',
+    'original.jpg','image/original.jpg','skin.png','skin.jpg','image/skin.jpg','image/card/plain.webp']) await put(folder,f,png)
+  const cards=indexProject(await readProject(game,folder)).lists.card
+  assert.deepEqual(Object.fromEntries(cards.map(r=>[r.id,r.picture])),{
+    map:'image/card/舆图.png',ship:'image/楼船.jpg',tide:'image/落 潮.png',copy:'image/card/舆图.png',
+    self:'image/楼船.jpg',original:'original.jpg',skin:'skin.png',legacy:'image/楼船.jpg',plain:'image/card/plain.webp',
+  })
+  assert.ok(cards.every(r=>r.art==='ready'))
+})
+await check('卡图指向外包、动态值或缺失文件时不拿同名图顶替，不执行扩展',async()=>{
+  const folder='孤舟'
+  await put(folder,'extension.js',`throw Error('不执行扩展')
+    const cards={
+      abroad:{image:'ext:远方/image/abroad.jpg'},
+      dynamic:{image:choose(),img:'image/dynamic.jpg'},
+      alias:{cardimage:'sha',image:'image/alias.jpg'},
+      unknown:{cardimage:pick()},
+      broken:{image:'ext:孤舟/image/%ZZ.jpg'},
+      escape:{image:'extension/孤舟/image/%2E%2E/escape.jpg'},
+      overridden:{image:'image/overridden.jpg',...runtime},
+      absent:{image:'ext:孤舟/image/else.jpg'},
+      missing:{},
+    }`)
+  for(const id of ['abroad','dynamic','alias','unknown','broken','escape','overridden','absent']) await put(folder,'image/'+id+'.jpg',png)
+  const view=indexProject(await readProject(game,folder))
+  assert.deepEqual(view.lists.card.filter(r=>r.art==='unknown').map(r=>r.id),['abroad','dynamic','alias','unknown','broken','escape','overridden'])
+  assert.deepEqual(view.lists.card.filter(r=>r.art==='missing').map(r=>r.id),['absent','missing'])
+  assert.ok(view.lists.card.every(r=>!r.picture))
+  assert.deepEqual(view.issues,[])
 })
 await check('跨文件常量、模板和字符串拼接可定位立绘，空技能列表不产生配音提醒',async()=>{
   const folder='云海'

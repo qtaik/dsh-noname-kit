@@ -3,6 +3,7 @@ import { join, posix } from 'node:path'
 import { assertNoLinkPath, extRootOf, safeFolderPath } from './write.js'
 import { readBoundedBytes, readBoundedUtf8, loadPackageSources, readGap, PACKAGE_READ_LIMITS } from './package-read.js'
 import { sourceModel } from './module-parser.js'
+import { localImagePath } from './card-checks.js'
 import { mechanicsFromSources } from './mechanics.js'
 import { isEntryId } from './entry-id.js'
 import { indexHeroSources, heroLinks, heroSource } from './project-hero.js'
@@ -125,10 +126,25 @@ function describe({kind, id, file, start, end, value, field}) {
     row.sex = str('sex', 0)
     row.hp = scalar(get('hp', 2)) ?? null
     row.maxHp = scalar(get('maxHp')) ?? null
-  } else row.type = str('type')
-  const img = raw('img'), ref = staticValue(img, field)
+  }
+  const img = kind==='card' ? raw('image') || raw('img') : raw('img')
+  const ref = staticValue(img, field)
   row.img = typeof ref === 'string' ? ref : ''
   row.customImage = !!img
+  if (kind==='card') {
+    row.type = str('type')
+    const alias = raw('cardimage')
+    if (alias) {
+      const target = staticValue(alias,field)
+      if (target!==id && target!=='') row.cardimage = isEntryId(target) ? target : null
+    }
+    if (!img || ref==='') {
+      row.customImage = value.properties.some(p=>p.computed || p.type==='SpreadElement')
+      if (scalar(get('fullskin'))===true) row.defaultImage = id+'.png'
+      else if (scalar(get('fullimage'))===true) row.defaultImage = id+'.jpg'
+    }
+    return row
+  }
   if (!img || ref === '') {
     const extra = raw('trashBin', 4)
     const tags = field(extra, (list, owner) => list.elements?.map(n => staticValue(n, owner)))
@@ -161,6 +177,24 @@ async function mediaIndex(root, coverage) {
   catch (error) { incomplete.add(''); readGap(coverage,'media-incomplete','',error.message) }
   return {found, incomplete}
 }
+function pictureCandidates(row, folder) {
+  if (!row) return []
+  const ref = row.img.replaceAll('\\','/')
+  let path = ref
+  if (row.kind==='card' && /^(?:ext:|(?:\.\/)?extension\/)/.test(ref)) {
+    try { path = localImagePath(ref,folder) } catch { return [] }
+  } else {
+    const prefix = ['ext:'+folder+'/', 'extension/'+folder+'/'].find(p => ref.startsWith(p))
+    if (prefix) path = ref.slice(prefix.length)
+  }
+  if (path && validFile(path) && IMAGE.test(path) && (!path.includes('/') || assets.includes(path.split('/')[0]))) return [path]
+  if (row.customImage) return []
+  const candidates = row.defaultImage ? [row.defaultImage] : []
+  for (const dir of ['image/', 'image/'+row.kind+'/', row.kind+'/', 'images/', '']) {
+    for (const ext of ['jpg','png','webp','jpeg','gif']) candidates.push(dir+row.id+'.'+ext)
+  }
+  return candidates
+}
 function addMedia(entries, folder, media) {
   const { found, incomplete } = media, lookup = file => found.get(mediaKey(file))
   const skills = new Map()
@@ -187,16 +221,11 @@ function addMedia(entries, folder, media) {
     s.audioFiles = files
     if (!s.ambiguous) skills.set(s.id,s)
   }
+  const cards = new Map(entries.filter(r=>r.kind==='card' && !r.ambiguous).map(r=>[r.id,r]))
   for (const h of entries.filter(t => ['character','card'].includes(t.kind))) {
-    const ref = h.img.replaceAll('\\','/')
-    const prefix = ['ext:'+folder+'/', 'extension/'+folder+'/'].find(p => ref.startsWith(p))
-    const path = prefix ? ref.slice(prefix.length) : ref
-    const local = path && validFile(path) && IMAGE.test(path) && (path.indexOf('/') < 0 || assets.includes(path.split('/')[0]))
-    const candidates = []
-    if (local) candidates.push(path)
-    else if (!h.customImage) for (const dir of ['image/', 'image/'+h.kind+'/', h.kind+'/', 'images/', '']) {
-      for (const ext of ['jpg','png','webp','jpeg','gif']) candidates.push(dir+h.id+'.'+ext)
-    }
+    // 引擎先用 cardimage 选定牌，再读取目标牌的 image，不递归追溯别名。
+    const owner = h.cardimage===undefined ? h : cards.get(h.cardimage)
+    const candidates = pictureCandidates(owner,folder)
     h.picture = candidates.map(lookup).find(Boolean) || ''
     h.art = h.picture ? 'ready' : !candidates.length || incomplete.size ? 'unknown' : 'missing'
     const states = h.skills.map(id=>skills.get(id)?.voice || 'unknown')
@@ -220,6 +249,7 @@ export async function readProject(dir, folder) {
   const root = await folderRoot(dir,folder)
   const {modules,coverage} = await loadPackageSources(root)
   const warnings = [], rows = [], labels = new Map(), descriptions = new Map(), details = new Map()
+  const nestedCards = new Map()
   const entry = modules.has('extension.js') ? 'extension.js' : modules.keys().next().value
   const model = entry && sourceModel(modules.get(entry), {
     file:entry, modules, allModules:true,
@@ -227,6 +257,8 @@ export async function readProject(dir, folder) {
       const row = describe(data)
       if (!row) return
       rows.push(row)
+      const name = data.cardText?.get(row.id)
+      if (name) nestedCards.set(row.id,{name,description:data.cardText.get(row.id+'_info')})
       if (row.kind==='character' || row.kind==='skill') details.set(row,heroLinks(data,{scalar,fieldAt,propKey}))
     },
     projectGroup(id, short, full, config, field) {
@@ -240,7 +272,9 @@ export async function readProject(dir, folder) {
   for (const error of model?.errors || []) readGap(coverage,'parse-failed',error.file,error.message)
   for (const gap of model?.unresolved || []) readGap(coverage,'unresolved',gap.file,gap.reason)
   for (const t of model?.tables || []) {
-    if (t.kind !== 'translate' || !t.id.endsWith('_info') || !t.literalValue) continue
+    if (t.kind !== 'translate') continue
+    nestedCards.delete(t.id)
+    if (!t.id.endsWith('_info') || !t.literalValue) continue
     const id = t.id.slice(0,-5)
     descriptions.set(id,descriptions.has(id) ? '' : text(t.literalValue,3500))
   }
@@ -260,8 +294,9 @@ export async function readProject(dir, folder) {
   const known = new Set(data.mechanics.filter(m=>m.kind!=='global-rule').map(m=>m.id))
   for (const row of entries) {
     row.ambiguous = counts.get(row.kind+':'+row.id)>1
-    row.name = text(model.displayNames.get(row.id)) || row.id
-    row.description = descriptions.get(row.id) || ''
+    const nested = row.kind==='card' && !row.ambiguous && !model.displayNames.has(row.id) ? nestedCards.get(row.id) : undefined
+    row.name = text(model.displayNames.get(row.id)) || text(nested?.name) || row.id
+    row.description = descriptions.get(row.id) ?? text(nested?.description,3500)
     row.line = lines.get(row.file)?.(row.start) || 1
     if (row.group) {
       const group = labels.get(row.group)

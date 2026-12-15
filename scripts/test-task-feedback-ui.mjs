@@ -148,9 +148,17 @@ try {
   const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
   const requests = [], prompts = [], boundIds = []
   let currentId = '当前会话', currentPreset = 'standard', afterFeedback
-  let pendingRequests = 0
+  let pendingRequests = 0, listOffline = false
   const uiId = '反馈界面-06'
-  await createTask(home, { id: uiId, folder: '当前包', image: 'test.png', skills: [{ name: '其他已确认' }, { name: '问题技能' }, { name: '另一个已确认' }] })
+  const description = [
+    '出牌阶段限一次，你可以选择一名其他角色，展示其一张手牌，然后选择一项。',
+    '一、将一张与展示牌颜色相同的手牌交给该角色，然后你和该角色各摸一张牌。',
+    '二、弃置一张与展示牌颜色不同的手牌，令该角色本回合不能使用或打出展示牌。',
+    '若该角色没有手牌，则本次选择取消，不消耗发动次数。',
+  ].join('\n')
+  await createTask(home, { id: uiId, folder: '当前包', image: 'test.png', skills: [
+    { name: '其他已确认' }, { name: '问题技能', desc: description }, { name: '另一个已确认' },
+  ] })
   for (const skill of ['其他已确认', '另一个已确认']) await setSkillStatus(home, { taskId: uiId, skill, status: 'confirmed' })
   await markSkillsWritten(home, { taskId: uiId, skills: ['问题技能'] })
   const renameHandler = workshopHandler({ dshHomeDir: home, active: false, renameTask })
@@ -160,7 +168,10 @@ try {
     pendingRequests++
     try {
       let value
-      if (url === '/noname-kit-api/tasks') value = { tasks: (await listTasks(home)).filter(task => task.id === uiId) }
+      if (url === '/noname-kit-api/tasks') {
+        if (listOffline) throw new Error('offline')
+        value = { tasks: (await listTasks(home)).filter(task => task.id === uiId) }
+      }
       else if (url === '/noname-kit-api/tasks/rename') {
         await renameHandler({
           url, method: options.method, headers: { ...options.headers, host: '127.0.0.1:34567' },
@@ -238,10 +249,10 @@ try {
   check(!renameForm() && !requests.some(item => item.url.endsWith('/rename')), '取消重命名不发送请求')
   button(tree, '重命名').props.onClick(); await flush()
   const otherPanel = { hooks: [], cursor: 0, scheduled: false }
-  function renderOtherPanel() {
+  function renderOtherPanel(options = {}) {
     current = otherPanel
     otherPanel.cursor = 0
-    const panel = components.TaskListContent({ sessions, uiSession })
+    const panel = components.TaskListContent({ sessions, uiSession, ...options })
     current = null
     effects.splice(0).forEach(effect => effect())
     return panel
@@ -255,12 +266,27 @@ try {
     '重命名后列表显示新名称和原 ID，无游戏目录时也能保存')
   const synced = renderOtherPanel()
   check(textOf(synced).includes(label) && textOf(synced).includes('收起'), '另一处任务列表同步名称并保持展开')
+  const projectEmpty = React.createElement('button', null, '新建任务')
+  const filtered = renderOtherPanel({ projectEmpty, taskFilter: () => false })
+  check(textOf(filtered) === '新建任务', '工作台空列表只展示工作台入口，不提示切到浮窗任务页')
+  const workbench = textOf(renderOtherPanel({ projectEmpty }))
+  check(workbench.includes(description) && !workbench.includes('新建任务') && !workbench.includes('进行中 1 个'),
+    '工作台有任务时展示完整描述，不重复标题栏统计')
+  const emptyPanel = refreshKey => renderOtherPanel({ projectEmpty, taskFilter: () => false, refreshKey })
+  listOffline = true
+  emptyPanel(1); await flush()
+  check(textOf(emptyPanel(1)) === '任务列表获取失败', '获取失败时不把任务列表误报为空')
+  listOffline = false
+  emptyPanel(2); await flush()
+  check(textOf(emptyPanel(2)) === '新建任务', '重新加载成功后清除过期的错误提示并恢复入口')
+  check(!textOf(tree).includes(description.slice(0, 20)), '技能树收起时不展示技能描述')
   button(tree, '展开技能树').props.onClick(); await flush()
   function skillRow(name) {
     const found = nodes(tree, node => classHas(node, 'nnk-task-skill') && nodes(node, child => child.type === 'b' && textOf(child).endsWith('. ' + name)).length)
     assert.equal(found.length, 1, 'one skill row: ' + name)
     return found[0]
   }
+  check(textOf(skillRow('问题技能')).includes(description), '展开后完整显示超过 100 字的多行技能描述')
   function confirmed(name) {
     const row = skillRow(name)
     return nodes(row, node => classHas(node, 'nnk-status-done') && textOf(node) === '✅已确认').length === 1

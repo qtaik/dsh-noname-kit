@@ -180,7 +180,7 @@ export function createSourceViewer(React,{request,loadLocal,saveLocal}) {
     return children
   })
 
-  function Reader({snapshot,location,full,setFull,wrap,setWrap,size,setSize,controls}) {
+  function Reader({snapshot,location,full,setFull,wrap,setWrap,size,setSize,controls,commands,keys}) {
     const rows=memo(()=>snapshot.rows||sourceRows(snapshot.code),[snapshot])
     const {origins}=snapshot
     const numberAt=i=>origins?.[i].line??i+1
@@ -327,12 +327,14 @@ export function createSourceViewer(React,{request,loadLocal,saveLocal}) {
       jump(destination)
       close()
     }
+    React.useImperativeHandle(commands,()=>({
+      find:()=>focusTool('find'),goto:()=>focusTool('goto'),wrap:()=>adjust(()=>setWrap(!wrap)),
+    }))
+    const label=(name,id)=>keys[id]?name+' ('+keys[id].label+')':name
     function key(e){
-      if(e.nativeEvent.isComposing)return
+      if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229||e.metaKey||e.ctrlKey||e.altKey)return
       const k=e.key.toLowerCase()
-      if((e.ctrlKey||e.metaKey) && !e.altKey && (k==='f'||k==='g'))focusTool(k==='f'?'find':'goto')
-      else if(e.altKey && k==='z')adjust(()=>setWrap(!wrap))
-      else if(k==='escape' && tool)close()
+      if(k==='escape' && tool)close()
       else if(k==='escape' && full)adjust(()=>setFull(false))
       else if(k==='enter' && e.target===input.current)tool==='find'?findNext(e.shiftKey?-1:1):go()
       else if(k==='f3' && tool==='find')findNext(e.shiftKey?-1:1)
@@ -378,9 +380,9 @@ export function createSourceViewer(React,{request,loadLocal,saveLocal}) {
         controls,
         h('span',{className:'nps-lock'},icon('lock'),'只读'),
         h('span',{className:'nps-space'}),
-        btn('search','查找 (Ctrl+F)',()=>focusTool('find'),{'aria-pressed':tool==='find'}),
-        btn('jump','跳转到行 (Ctrl+G)',()=>focusTool('goto'),{'aria-pressed':tool==='goto'}),
-        btn('wrap','自动换行 (Alt+Z)',()=>adjust(()=>setWrap(!wrap)),{'aria-pressed':wrap}),
+        btn('search',label('查找','find'),()=>focusTool('find'),{'aria-pressed':tool==='find'}),
+        btn('jump',label('跳转到行','goto'),()=>focusTool('goto'),{'aria-pressed':tool==='goto'}),
+        btn('wrap',label('自动换行','wrap'),()=>adjust(()=>setWrap(!wrap)),{'aria-pressed':wrap}),
         divider(),
         btn(feedback.startsWith('已复制')?'check':'copy',origins?'复制武将源码':'复制全文',copy),
         btn(full?'contract':'expand',full?'退出专注阅读 (Esc)':'专注阅读',()=>adjust(()=>setFull(!full)))),
@@ -397,7 +399,7 @@ export function createSourceViewer(React,{request,loadLocal,saveLocal}) {
           if(row&&window.getSelection()?.isCollapsed)setActive(Number(row.dataset.row))
         }},h('div',{className:'nps-paper'},sections)),
       h('div',{className:'nps-foot'},
-        h('button',{onClick:()=>focusTool('goto'),title:'跳转到行 (Ctrl+G)'},'第 '+numberAt(active)+' 行'),
+        h('button',{onClick:()=>focusTool('goto'),title:label('跳转到行','goto')},'第 '+numberAt(active)+' 行'),
         origins?h('span',{className:'nps-origin',title:origins[active].file},origins[active].file):null,
         h('span',null,'共 '+rows.length.toLocaleString('en-US')+' 行'),
         h('span',{className:'nps-space'}),
@@ -407,7 +409,7 @@ export function createSourceViewer(React,{request,loadLocal,saveLocal}) {
         btn('plus','放大字号',()=>adjust(()=>setSize(size+1)),{disabled:size>=22})))
   }
 
-  return function Source({folder,file,files,location,onFile,hero}) {
+  return function Source({folder,file,files,location,onFile,hero,commands,keys}) {
     const [loaded,set]=state(null)
     const snapshot=hero||loaded
     const [full,setFull]=state(false)
@@ -430,7 +432,7 @@ export function createSourceViewer(React,{request,loadLocal,saveLocal}) {
     if(!snapshot||snapshot.error)return h('div',{className:'nps-reader'},
       h('div',{className:'nps-bar'},controls),
       h('div',{className:'nnp-empty'},snapshot?.error||'正在读取源码…'))
-    return h(Reader,{snapshot,location,full,setFull,controls,size,wrap,
+    return h(Reader,{snapshot,location,full,setFull,controls,size,wrap,commands,keys,
       setSize:n=>{setSize(n);saveLocal('source.size',n)},
       setWrap:v=>{setWrap(v);saveLocal('source.wrap',v)}
     })

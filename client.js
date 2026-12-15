@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       '.nnk-taskrow{border:1px solid var(--dsw-alias-border-l2);border-radius:var(--nnk-rs);padding:10px 12px;margin-bottom:8px;font-size:13px;transition:border-color var(--nnk-t)}',
       '.nnk-taskrow:hover{border-color:var(--dsw-alias-border-l1)}',
       '.nnk-taskmeta{color:var(--dsw-alias-label-secondary);font-size:12px;margin-top:4px;overflow-wrap:anywhere}',
-      '.nnk-task-title b{overflow-wrap:anywhere;white-space:pre-wrap}',
+      '.nnk-task-title b,.nnk-task-description{overflow-wrap:anywhere;white-space:pre-wrap}',
       '.nnk-note{background:var(--dsw-alias-bg-layer-2);border-radius:6px;padding:6px 10px;font-size:12px;margin:4px 0;color:var(--dsw-alias-label-primary)}',
       '.nnk-copy{border:1px solid var(--dsw-alias-border-l2);border-radius:7px;padding:4px 12px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit;font-size:12px;margin-top:8px;transition:border-color var(--nnk-t)}',
       '.nnk-copy:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary)}',
@@ -128,7 +128,16 @@ window.__ModuleLoader__.load({
       '.nnk-character-option .nnk-option-fields{min-width:0}',
       '.nnk-faction-color{display:flex;align-items:center;gap:10px;margin:6px 0 0 26px}',
       '.nnk-faction-color input{width:56px;height:34px;padding:3px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-2);cursor:pointer}',
-      '.nnk-character-option .nnk-hint{margin-top:8px}'
+      '.nnk-character-option .nnk-hint{margin-top:8px}',
+      '.nnk-session-choice{display:flex;flex-wrap:wrap;align-items:center;gap:5px 12px;flex-basis:100%;margin:14px 0 8px;cursor:pointer;font-size:13px}',
+      '.nnk-modern .nnk-session-choice{margin:0}',
+      '.nnk-session-choice .nnk-hint{margin:0;font-size:12px}',
+      '.nnk-session-choice .nnk-switch{display:inline-flex;align-items:center;gap:8px;font-weight:500}',
+      '.nnk-session-choice input[role=switch]{appearance:none;box-sizing:border-box;flex:none;width:32px;height:18px;margin:0;border:1px solid transparent;border-radius:10px;padding:2px;background:#79818c;cursor:pointer}',
+      '.nnk-session-choice input[role=switch]:checked{background:var(--nnp-blue,#3474bc)}',
+      '.nnk-session-choice input[role=switch]:before{display:block;content:"";width:12px;height:12px;background:#fff;border-radius:50%}',
+      '.nnk-session-choice input[role=switch]:checked:before{transform:translateX(14px)}',
+      '.nnk-session-choice input[role=switch]:focus-visible{outline:2px solid var(--nnp-blue,#3474bc);outline-offset:2px}'
     ].join('\n');
     if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css="dsh-noname-kit/ui"]') === null) {
       var tag = document.createElement('style');
@@ -757,6 +766,11 @@ window.__ModuleLoader__.load({
       } : {}));
       // pickedSkills = [{ id, name, note }]:勾选的技能 + 用户当场写的修改内容
       var form = state[0], setForm = state[1];
+      var sessionChoiceKey = 'dsh-noname-kit.newTaskSession';
+      var sessionChoice = React.useState(function () {
+        try { return localStorage.getItem(sessionChoiceKey) === '1' } catch (error) { return false }
+      });
+      var submitting = React.useRef(false);
       var skillViewState = React.useState({ ids: [1], serial: 1, folded: {} });
       var skillView = skillViewState[0], setSkillView = skillViewState[1];
       var appearanceState = React.useState(function () { return typeof appearanceBus === 'undefined' ? 'classic' : appearanceBus.value });
@@ -833,24 +847,31 @@ window.__ModuleLoader__.load({
         });
       }
 
-      // 登记处的 ID 全局唯一。输入时本地匹配，不能等到选包或归档返回才提示。
+      // 表单切到后台时仍保留草稿。工作台刷新任务后复用它刚读到的列表。
+      var lastTasks = React.useRef(props.taskRecords);
       React.useEffect(function () {
+        var refreshed = props.taskRecords !== lastTasks.current;
+        lastTasks.current = props.taskRecords;
         if (!needTaskIds) { setRegistry(null); return }
         var active = true;
-        readIdSource('/noname-kit-api/tasks').then(function (body) {
+        var source = refreshed && props.taskRecords
+          ? Promise.resolve({ tasks: props.taskRecords })
+          : readIdSource('/noname-kit-api/tasks');
+        source.then(function (body) {
           if (!Array.isArray(body.tasks)) throw new Error('任务列表读取失败');
-          var items = body.tasks.map(function (t) { return { id: t.id, folder: t.folder, state: t.status === 'done' ? '已完成' : '进行中' } });
+          var items = body.tasks.map(function (t) { return { id: t.id, folder: t.folder, status: t.status } });
           if (active) setRegistry({ items: items });
         }).catch(function () {
           if (active) setRegistry({ items: [], failed: true });
         });
         return function () { active = false };
-      }, [needTaskIds, idRevision[0]]);
+      }, [needTaskIds, idRevision[0], props.taskRecords]);
 
       // 从登记处删除的任务仍可留在本包归档。切包或切换模式时作废上一次请求。
       React.useEffect(function () {
         if (!selectedFolder) return;
         var active = true;
+        if (form.archiveIds) patch({ archiveIds: null, archiveFailed: false });
         readIdSource('/noname-kit-api/history?folder=' + encodeURIComponent(selectedFolder)).then(function (body) {
           if (!body.history || !Array.isArray(body.history.tasks)) throw new Error('归档读取失败');
           var ids = body.history.tasks.map(function (t) { return t.taskId }).filter(Boolean);
@@ -859,10 +880,15 @@ window.__ModuleLoader__.load({
           if (active) patch({ archiveIds: [], archiveFailed: true, notes: [] });
         });
         return function () { active = false };
-      }, [selectedFolder, idRevision[0]]);
+      }, [selectedFolder, idRevision[0], props.taskRecords]);
 
       var registered = registry ? registry.items : [];
-      var usedIds = registered.filter(function (t) { return t.folder === selectedFolder });
+      var usedIds = [], openCount = 0;
+      registered.forEach(function (task) {
+        if (task.folder !== selectedFolder) return;
+        if (task.status !== 'done') openCount += 1;
+        usedIds.push({ id: task.id, state: task.status === 'done' ? '已完成' : '进行中' });
+      });
       var localIds = new Set(usedIds.map(function (t) { return t.id }));
       (form.archiveIds || []).forEach(function (id) {
         if (!localIds.has(id)) { localIds.add(id); usedIds.push({ id: id, state: '已归档' }) }
@@ -905,17 +931,23 @@ window.__ModuleLoader__.load({
         patch(Object.assign({ entryId: id, err: '' }, mechanicFields(item)));
       }
 
-      var genTaskId = function (folder, avoid) {
-        avoid = avoid || [];
+      // 总数与序号可以不同。预览和提交都要跳过全局登记及本包归档占用的 ID。
+      function nextTaskId(folder, tasks, archived) {
+        var n = 1, used = new Set(archived);
+        tasks.forEach(function (task) {
+          if (task.folder === folder) n += 1;
+          used.add(task.id);
+        });
+        var id = folder + '-' + String(n).padStart(2, '0');
+        while (used.has(id)) { n += 1; id = folder + '-' + String(n).padStart(2, '0') }
+        return id;
+      }
+
+      function genTaskId(folder, archived) {
         return fetch('/noname-kit-api/tasks').then(function (r) { return r.json() }).then(function (body) {
-          var n = (body.tasks || []).filter(function (t) { return t.folder === folder }).length + 1;
-          var used = new Set(avoid);
-          (body.tasks || []).forEach(function (t) { used.add(t.id) });
-          var cand = folder + '-' + String(n).padStart(2, '0');
-          while (used.has(cand)) { n += 1; cand = folder + '-' + String(n).padStart(2, '0') }
-          return cand;
+          return nextTaskId(folder, body.tasks || [], archived);
         }, function () { return folder + '-' + Date.now().toString().slice(-4) });
-      };
+      }
 
       var loadExtensionFolders = function () {
         patch({ extLoading: true, extError: '' });
@@ -1117,7 +1149,7 @@ window.__ModuleLoader__.load({
       }; };
 
       var submit = function () {
-        if (checkingIds || idConflict || form.busy) return;
+        if (checkingIds || idConflict || form.busy || submitting.current) return;
         var isEdit = form.mode === 'edit';
         var editingExisting = isEdit && form.goal === 'edit';
         var isMode = form.type === 'mode';
@@ -1187,9 +1219,10 @@ window.__ModuleLoader__.load({
           if (!/\.(mp4|webm|m4v|mov|ogv)$/i.test(portraitVideo)) { errSet('动态立绘视频支持 MP4、WebM、M4V、MOV、OGV，请填写视频文件路径'); return }
         }
         var dispatch;
-        try { dispatch = props.prepareDispatch() } catch (error) { errSet(error.message); return }
+        try { dispatch = props.prepareDispatch(sessionChoice[0]) } catch (error) { errSet(error.message); return }
         var registeredTaskId = '';
-        setForm(function (prev) { return Object.assign({}, prev, { busy: true, err: '' }) });
+        submitting.current = true;
+        setForm(function (prev) { return Object.assign({}, prev, { busy: true, err: '', notice: '' }) });
 
         var type = form.type;
         var newSkillRows = type === 'character' && (!editingExisting || form.addSkills)
@@ -1237,7 +1270,8 @@ window.__ModuleLoader__.load({
             registeredTaskId = taskId;
             if (props.onRegistered) props.onRegistered(taskId);
             setRegistry(function (prev) {
-              return prev && Object.assign({}, prev, { items: prev.items.concat([{ id: taskId, folder: form.folder.trim(), state: '进行中' }]) });
+              if (!prev || prev.items.some(function (task) { return task.id === taskId })) return prev;
+              return Object.assign({}, prev, { items: [{ id: taskId, folder: form.folder.trim(), status: 'open' }].concat(prev.items) });
             });
             return { taskId: taskId, pile: pile, gameDir: gameDir, gameDirPosix: gameDirPosix, generationOnly: reg.task && reg.task.generationOnly === true };
           });
@@ -1432,15 +1466,15 @@ window.__ModuleLoader__.load({
           if (generationOnly) {
             text += '\n本任务未配置有效的本机游戏目录。结合用户提供的参考或可核对的目标版本源码调研。确认后用 noname_write_extension 的手动方式按文件校验全文，交付完整源码、info.json 和素材放置清单。缺少目标引擎证据时说明具体兼容性限制。';
           }
-          return dispatch.send(text).then(function () {
-            setForm(function (prev) { return Object.assign({}, prev, { busy: false, reference: '', taskId: '' }) });
-            if (props.onSent) props.onSent(taskId);
+          return dispatch.send(text).then(function (result) {
+            setForm(function (prev) { return Object.assign({}, prev, { busy: false, reference: '', taskId: '', notice: result?.notice || '' }) });
+            if (props.onSent) props.onSent(taskId, sessionChoice[0]);
           });
         }).catch(function (error) {
           var detail = error && error.message || String(error);
           var message = registeredTaskId ? '任务「' + registeredTaskId + '」已登记，但未能发给 AI。' + detail : detail;
           setForm(function (prev) { return Object.assign({}, prev, { busy: false, err: message }) });
-        });
+        }).finally(function () { submitting.current = false });
       };
 
       var isEdit = form.mode === 'edit';
@@ -1569,7 +1603,9 @@ window.__ModuleLoader__.load({
         if (!usedIds.length) return !checkingIds && !idCheckError ? e('div', 'nnk-hint', '此包暂无任务记录') : null;
         if (!inProject) return e('div', 'nnk-hint', '已用任务ID: ' + usedIds.map(function (u) { return u.id + '(' + u.state + ')' }).join('、') + ' —— 新任务请避开这些');
         return h('details', { key: selectedFolder, className: 'nnp-used-ids' },
-          h('summary', null, '已用任务 ID ', e('span', 'nnp-tag', usedIds.length)),
+          h('summary', null, '已用任务 ID ', checkingIds || idCheckError ? null : [
+            h('span', { key: 'count', className: 'nnp-tag' }, '共 ' + usedIds.length + ' 个'), '，其中 ' + openCount + ' 个进行中'
+          ]),
           h('ul', null, usedIds.map(function (u) {
             return h('li', { key: u.id }, h('code', null, u.id), h('span', null, u.state));
           })));
@@ -1586,6 +1622,8 @@ window.__ModuleLoader__.load({
           typedId && checkingIds && !idConflict ? h('div', { className: 'nnk-hint', role: 'status' }, '正在核对任务 ID…') : null,
           idCheckError ? h('div', { className: 'nnk-hint', role: 'status' }, idCheckError + '读取失败，任务 ID 未完全核对。',
             h('button', { type: 'button', className: 'nnk-smallbtn', onClick: recheckIds }, '重新检查')) : null,
+          selectedFolder && !checkingIds && !idCheckError
+            ? e('div', 'nnk-hint nnk-id-preview', '留空预计生成「' + nextTaskId(selectedFolder, registered, form.archiveIds) + '」') : null,
           inProject ? taskHistory() : null),
         isEdit
           ? projectRow('nnp-task-pack',
@@ -1737,9 +1775,19 @@ window.__ModuleLoader__.load({
         textField('示例参考代码(你找到的想模仿的官方实现;可选)', form.reference, set('reference'), { code: true, placeholder: '粘贴官方技能代码,AI 会优先参考它的写法' }),
         ),
         h('div', { className: 'nnk-submit-area' },
-        form.err ? e('div', 'nnk-err', form.err) : null,
+        h('label', { className: 'nnk-session-choice' },
+          h('span', { className: 'nnk-switch' },
+            h('input', { type: 'checkbox', role: 'switch', 'aria-label': '提交时新建会话', checked: sessionChoice[0], disabled: form.busy,
+              onChange: function (ev) {
+                var checked = ev.target.checked;
+                sessionChoice[1](checked);
+                try { localStorage.setItem(sessionChoiceKey, checked ? '1' : '0') } catch (error) {}
+              } }), '提交时新建会话'),
+          h('span', { className: 'nnk-hint' }, sessionChoice[0]
+            ? '每次提交都在当前工作区新建独立的无名杀开发会话。' : '发送到当前会话，沿用已有上下文。')),
+        form.err ? e('div', 'nnk-err', form.err) : form.notice ? e('div', 'nnk-hint', form.notice) : null,
         h('button', { className: 'nnk-submit', disabled: form.busy || checkingIds || !!idConflict, onClick: submit },
-          form.busy ? '已发送…' : idConflict ? '请更换任务 ID' : checkingIds ? '正在核对任务 ID…' : '提交需求'),
+          form.busy ? '正在提交…' : idConflict ? '请更换任务 ID' : checkingIds ? '正在核对任务 ID…' : '提交需求'),
         e('div', 'nnk-hint', inProject
           ? 'AI 会逐项核对需求并列出清单，等你回复「确认」后再开始实现。'
           : '提交后，AI 会逐项核对，只询问会改变玩法的待定项，再给出完整的【需求理解确认】清单。你回复「确认」后才开始实现。')
@@ -1752,7 +1800,7 @@ window.__ModuleLoader__.load({
 
 
     // ── 历史面板 ────────────────────────────────────────────────
-    function HistoryPanel() {
+    function HistoryPanel(props) {
       var state = React.useState({ loading: true, extensions: [], detail: null, detailError: '', msg: '' });
       var data = state[0], setData = state[1];
       var detailRequest = React.useRef(0);
@@ -1818,13 +1866,13 @@ window.__ModuleLoader__.load({
         // 把详情放在列表上方，使长列表中的备份和注意点也能立即查看。
         data.detail ? (function () {
           var detail = data.detail, backups = detail.backups || [];
-          return h('div', { className: 'nnk-card nnk-history-detail', ref: function (el) {
+          return h('div', { key: props?.inside ? detail.folder : undefined, className: 'nnk-card nnk-history-detail', ref: function (el) {
             if (el && !el.__nnkScrolled) { el.__nnkScrolled = true; el.scrollIntoView({ behavior: motionPreference && motionPreference.matches ? 'instant' : 'smooth', block: 'nearest' }) }
           } },
             h('b', null, '备份与注意点: ' + detail.folder),
             backups.length ? [
               e('div', 'nnk-hint', '点击备份名把 extension.js 回滚到该时点(回滚前当前版会先自动备份):'),
-              h('div', {}, backups.map(function (b) {
+              h('div', { className: 'nnk-history-backups' }, backups.map(function (b) {
                 return h('button', { key: b, className: 'nnk-copy', style: { marginRight: '8px', marginBottom: '4px' }, onClick: function () { rollback(detail.folder, b) } }, '⏪ ' + b)
               }))
             ] : e('div', 'nnk-hint', '该包还没有备份——每次覆盖写入前都会自动生成一份。'),
@@ -1846,9 +1894,10 @@ window.__ModuleLoader__.load({
           e('b', null, '扩展总览'),
           data.extensions.length === 0 ? e('div', 'nnk-hint', '还没有记录:完成第一个任务后这里会出现历史。') : null,
           data.extensions.map(function (ext) {
-            return h('div', { key: ext.folder, className: 'nnk-taskrow' },
+            return h('div', { key: ext.folder, className: 'nnk-taskrow', 'data-selected': props?.inside && data.detail?.folder === ext.folder || undefined },
               h('div', { className: 'nnk-history-heading' },
                 h('b', null, ext.folder),
+                props?.projectFolder === ext.folder ? e('span', 'nnk-history-current', '当前项目') : null,
                 h('span', { className: 'nnk-badge', style: { marginLeft: '8px' } }, ext.error ? '历史不可读取' : ext.taskCount + ' 个任务'),
                 ext.error ? null : h('span', { className: 'nnk-badge' }, '累计 ' + ext.totalRounds + ' 轮'),
                 ext.backupCount ? h('span', { className: 'nnk-badge' }, ext.backupCount + ' 备份') : null
@@ -3463,9 +3512,10 @@ window.__ModuleLoader__.load({
           if (preset && preset.state === 'missing') setActive('settings')
         })
       }, [presetFlipDone]);
-      var prepareDispatch = function () {
+      var prepareDispatch = function (newSession) {
         var id = props.followCurrentSession ? readCurrentSessionId(props.sessions, props.uiSession) : sessionId;
-        return prepareTaskDispatch(props.sessions, id);
+        var dispatch = prepareTaskDispatch(props.sessions, id);
+        return newSession ? prepareNewTaskDispatch(props, id, dispatch) : dispatch;
       };
       if (phase === null) return e('div', 'nnk-hint', '正在检查插件配置…');
 
@@ -3618,6 +3668,59 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // 任务登记成功后才建会话。留在原工作区内，避免 DSH 的“新会话”入口复用已有的空白草稿。
+    function prepareNewTaskDispatch(host, sourceId, source) {
+      var sessions = host.sessions;
+      var navigation = host.taskNavigation?.();
+      if (typeof sessions.create !== 'function' || typeof sessions.using !== 'function' ||
+          typeof sessions.list?.getSnapshot !== 'function' || typeof navigation?.workspaces?.list?.getSnapshot !== 'function' ||
+          typeof navigation?.uiWorkspace?.openSession !== 'function') {
+        throw new Error('当前 DSH 不支持从工坊新建会话。可关闭「提交时新建会话」后发到当前会话。');
+      }
+      function workspaceId() {
+        var items = navigation.workspaces.list.getSnapshot()?.items || [];
+        return items.find(function (item) { return item.sessionIds?.includes(sourceId) })?.workspaceId;
+      }
+      var workspace = workspaceId();
+      if (!workspace) throw new Error('找不到当前会话所属的工作区，请打开工作区后再提交。');
+      function check() {
+        source.check();
+        if (readCurrentSessionId(sessions, host.uiSession) !== sourceId || workspaceId() !== workspace) {
+          throw new Error('提交期间会话或工作区已切换，请回到原会话。');
+        }
+      }
+      check();
+      return {
+        check: check,
+        send: async function (text) {
+          check();
+          var existing = new Set(Object.keys(sessions.list.getSnapshot()?.byId || {}));
+          var id = await sessions.create({ workspaceId: workspace, agentPreset: 'noname-dev' });
+          if (!id || id === sourceId || existing.has(id)) throw new Error('DSH 没有返回独立的新会话，已停止发送。');
+          return sessions.using(id, { source: 'nonameKitTask' }, async function (reference) {
+            check();
+            if (reference.sessionId !== id || !reference.binding || reference.binding !== sessions.binding(id) || reference.binding.session.getSnapshot?.()?.blank === false) {
+              throw new Error('新会话已变化或已有内容，已停止发送。');
+            }
+            await prepareTaskDispatch(sessions, id).send(text);
+            // 已收到发送回执，导航失败也不能诱导用户重复派单。
+            try {
+              check();
+              var reopen = host.layout && host.layout.panelInfo?.getSnapshot()?.activePanelId === panelKey;
+              navigation.uiWorkspace.openSession(id);
+              if (host.followCurrentSession) workshopBus.set(false);
+              if (reopen && projectSession(host) === id) {
+                host.taskChat = id;
+                host.layout.selectPanel(panelKey);
+              }
+            } catch (error) {
+              return { notice: '需求已发送到新会话，请从当前工作区的会话列表查看。' };
+            }
+          });
+        },
+      };
+    }
+
     // 两个入口可同时打开。只同步名称，避免刷新列表打断另一边正在输入的反馈。
     var taskNameListeners = new Set();
 
@@ -3625,7 +3728,7 @@ window.__ModuleLoader__.load({
     function TaskListContent(props) {
       var sessions = props && props.sessions;
       var uiSession = props && props.uiSession;
-      var data = React.useState({ list: [], loading: false, expanded: null, fbFor: null, issue: '', busy: false, err: '', msg: '', imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageBusy: false, imageErr: '' });
+      var data = React.useState({ list: [], loading: false, loadError: '', expanded: null, fbFor: null, issue: '', busy: false, err: '', msg: '', imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageBusy: false, imageErr: '' });
       var box = data[0], setBox = data[1];
       var imageRequest = React.useRef(null), audioRequest = React.useRef(false);
       var renameRequest = React.useRef(false);
@@ -3635,10 +3738,14 @@ window.__ModuleLoader__.load({
       var load = function () {
         var seq = ++listRequest.current;
         setD({ loading: true });
-        fetch('/noname-kit-api/tasks').then(function (r) { return r.json() }).then(function (body) {
-          if (seq === listRequest.current) setD({ loading: false, list: body.tasks || [] });
-        }, function () {
-          if (seq === listRequest.current) setD({ loading: false, err: '任务列表获取失败' });
+        fetch('/noname-kit-api/tasks').then(function (r) {
+          if (r.ok === false) throw new Error('任务列表获取失败');
+          return r.json();
+        }).then(function (body) {
+          if (!Array.isArray(body?.tasks)) throw new Error('任务列表格式错误');
+          if (seq === listRequest.current) setD({ loading: false, list: body.tasks, loadError: '' });
+        }).catch(function () {
+          if (seq === listRequest.current) setD({ loading: false, loadError: '任务列表获取失败' });
         });
       };
       React.useEffect(function () {
@@ -3903,12 +4010,12 @@ window.__ModuleLoader__.load({
           ),
           task.displayName ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, '任务 ID：' + task.id) : null,
           h('div', { className: 'nnk-taskmeta' }, e('span', 'nnk-ui-text', '📂 '), task.folder + ' · 返工 ' + task.rounds + ' 轮 · ' + fmt(task.updatedAt)),
-          task.imageFile ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, '📷 已交付图片: ' + task.imageFile) : null,
+          task.imageFile ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, e('span', 'nnk-ui-text', '📷 '), '已交付图片: ' + task.imageFile) : null,
           skills.length
             ? e('div', 'nnk-taskmeta nnk-ui-text', (isMechanicTask ? '机制确认进度: ' : isModeTask ? '规则确认进度: ' : '技能确认进度: ') + skills.filter(function (s) { return s.status === 'confirmed' }).length + '/' + skills.length + (isModeTask ? ' · 模式任务:不涉及图片' : (needsImage && !task.imageFile ? (task.target ? ' · 编辑任务:不涉及图片' : ' · 📷 缺图片(不登记图片不会自动完成)') : '')) + (audioNeed(task) ? ' · 🔊 缺配音(已登记的配音复制齐才会自动完成)' : ''))
             : null,
           h('div', { className: 'nnk-task-actions' },
-            h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: expanded ? null : task.id, fbFor: null, msg: '' }) } }, expanded ? '收起' : (isMechanicTask ? '展开机制' : skills.length ? '展开技能树' : '展开')),
+            h('button', { className: 'nnk-smallbtn', 'aria-expanded': expanded, onClick: function () { setD({ expanded: expanded ? null : task.id, fbFor: null, msg: '' }) } }, expanded ? '收起' : (isMechanicTask ? '展开机制' : skills.length ? '展开技能树' : '展开')),
             h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!box.renameBusy || box.renameFor === task.id, onClick: function () {
               setD({ renameFor: task.id, draftName: task.displayName || '', renameErr: '', err: '', msg: '' });
             } }, '重命名'),
@@ -3985,7 +4092,7 @@ window.__ModuleLoader__.load({
                 !isDoneSection && s.status !== 'confirmed' ? h('button', { className: 'nnk-smallbtn', onClick: function () { confirmSkill(task, s.name) } }, '✅ 确认无误') : null,
                 !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: task.id, fbFor: fbTarget && fbTarget.skill === s.name ? null : { id: task.id, skill: s.name }, issue: '', msg: '' }) } }, '🔁 反馈') : null
               ),
-              s.desc ? h('div', { className: 'nnk-hint', 'data-nnk-literal': true }, s.desc.slice(0, 100) + (s.desc.length > 100 ? '…' : '')) : null,
+              s.desc ? h('div', { className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true }, s.desc) : null,
               s.feedbacks && s.feedbacks.length ? s.feedbacks.map(function (f, j) {
                 return e('div', 'nnk-fbrow', '第' + (j + 1) + '轮: ' + (f.issue || '').slice(0, 80));
               }) : null
@@ -4009,11 +4116,15 @@ window.__ModuleLoader__.load({
         );
       };
 
+      var projectEmpty = props?.projectEmpty;
+      var empty = projectEmpty || e('div', 'nnk-hint', '没有进行中的任务。在工坊「🛠 任务」页创建一个吧。');
+      if (box.loadError || (projectEmpty && done.length)) empty = null;
       return h('div', { className: 'nnk-task-list' },
+        box.loadError ? e('div', 'nnk-err', box.loadError) : null,
         box.err ? e('div', 'nnk-err', box.err) : null,
         box.msg ? e('div', 'nnk-ok', box.msg) : null,
-        e('div', 'nnk-hint', '🔵 进行中 ' + open.length + ' 个 · ✅ 已完成 ' + done.length + ' 个'),
-        open.length ? h('div', {}, open.map(function (task) { return renderRow(task, false) })) : e('div', 'nnk-hint', '没有进行中的任务。在工坊「🛠 任务」页创建一个吧。'),
+        projectEmpty ? null : e('div', 'nnk-hint', '🔵 进行中 ' + open.length + ' 个 · ✅ 已完成 ' + done.length + ' 个'),
+        open.length ? h('div', {}, open.map(function (task) { return renderRow(task, false) })) : empty,
         done.length ? [
           e('div', 'nnk-label', '已完成'),
           h('div', {}, done.map(function (task) { return renderRow(task, true) }))
@@ -4185,7 +4296,7 @@ window.__ModuleLoader__.load({
       }, h(WorkshopIcon), isOpen ? '关闭工坊' : '工坊', attention ? h('span', { className: 'nnk-dot' }) : null);
     }
 
-    /** 工坊浮窗:初始屏/任意会话用浮层承载整个工坊页;任务发进当前会话。 */
+    /** 工坊浮窗跟随当前会话，提交时再确定接收任务的会话。 */
     function WorkshopPanelWindow(props) {
       var sessions = props && props.sessions;
       var uiSession = props && props.uiSession;
@@ -4232,7 +4343,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'nnk-panel-body' },
           sid
-            ? h(WorkshopView, { sessionId: sid, sessions: sessions, uiSession: uiSession, followCurrentSession: true })
+            ? h(WorkshopView, { sessionId: sid, sessions: sessions, uiSession: uiSession, taskNavigation: props.taskNavigation, followCurrentSession: true })
             : e('div', 'nnk-hint', '当前没有会话——先新建会话,再用工坊派任务。')
         )
       );
@@ -4270,6 +4381,7 @@ window.__ModuleLoader__.load({
             state[1](checked);
           } }), ' 用项目工作台打开工坊'),
         e('div', 'nnk-hint', '仅在无名杀开发模式下生效。关闭后，工坊按钮继续打开原来的浮窗。'),
+        props.shortcutHelp,
         !props.inside && projectSession(props) ? h('button', { type: 'button', className: 'nnk-smallbtn', onClick: function () { openProject(props) } }, '打开项目工作台') : null);
     }
     function ProjectChatView(props) {
@@ -4305,30 +4417,36 @@ window.__ModuleLoader__.load({
         }).catch(function (error) { if (current) problem[1](error.message) });
         return function () { current = false };
       }, [allowed, sid]);
+      React.useEffect(function () {
+        if (ready[0] && host.taskChat === sid) host.taskChat = null;
+      }, [sid, ready[0]]);
       if (!allowed) return null;
       if (!ready[0]) return h('div', { className: 'nnk-wrap' },
         problem[0] ? '工作台加载失败，' + problem[0] : '正在打开项目工作台…',
         h('button', { className:'nnk-smallbtn', onClick:exit }, '返回对话'));
-      function prepareDispatch() {
+      function prepareDispatch(newSession) {
         if (projectSession(host) !== sid) throw new Error('当前会话已切换，请重新选择任务。');
         var dispatch = prepareTaskDispatch(host.sessions, sid);
         function check() {
           if (projectSession(host) !== sid) throw new Error('当前会话已切换，请回到原会话。');
           dispatch.check();
         }
-        return { check:check, send:function (text) { check(); return dispatch.send(text) } };
+        var current = { check:check, send:function (text) { check(); return dispatch.send(text) } };
+        return newSession ? prepareNewTaskDispatch(host, sid, current) : current;
       }
       var chat = props.renderFactorySlot('conversation.content', {
         variant:'embedded', phase:'active', hero:false,
       }, { slots:{ views:ProjectChatView } });
-      return React.createElement(ready[0], { key:sid, sessionId:sid, host:host, chat:chat, onExit:exit, prepareDispatch:prepareDispatch });
+      return React.createElement(ready[0], { key:sid, sessionId:sid, host:host, chat:chat, startInChat:host.taskChat === sid, onExit:exit, prepareDispatch:prepareDispatch });
     }
-    function registerProject(ctx, slots, sessions, uiSession) {
+    function registerProject(ctx, slots, sessions, uiSession, taskNavigation) {
       if (typeof slots.registerFactory !== 'function' || typeof ctx.inject !== 'function') return;
       ctx.inject(['layout'], function (scope) {
         var layout = scope.get('layout');
         if (!layout?.selectPanel || !layout.panelInfo?.getSnapshot) return;
-        var host = { sessions:sessions, uiSession:uiSession, layout:layout };
+        var host = { sessions:sessions, uiSession:uiSession, layout:layout, taskNavigation:taskNavigation };
+        // 旧版 DSH 没有快捷键目录，工作台仍可使用原有按键。
+        try { host.shortcuts = scope.get('shortcuts') } catch (error) {}
         scope.slots.inject('main', function* () {
           yield scope.slots.register({
             name:'main', key:panelKey,
@@ -4354,7 +4472,10 @@ window.__ModuleLoader__.load({
       var uiSession = null;
       try { uiSession = ctx.get('uiSession') || null } catch (e) {}
 
-      registerProject(ctx, slots, sessions, uiSession);
+      function taskNavigation() {
+        return { workspaces:ctx.get('workspaces'), uiWorkspace:ctx.get('uiWorkspace') };
+      }
+      registerProject(ctx, slots, sessions, uiSession, taskNavigation);
 
       // 顶部页签(与官方"轨迹"同一插槽,order 排在后面)
       slots.inject('conversation.view', function () {
@@ -4369,7 +4490,7 @@ window.__ModuleLoader__.load({
           // 左侧留出边距，避免 DSH 的侧栏拖动手柄盖住工坊按钮。
           return React.createElement(AppearanceScope, null,
             React.createElement('div', { className: 'nnk-host-frame', style: { paddingLeft: '48px' } },
-              React.createElement(WorkshopView, Object.assign({}, props, { sessions: sessions, uiSession: uiSession }))));
+              React.createElement(WorkshopView, Object.assign({}, props, { sessions: sessions, uiSession: uiSession, taskNavigation: taskNavigation }))));
         });
       });
 
@@ -4405,7 +4526,7 @@ window.__ModuleLoader__.load({
       });
       ctx.slots.inject('shell.overlay', function () {
         return ctx.slots.register({ name: 'shell.overlay', id: 'noname-kit-workshop' }, function (props) {
-          return React.createElement(AppearanceScope, null, React.createElement(WorkshopPanelWindow, Object.assign({}, props, { sessions: sessions, uiSession: uiSession })));
+          return React.createElement(AppearanceScope, null, React.createElement(WorkshopPanelWindow, Object.assign({}, props, { sessions: sessions, uiSession: uiSession, taskNavigation: taskNavigation })));
         });
       });
     };

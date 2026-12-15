@@ -109,7 +109,7 @@ async function noLinks(target, assertNoLinkPath, allowMissing = false) {
 }
 // The renderer resolves ext: from extension/. Other relative assets may belong
 // to the game itself. Only probe references explicitly owned by this folder.
-function localImagePath(reference, folderName) {
+export function localImagePath(reference, folderName) {
   const match = /^(?:ext:|(?:\.\/)?extension\/)([^/]+)\/(.*)$/.exec(reference.split(/[?#]/, 1)[0])
   if (!match || !folderName) return null
   const owner = decodeURIComponent(match[1])
