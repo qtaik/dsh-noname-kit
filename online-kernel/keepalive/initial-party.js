@@ -5,6 +5,7 @@ import {sameScope} from './engine-binding.js';
 import {projectLobbyMembers} from './lobby-owner.js';
 import {transferPeerDisplay} from './transfer-display.js';
 const MODES=['identity','guozhan','versus','doudizhu','single'];
+const SEAT_CONTROLS=new Set(['party-accepted','document-ready','operation-failed','bind-round','bind-ready','seating-ready','seating-recheck','seating-confirmed']);
 const INITIAL_PHASES=['loading','awaiting-bind','seating','waiting'];
 const leaseKeys=['partySessionId','roundId','operationId'];
 const same=(a,b)=>!!a&&!!b&&leaseKeys.every(k=>a[k]===b[k]);
@@ -26,7 +27,7 @@ const signature=(s,p)=>{
 };
 export class InitialPartyCoordinator {
   constructor({sessions,engines,onEvent=()=>{},onState=()=>{},getLobbyState=()=>({roomCode:null}),getLocalIdentity=()=>({name:'',avatar:''}),onIdentity=()=>{}}){
-    Object.assign(this,{sessions,engines,onEvent,onState,getLobbyState,getLocalIdentity,onIdentity});this.role=null;this.round=null;this.operationGeneration=0;this.guestPeer=null;this.members=new Map();this.supportedPeers=new Set();this.capabilityTimers=new Map();this.requestTimer=null;this.closed=false;
+    Object.assign(this,{sessions,engines,onEvent,onState,getLobbyState,getLocalIdentity,onIdentity});this.role=null;this.round=null;this.operationGeneration=0;this.guestPeer=null;this.members=new Map();this.supportedPeers=new Set();this.retryPeers=new Set();this.capabilityTimers=new Map();this.requestTimer=null;this.closed=false;
     this.settlement=new RoundSettlement(this);this.room=new PluginRoom(this);this.next=new RoundContinuation(this);this.continuationCapable=new Set();this.roomCapable=new Set();
     this.identityRevision=0;this.identityVersions=new Map();this.identityPending=null;this.identityAcknowledged=0;
     this.guestApproval=null;this.guestApprovalSequence=0;this.guestRoundIds=new Set();this.guestOperationIds=new Set();
@@ -36,7 +37,11 @@ export class InitialPartyCoordinator {
   assert(round){if(!this.live(round))throw Error('旧局次操作已失效');if(round.continuationPeers?.some(peer=>!this.sessions.isLive(peer)))throw Error('原参加玩家的实际连接已终止，不能继续本次局次');}
   setRole(role){if(this.role&&this.role!==role)throw Error('当前保活连接不支持切换主客身份');this.role=role;}
   envelope(round,extra={}){return {protocol:'nnk-round/1',partySessionId:round?.partySessionId??null,roundId:round?.roundId??null,operationId:round?.operationId??null,requestId:crypto.randomUUID(),...extra};}
-  send(peer,type,round,extra={}){if(this.closed)throw Error('原联机会话已结束');return this.sessions.sendControl(peer,type,this.envelope(round,extra));}
+  send(peer,type,round,extra={}){
+    if(this.closed)throw Error('原联机会话已结束');
+    const seatAttempt=round&&SEAT_CONTROLS.has(type)&&(this.role==='host'?this.members.get(peer)?.seatAttempt:round.seatAttempt);
+    return this.sessions.sendControl(peer,type,this.envelope(round,seatAttempt?{...extra,seatAttempt}:extra));
+  }
   clearIdentityPending(){if(this.identityPending)clearTimeout(this.identityPending.timer);this.identityPending=null;}
   localIdentityChanged(requestId=crypto.randomUUID()){
     if(this.closed||!id(requestId))throw Error('Current identity update request required');
@@ -68,16 +73,21 @@ export class InitialPartyCoordinator {
     if(!peer||!this.sessions.isLive(peer)||d.protocol!=='nnk-round/1'||!id(d.requestId))return 'unregistered-or-invalid-round-control';
     if(['party-request','lobby-state'].includes(frame.type)&&d.roundCapabilities!==undefined&&(!Array.isArray(d.roundCapabilities)||d.roundCapabilities.length>8||!d.roundCapabilities.every(id)||new Set(d.roundCapabilities).size!==d.roundCapabilities.length))return 'invalid-round-capabilities';
     if(frame.type==='party-request')return this.role==='host'&&!this.sessions.wasEverEntered(peer)&&d.partySessionId===null&&d.roundId===null&&d.operationId===null&&identity(d.identity);
-    if(frame.type==='lobby-state')return this.role==='guest'&&peer===this.guestPeer&&leaseKeys.every(k=>d[k]===null)&&(d.roomCode===null||typeof d.roomCode==='string'&&/^[A-HJ-NP-Z2-9]{6}$/.test(d.roomCode))&&identity(d.hostIdentity)&&MODES.includes(d.mode)&&(d.nextMode===undefined||MODES.includes(d.nextMode))&&(d.caps===undefined||d.caps&&MODES.every(mode=>Number.isSafeInteger(d.caps[mode])&&d.caps[mode]>=2&&d.caps[mode]<=64))&&(d.capacity===null||Number.isSafeInteger(d.capacity)&&d.capacity>=2&&d.capacity<=64)&&Array.isArray(d.members)&&d.members.length<=64&&d.members.every(m=>m&&id(m.peerId)&&typeof m.name==='string'&&m.name.length<=12&&['host','guest'].includes(m.role)&&typeof m.entered==='boolean'&&typeof m.queued==='boolean')&&(d.targetPeerId===undefined||id(d.targetPeerId)&&d.members.some(m=>m.peerId===d.targetPeerId&&m.role==='guest'));
+    if(frame.type==='lobby-state')return this.role==='guest'&&peer===this.guestPeer&&(d.roomCodeAvailable===undefined||typeof d.roomCodeAvailable==='boolean')&&leaseKeys.every(k=>d[k]===null)&&(d.roomCode===null||typeof d.roomCode==='string'&&/^[A-HJ-NP-Z2-9]{6}$/.test(d.roomCode))&&identity(d.hostIdentity)&&MODES.includes(d.mode)&&(d.nextMode===undefined||MODES.includes(d.nextMode))&&(d.caps===undefined||d.caps&&MODES.every(mode=>Number.isSafeInteger(d.caps[mode])&&d.caps[mode]>=2&&d.caps[mode]<=64))&&(d.capacity===null||Number.isSafeInteger(d.capacity)&&d.capacity>=2&&d.capacity<=64)&&Array.isArray(d.members)&&d.members.length<=64&&d.members.every(m=>m&&id(m.peerId)&&typeof m.name==='string'&&m.name.length<=12&&['host','guest'].includes(m.role)&&typeof m.entered==='boolean'&&typeof m.queued==='boolean')&&(d.targetPeerId===undefined||id(d.targetPeerId)&&d.members.some(m=>m.peerId===d.targetPeerId&&m.role==='guest'));
     if(frame.type==='party-accepted'){
       if(!(this.role==='guest'&&peer===this.guestPeer&&this.sessions.getOwner(peer)===owner&&this.supportedPeers.has(peer)&&leaseKeys.every(k=>id(d[k]))&&id(d.targetPeerId)&&Number.isSafeInteger(d.slot)&&d.slot>=1&&MODES.includes(d.mode)))return false;
+      if(d.seatAttempt!==undefined&&!id(d.seatAttempt))return false;
       if(!r)return !this.guestRoundIds.has(d.roundId)&&!this.guestOperationIds.has(d.operationId);
-      if(same(r,d))return this.live(r)&&INITIAL_PHASES.includes(r.phase)&&d.targetPeerId===r.remotePeerToken&&d.mode===r.mode&&d.slot===r.slot;
+      if(this.sameSeatRetry(owner,frame,r))return !this.guestApproval;
+      if(same(r,d))return r.seatAttempt===d.seatAttempt&&this.live(r)&&INITIAL_PHASES.includes(r.phase)&&d.targetPeerId===r.remotePeerToken&&d.mode===r.mode&&d.slot===r.slot;
       const pending=this.guestApproval;
       if(pending)return this.pendingGuestApproval(pending,owner,d)&&!pending.cancelled&&d.targetPeerId===pending.data.targetPeerId&&d.mode===pending.data.mode&&d.slot===pending.data.slot;
       return this.freshGuestApproval(owner,frame,r);
     }
-    if(frame.type==='operation-failed'&&(this.pendingGuestApproval(this.guestApproval,owner,d)||this.next.pendingGuestLoad(owner,d)))return typeof d.error==='string'&&d.error.length>0&&d.error.length<=2000;
+    if(frame.type==='operation-failed'&&this.next.pendingGuestLoad(owner,d))return !d.seatAttempt&&typeof d.error==='string'&&d.error.length>0&&d.error.length<=2000;
+    const seatAttempt=this.role==='host'?m?.seatAttempt:this.guestApproval?.data?.seatAttempt??r?.seatAttempt;
+    if(seatAttempt!==d.seatAttempt||m&&['paused','releasing'].includes(m.phase))return false;
+    if(frame.type==='operation-failed'&&this.pendingGuestApproval(this.guestApproval,owner,d))return typeof d.error==='string'&&d.error.length>0&&d.error.length<=2000;
     if(!r||!same(r,d)||!this.live(r))return 'wrong-current-round-operation';
     if(frame.type==='operation-failed')return typeof d.error==='string'&&d.error.length>0&&d.error.length<=2000&&((this.role==='host'&&(!!m||r.continuationPeers?.includes(peer)))||(this.role==='guest'&&peer===this.guestPeer));
     if(frame.type==='document-ready')return this.role==='host'&&!!m&&['accepted','awaiting-bind-ready','seating'].includes(m.phase)&&d.targetPeerId===peer&&Number.isSafeInteger(d.documentGeneration)&&d.documentGeneration>0&&(!d.engineScope||engineScope(d.engineScope,r,d.documentGeneration))&&(!m.engineScope||sameScope(d.engineScope,m.engineScope));
@@ -97,7 +107,7 @@ export class InitialPartyCoordinator {
       if(this.guestPeer&&this.guestPeer!==peer)throw Error('Guest already has an actual Host connection');this.guestPeer=peer;
       let attempts=0;if(this.requestTimer!==null)clearInterval(this.requestTimer);
       const request=()=>{if(this.round||!this.sessions.isLive(peer)){clearInterval(this.requestTimer);this.requestTimer=null;return;}
-        if(++attempts>20){clearInterval(this.requestTimer);this.requestTimer=null;if(!this.supportedPeers.has(peer)){this.onEvent('error',{message:'对端未确认本局控制协议，本次连接不支持保活续局。'});this.sessions.getOwner(peer).stopTransport('round-protocol-not-supported');}else this.onEvent('info',{message:'网络已连接，房主尚未选择本次入座；可留在大厅等待。'});return;}this.send(peer,'party-request',null,{identity:this.getLocalIdentity(),roundCapabilities:['nnk-settle/1','nnk-next/1','nnk-room/1',...(this.lobbyManifest?['nnk-lobby-manifest/1']:[]),...(this.lobbyTransfer?['nnk-transfer/2']:[])]});};
+        if(++attempts>20){clearInterval(this.requestTimer);this.requestTimer=null;if(!this.supportedPeers.has(peer)){this.onEvent('error',{message:'对端未确认本局控制协议，本次连接不支持保活续局。'});this.sessions.getOwner(peer).stopTransport('round-protocol-not-supported');}else this.onEvent('info',{message:'网络已连接，房主尚未选择本次入座；可留在大厅等待。'});return;}this.send(peer,'party-request',null,{identity:this.getLocalIdentity(),roundCapabilities:['nnk-seat-retry/1','nnk-settle/1','nnk-next/1','nnk-room/1',...(this.lobbyManifest?['nnk-lobby-manifest/1']:[]),...(this.lobbyTransfer?['nnk-transfer/2']:[])]});};
       request();this.requestTimer=setInterval(request,500);
     }
     this.publishState();
@@ -105,14 +115,89 @@ export class InitialPartyCoordinator {
   publishLobby(peer){
     const lobby=this.getLobbyState(),hostIdentity=this.getLocalIdentity(),mode=this.room.available()?lobby.roomMode||this.round.mode:this.round?.mode||lobby.roomMode||'identity';
     const view=lobby.memberState||projectLobbyMembers({mode,nextMode:lobby.roomMode||mode,hostIdentity,hostEntered:(this.engines.current?.status?.seats||[]).some(seat=>seat.playerid==='1'&&!seat.unselectable),records:this.sessions.snapshot(),capacity:this.engines.current?.status?.capacity||this.room.receipt?.plans[mode]?.capacity,selectedPeers:this.round?(this.room.available()?this.room.receipt.peers:[...this.members.keys()]):null,roomCode:lobby.roomCode??null});
-    this.send(peer,'lobby-state',null,{roomCode:view.roomCode,hostIdentity,roundCapabilities:['nnk-settle/1','nnk-next/1','nnk-room/1',...(this.lobbyManifest?['nnk-lobby-manifest/1']:[]),...(this.lobbyTransfer?['nnk-transfer/2']:[])],targetPeerId:peer,mode:view.mode,nextMode:view.nextMode,members:view.list,capacity:view.capacity,caps:view.caps});
+    this.send(peer,'lobby-state',null,{roomCode:view.roomCode,roomCodeAvailable:lobby.roomCodeAvailable,hostIdentity,roundCapabilities:['nnk-settle/1','nnk-next/1','nnk-room/1',...(this.lobbyManifest?['nnk-lobby-manifest/1']:[]),...(this.lobbyTransfer?['nnk-transfer/2']:[])],targetPeerId:peer,mode:view.mode,nextMode:view.nextMode,members:view.list,capacity:view.capacity,caps:view.caps});
   }
   assertFilesIdle(){if(this.lobbyTransfer&&!this.lobbyTransfer.canStart())throw Error('请先完成或取消当前补传；文件更新后须重启游戏再载入。');}
+  // 首次入座前可以保留其他人的连接。续局名单和已经创建的原生客户端不能单独替换。
+  initialWaiting(r,m){
+    return this.role==='host'&&this.live(r)&&!r.continuationPeers&&r.phase==='waiting'&&
+      m&&this.members.get(m.peerId)===m&&this.engines.current?.status?.waiting===true&&!this.sessions.isEntered(m.peerId);
+  }
+  armSeat(r,m){
+    clearTimeout(m.timer);
+    m.startedAt=Date.now();
+    m.slow=false;
+    const timeout=()=>{
+      if(!this.live(r)||this.members.get(m.peerId)!==m||m.phase==='entered')return;
+      if(this.initialWaiting(r,m)&&!m.slow){
+        m.slow=true;
+        m.timer=setTimeout(timeout,30000);
+        this.publishState();
+        if(m.phase==='seating'&&m.documentGeneration) {
+          try{this.send(m.peerId,'seating-recheck',r,{reason:'seat-list-changed',guestDocumentGeneration:m.documentGeneration,hostDocumentGeneration:this.engines.current.scope.documentGeneration});}
+          catch(error){this.fail(r,error);}
+        }
+        return;
+      }
+      if(this.pauseSeat(r,m,'游戏窗口载入超时',true))return;
+      this.fail(r,Error(transferPeerDisplay(this.sessions.get(m.peerId),'host').peerLabel+'入座确认超时'));
+    };
+    m.timer=setTimeout(timeout,30000);
+  }
+  pauseSeat(r,m,reason,notify=false){
+    if(!this.initialWaiting(r,m)||!['accepted','binding','awaiting-bind-ready'].includes(m.phase))return false;
+    // 开始绑定后，房主的文档世代可能已绑定到旧连接，只能释放名额再重新加入。
+    const canRetry=m.phase==='accepted'&&!!m.seatAttempt;
+    clearTimeout(m.timer);m.timer=null;m.phase='paused';m.slow=false;
+    const label=transferPeerDisplay(this.sessions.get(m.peerId),'host').peerLabel;
+    if(notify&&this.sessions.isLive(m.peerId)){
+      try{this.send(m.peerId,'operation-failed',r,{error:canRetry?'本机游戏窗口载入超时，请等待房主单独重试或退出后重新加入。':'本机游戏窗口连接超时，请退出房间后重新加入。'});}
+      catch(error){this.onEvent('operation-failure-notice-error',{error:String(error)});}
+    }
+    this.onEvent('error',{message:label+'载入暂停：'+String(reason).slice(0,300)+(canRetry?'。可单独重试。':'。请该玩家退出后重新加入。'),peerId:m.peerId,roundId:r.roundId});
+    this.publishState();return true;
+  }
+  retryPeer({peerId,operationId,seatAttempt}){
+    this.assertFilesIdle();
+    const r=this.round,m=this.members.get(peerId);
+    if(!this.initialWaiting(r,m)||m.phase!=='paused'||m.documentGeneration!==null||!m.seatAttempt||m.seatAttempt!==seatAttempt||
+      operationId!==r.operationId||!this.sessions.isLive(peerId)||!same(this.sessions.get(peerId)?.lease,r))
+      throw Error('该玩家或本次载入已变化，请刷新房间后再试。');
+    const previous=m.seatAttempt;
+    m.seatAttempt=crypto.randomUUID();m.phase='accepted';
+    try{this.send(peerId,'party-accepted',r,{targetPeerId:peerId,slot:m.slot,mode:r.mode});}
+    catch(error){m.seatAttempt=previous;m.phase='paused';throw error;}
+    this.armSeat(r,m);this.publishState();return {requested:true};
+  }
+  releaseDisconnected(r,peerId){
+    const m=this.members.get(peerId);
+    if(!this.initialWaiting(r,m)||!['accepted','paused','binding','awaiting-bind-ready'].includes(m.phase))return false;
+    const b=this.engines.current;
+    clearTimeout(m.timer);m.timer=null;m.phase='releasing';
+    Promise.resolve().then(()=>{
+      if(this.live(r)&&this.engines.current===b&&this.members.get(peerId)===m)
+        return this.engines.command('release-start-peer',{peerId},b);
+    }).then(async result=>{
+      if(!this.live(r)||this.engines.current!==b||this.members.get(peerId)!==m)return;
+      if(!result?.released||result.peerId!==peerId)throw Error('未确认释放待入座名额');
+      this.members.delete(peerId);
+      this.onEvent('info',{message:'一名客机载入前已离线，其他座位保持，可重新加入。'});
+      this.publishState();
+      if(this.promoteOperation?.round===r)await this.promoteOperation.promise;
+      if(this.live(r))await this.promote();
+    }).catch(error=>this.fail(r,error));
+    return true;
+  }
+  sameSeatRetry(owner,frame,r){
+    const d=frame.data;
+    return initialFailure(r)&&same(r,d)&&this.guestApprovalOwners.get(r)===owner&&id(r.seatAttempt)&&id(d.seatAttempt)&&
+      d.seatAttempt!==r.seatAttempt&&d.targetPeerId===r.remotePeerToken&&d.slot===r.slot&&d.mode===r.mode&&frame.seq>this.guestApprovalSequence;
+  }
   freshGuestApproval(owner,frame,r){const d=frame.data;return initialFailure(r)&&this.guestApprovalOwners.get(r)===owner&&d.partySessionId===r.partySessionId&&d.targetPeerId===r.remotePeerToken&&d.roundId!==r.roundId&&d.operationId!==r.operationId&&!this.guestRoundIds.has(d.roundId)&&!this.guestOperationIds.has(d.operationId)&&Number.isSafeInteger(frame.seq)&&frame.seq>this.guestApprovalSequence;}
   pendingGuestApproval(pending,owner,data){return !!pending&&this.guestApproval===pending&&this.round===pending.old&&pending.owner===owner&&this.guestPeer===pending.peer&&this.sessions.getOwner(pending.peer)===owner&&this.sessions.isLive(pending.peer)&&same(pending.data,data);}
   rememberGuestApproval(frame){this.guestRoundIds.add(frame.data.roundId);this.guestOperationIds.add(frame.data.operationId);this.guestApprovalSequence=Math.max(this.guestApprovalSequence,frame.seq||0);}
   async openGuestApproval(peer,owner,frame){
-    const d=frame.data,r={...Object.fromEntries(leaseKeys.map(k=>[k,d[k]])),operationGeneration:++this.operationGeneration,role:'guest',mode:d.mode,remotePeerToken:d.targetPeerId,slot:d.slot,phase:'loading',failed:false};
+    const d=frame.data,r={...Object.fromEntries(leaseKeys.map(k=>[k,d[k]])),operationGeneration:++this.operationGeneration,role:'guest',mode:d.mode,remotePeerToken:d.targetPeerId,slot:d.slot,seatAttempt:d.seatAttempt,phase:'loading',failed:false};
     this.guestApprovalOwners.set(r,owner);this.round=r;
     if(this.requestTimer!==null)clearInterval(this.requestTimer);this.requestTimer=null;this.sessions.bindEnrollment(peer,r);this.publishState();
     // Bind the approved identity before any file gate or engine work can fail.
@@ -168,8 +253,10 @@ export class InitialPartyCoordinator {
       if(!this.sessions.isLive(record.peerId)){
         await this.engines.command('release-start-peer',{peerId:record.peerId},b);this.assert(r);continue;
       }
-      const m={peerId:record.peerId,phase:'accepted',slot:this.members.size+1,documentGeneration:null,proof:null,timer:null};this.members.set(record.peerId,m);this.sessions.bindEnrollment(record.peerId,r);
-      m.timer=setTimeout(()=>{if(this.live(r)&&m.phase!=='entered')this.fail(r,Error('玩家新文档或入座确认超时'));},30000);
+      let slot=1;while([...this.members.values()].some(member=>member.slot===slot))slot++;
+      const seatAttempt=!r.continuationPeers&&this.retryPeers.has(record.peerId)?crypto.randomUUID():undefined;
+      const m={peerId:record.peerId,phase:'accepted',slot,seatAttempt,documentGeneration:null,proof:null,timer:null};
+      this.members.set(record.peerId,m);this.sessions.bindEnrollment(record.peerId,r);this.armSeat(r,m);
       this.send(record.peerId,'party-accepted',r,{targetPeerId:record.peerId,slot:m.slot,mode:r.mode});
     }
     for(const record of this.sessions.snapshot())this.publishLobby(record.peerId);this.publishState();
@@ -189,11 +276,11 @@ export class InitialPartyCoordinator {
     if(['next-proposal','next-prepare','next-ready','next-commit','next-cancel','next-retry'].includes(frame.type))return this.next.control(owner,frame);
     if(['settle-fence','settle-ack','round-settled'].includes(frame.type))return this.settlement.control(owner,frame);
     const peer=this.sessions.peerForActualOwner(owner),d=frame.data;let r=this.round;
-    if(frame.type==='party-request'){this.supportedPeers.add(peer);this.lobbyManifest?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-lobby-manifest/1')===true);this.lobbyTransfer?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-transfer/2')===true);if(d.roundCapabilities?.includes('nnk-settle/1')&&d.roundCapabilities.includes('nnk-next/1'))this.continuationCapable.add(peer);if(d.roundCapabilities?.includes('nnk-room/1'))this.roomCapable.add(peer);clearTimeout(this.capabilityTimers.get(peer));this.capabilityTimers.delete(peer);this.sessions.setIdentity(peer,owner,d.identity);this.onIdentity(peer);this.publishLobby(peer);const m=this.members.get(peer);if(m&&r)this.send(peer,'party-accepted',r,{targetPeerId:peer,slot:m.slot,mode:r.mode});else await this.promote();return;}
-    if(frame.type==='lobby-state'){this.supportedPeers.add(peer);this.lobbyManifest?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-lobby-manifest/1')===true);this.lobbyTransfer?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-transfer/2')===true);if(d.roundCapabilities?.includes('nnk-settle/1')&&d.roundCapabilities.includes('nnk-next/1'))this.continuationCapable.add(peer);if(d.roundCapabilities?.includes('nnk-room/1'))this.roomCapable.add(peer);this.sessions.setIdentity(peer,owner,d.hostIdentity);const capacity=d.capacity??projectLobbyMembers({mode:d.mode}).capacity;this.remoteLobby={roomCode:d.roomCode,mode:d.mode,nextMode:d.nextMode||d.mode,members:d.members,capacity,caps:d.caps,selfPeerId:d.targetPeerId||null};this.onIdentity(peer);this.onEvent('room_members',{list:d.members,mode:d.mode,nextMode:d.nextMode||d.mode,capacity,caps:d.caps,roomCode:d.roomCode,lobbyOpen:d.roomCode!==null});this.publishState();return;}
+    if(frame.type==='party-request'){if(d.roundCapabilities?.includes('nnk-seat-retry/1'))this.retryPeers.add(peer);this.supportedPeers.add(peer);this.lobbyManifest?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-lobby-manifest/1')===true);this.lobbyTransfer?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-transfer/2')===true);if(d.roundCapabilities?.includes('nnk-settle/1')&&d.roundCapabilities.includes('nnk-next/1'))this.continuationCapable.add(peer);if(d.roundCapabilities?.includes('nnk-room/1'))this.roomCapable.add(peer);clearTimeout(this.capabilityTimers.get(peer));this.capabilityTimers.delete(peer);this.sessions.setIdentity(peer,owner,d.identity);this.onIdentity(peer);this.publishLobby(peer);const m=this.members.get(peer);if(m&&r&&m.phase==='accepted')this.send(peer,'party-accepted',r,{targetPeerId:peer,slot:m.slot,mode:r.mode});else await this.promote();return;}
+    if(frame.type==='lobby-state'){this.supportedPeers.add(peer);this.lobbyManifest?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-lobby-manifest/1')===true);this.lobbyTransfer?.setPeerCapability(peer,d.roundCapabilities?.includes('nnk-transfer/2')===true);if(d.roundCapabilities?.includes('nnk-settle/1')&&d.roundCapabilities.includes('nnk-next/1'))this.continuationCapable.add(peer);if(d.roundCapabilities?.includes('nnk-room/1'))this.roomCapable.add(peer);this.sessions.setIdentity(peer,owner,d.hostIdentity);const capacity=d.capacity??projectLobbyMembers({mode:d.mode}).capacity;this.remoteLobby={roomCode:d.roomCode,roomCodeAvailable:d.roomCodeAvailable!==false,mode:d.mode,nextMode:d.nextMode||d.mode,members:d.members,capacity,caps:d.caps,selfPeerId:d.targetPeerId||null};this.onIdentity(peer);this.onEvent('room_members',{list:d.members,mode:d.mode,nextMode:d.nextMode||d.mode,capacity,caps:d.caps,roomCode:d.roomCode,lobbyOpen:d.roomCode!==null});this.publishState();return;}
     if(frame.type==='party-accepted'){
       if(this.validate(owner,frame)!==true)return false;
-      if(r&&same(r,d)){this.assertFilesIdle();if(this.engines.current?.status?.environmentProofReady&&['awaiting-bind','seating','waiting'].includes(r.phase))this.send(peer,'document-ready',r,{targetPeerId:r.remotePeerToken,documentGeneration:this.engines.current.scope.documentGeneration,engineScope:this.engines.current.scope});return;}
+      if(r&&same(r,d)&&!this.sameSeatRetry(owner,frame,r)){this.assertFilesIdle();if(this.engines.current?.status?.environmentProofReady&&['awaiting-bind','seating','waiting'].includes(r.phase))this.send(peer,'document-ready',r,{targetPeerId:r.remotePeerToken,documentGeneration:this.engines.current.scope.documentGeneration,engineScope:this.engines.current.scope});return;}
       if(this.guestApproval)return this.guestApproval.promise;
       this.rememberGuestApproval(frame);
       if(!r)return this.openGuestApproval(peer,owner,frame);
@@ -201,20 +288,25 @@ export class InitialPartyCoordinator {
       const pending={old:r,owner,peer,data:{...d},frame,cancelled:false,promise:null};this.guestApproval=pending;
       pending.promise=this.retryGuestApproval(pending);return pending.promise;
     }
+    if(frame.type==='operation-failed'&&this.validate(owner,frame)!==true)return false;
     if(frame.type==='operation-failed'&&this.pendingGuestApproval(this.guestApproval,owner,d)){
       this.guestApproval.cancelled=true;this.guestApproval=null;this.onEvent('error',{message:d.error,...Object.fromEntries(leaseKeys.map(k=>[k,d[k]]))});return;
     }
     if(frame.type==='operation-failed'&&this.next.pendingGuestLoad(owner,d)){if(this.validate(owner,frame)!==true)return false;this.next.failGuestLoad(owner,d);return;}
     this.assert(r);
     if(frame.type==='operation-failed'){
+      if(this.pauseSeat(r,this.members.get(peer),d.error))return;
       const message=this.role==='host'?transferPeerDisplay(this.sessions.get(peer),'host').peerLabel+(INITIAL_PHASES.includes(r.phase)?'载入未完成：':'本局已中断：')+d.error:d.error;
       this.fail(r,Error(message));return;
     }
     if(frame.type==='document-ready'){
       const m=this.members.get(peer),b=this.engines.current;
       if(m.documentGeneration!==null){if(m.documentGeneration!==d.documentGeneration)throw Error('同一入座操作的文档世代变化');this.sendBind(m,r,b);return;}
-      m.documentGeneration=d.documentGeneration;m.engineScope=d.engineScope?Object.freeze({...d.engineScope}):null;m.phase='binding';await this.engines.command('approve-peer',{peerId:peer},b);this.assert(r);
-      owner.attachEngine({roundId:r.roundId,documentGeneration:b.scope.documentGeneration},{remoteDocumentGeneration:m.documentGeneration});m.phase='awaiting-bind-ready';this.sendBind(m,r,b);return;
+      // 首次收到有效就绪回执后给入座留出时间，重复回执不能刷新期限。
+      if(m.slow&&this.initialWaiting(r,m))this.armSeat(r,m);
+      m.documentGeneration=d.documentGeneration;m.engineScope=d.engineScope?Object.freeze({...d.engineScope}):null;m.phase='binding';this.publishState();await this.engines.command('approve-peer',{peerId:peer},b);this.assert(r);
+      if(this.members.get(peer)!==m||m.phase!=='binding')return;
+      owner.attachEngine({roundId:r.roundId,documentGeneration:b.scope.documentGeneration},{remoteDocumentGeneration:m.documentGeneration});m.phase='awaiting-bind-ready';this.sendBind(m,r,b);this.publishState();return;
     }
     if(frame.type==='bind-round'){
       const b=this.engines.current;
@@ -265,7 +357,18 @@ export class InitialPartyCoordinator {
       this.send(peer,'seating-confirmed',r,{guestDocumentGeneration:m.documentGeneration,proof});this.onEvent('native-seated',{peerId:peer,...this.envelope(r),proof});this.publishState();
     }catch(error){this.fail(r,error);}
   }
-  failure(owner,error,frame){const r=this.round;if(r&&same(r,frame?.data)&&this.live(r))this.fail(r,error);else this.onEvent('retired-control-failure',{error:String(error),operationId:frame?.data?.operationId||null});}
+  failure(owner,error,frame){
+    const r=this.round,d=frame?.data;
+    let current=this.live(r)&&same(r,d);
+    if(current&&SEAT_CONTROLS.has(frame.type)){
+      if(this.role==='guest')current=owner===this.guestApprovalOwners.get(r)||!r.seatAttempt;
+      const m=this.role==='host'?this.members.get(this.sessions.peerForActualOwner(owner)):null;
+      if(this.role==='host'&&frame.type==='document-ready')current=!!m&&!['paused','releasing'].includes(m.phase);
+      if((this.role==='host'?m?.seatAttempt:r.seatAttempt)!==d.seatAttempt)current=false;
+    }
+    if(current)this.fail(r,error);
+    else this.onEvent('retired-control-failure',{error:String(error),operationId:d?.operationId||null});
+  }
   prepareNext(args){this.assertFilesIdle();return this.next.begin(args);}
   returnToPluginRoom(args){return this.room.begin(args);}
   cancelNextPreparation(reason){const next=this.next.cancel(reason);const room=this.room.abort(reason);return next||room;}
@@ -322,7 +425,7 @@ export class InitialPartyCoordinator {
     this.settlement=new RoundSettlement(this);this.room=new PluginRoom(this);this.next=new RoundContinuation(this);this.publishState();
   }
   publishState(){this.onState(this.snapshot());}
-  snapshot(){const r=this.round;return {role:this.role,round:r&&{...Object.fromEntries(['partySessionId','roundId','operationId','mode','phase','capacity','failed','failedPhase','error','settlementReady','settlementError','nextError'].map(k=>[k,r[k]??null])),initialRetryAllowed:initialFailure(r)},next:this.next.snapshot(),room:this.room.snapshot(),settlement:this.settlement.snapshot(),members:[...this.members.values()].map(m=>({peerId:m.peerId,phase:m.phase,slot:m.slot,documentGeneration:m.documentGeneration})),remoteLobby:this.remoteLobby||null};}
-  unregister(peer){this.lobbyManifest?.forgetPeer(peer);this.lobbyTransfer?.forgetPeer(peer).catch(()=>{});if(this.role==='guest'&&this.guestPeer===peer){this.guestPeer=null;this.remoteLobby=null;if(this.requestTimer!==null)clearInterval(this.requestTimer);this.requestTimer=null;}this.supportedPeers.delete(peer);this.continuationCapable.delete(peer);this.roomCapable.delete(peer);this.identityVersions.delete(peer);if(this.identityPending?.peer===peer)this.clearIdentityPending();clearTimeout(this.capabilityTimers.get(peer));this.capabilityTimers.delete(peer);}
-  dispose(){this.closed=true;this.clearIdentityPending();this.identityVersions.clear();clearTimeout(this.guestRoundTimer);this.guestRoundTimer=null;this.next.dispose();this.room.dispose();this.settlement.dispose();if(this.requestTimer!==null)clearInterval(this.requestTimer);this.requestTimer=null;for(const m of this.members.values())clearTimeout(m.timer);for(const timer of this.capabilityTimers.values())clearTimeout(timer);this.capabilityTimers.clear();this.supportedPeers.clear();this.continuationCapable.clear();this.roomCapable.clear();this.members.clear();}
+  snapshot(){const r=this.round;return {role:this.role,round:r&&{...Object.fromEntries(['partySessionId','roundId','operationId','mode','phase','capacity','failed','failedPhase','error','settlementReady','settlementError','nextError'].map(k=>[k,r[k]??null])),initialRetryAllowed:initialFailure(r)},next:this.next.snapshot(),room:this.room.snapshot(),settlement:this.settlement.snapshot(),members:[...this.members.values()].map(m=>({peerId:m.peerId,phase:m.phase,slot:m.slot,documentGeneration:m.documentGeneration,slow:!!m.slow&&m.phase!=='entered',retryAttempt:m.phase==='paused'&&m.documentGeneration===null?m.seatAttempt:null})),remoteLobby:this.remoteLobby||null};}
+  unregister(peer){this.lobbyManifest?.forgetPeer(peer);this.lobbyTransfer?.forgetPeer(peer).catch(()=>{});if(this.role==='guest'&&this.guestPeer===peer){this.guestPeer=null;this.remoteLobby=null;if(this.requestTimer!==null)clearInterval(this.requestTimer);this.requestTimer=null;}this.supportedPeers.delete(peer);this.retryPeers.delete(peer);this.continuationCapable.delete(peer);this.roomCapable.delete(peer);this.identityVersions.delete(peer);if(this.identityPending?.peer===peer)this.clearIdentityPending();clearTimeout(this.capabilityTimers.get(peer));this.capabilityTimers.delete(peer);}
+  dispose(){this.closed=true;this.clearIdentityPending();this.identityVersions.clear();clearTimeout(this.guestRoundTimer);this.guestRoundTimer=null;this.next.dispose();this.room.dispose();this.settlement.dispose();if(this.requestTimer!==null)clearInterval(this.requestTimer);this.requestTimer=null;for(const m of this.members.values())clearTimeout(m.timer);for(const timer of this.capabilityTimers.values())clearTimeout(timer);this.capabilityTimers.clear();this.supportedPeers.clear();this.retryPeers.clear();this.continuationCapable.clear();this.roomCapable.clear();this.members.clear();}
 }

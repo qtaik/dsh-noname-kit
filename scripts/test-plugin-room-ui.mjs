@@ -8,8 +8,8 @@ const room=src.slice(src.indexOf('function roomBrief()'),src.indexOf('      func
 const factory=new Function('bridge','evs','isRoomHost','roomMode','onlineRound','onlineNext','onlineRoom','roomCode','MODE_MAX','ONLINE_MODES','SEAT_COLORS','h','e','sendCmd','setRoomMode','setRoomPopupOpen','setNote','copyText','leaveRoom','renderInviteCard','ModalFrame','roomOpenerRef','onlineScope','note','bridgeOnline','batchUi','setBatchUi','renderTransferLimit',support+batch+manifest+room+';return renderRoomModal();');
 const h=(tag,props,...children)=>({tag,props:props||{},children:children.flat(Infinity)}),e=(tag,className,...children)=>h(tag,{className},...children),nodes=x=>x&&typeof x==='object'?[x,...x.children.flatMap(nodes)]:[],text=x=>x&&typeof x==='object'?x.children.map(text).join(''):String(x||'');
 function render(phase,{host=true,code='ABCDEF',retry=false,selected='single',commands=[],note='',bridge={}}={}){
- const selection=[],modes=[{id:'single',name:'对决'},{id:'identity',name:'身份'}],caps={single:2,identity:8},evs=[{type:'room_members',data:{list:[{name:'Host',role:'host',entered:false,queued:false},{name:'Guest',role:'guest',entered:false,queued:false}],mode:'single',nextMode:'single',capacity:2,caps}}];
- const tree=factory(bridge,evs,host,selected,{phase},{retryAvailable:retry},{complete:phase==='plugin-room'},code,caps,modes,['red'],h,e,(...args)=>commands.push(args),mode=>selection.push(mode),()=>{},()=>{},()=>{},()=>{},()=>null,()=>null,{current:null},'room-ui-test',note,true,{},()=>{},()=>null);
+ const selection=[],modes=[{id:'single',name:'对决'},{id:'identity',name:'身份'}],caps={single:2,identity:8},evs=[{type:'room_members',data:{list:[{name:'Host',role:'host',entered:false,queued:false},{peerId:'guest',name:'Guest',role:'guest',entered:false,queued:false}],mode:'single',nextMode:'single',capacity:2,caps}}];
+ const tree=factory(bridge,evs,host,selected,{...bridge.state?.round,phase},{retryAvailable:retry},{complete:phase==='plugin-room'},code,caps,modes,['red'],h,e,(...args)=>commands.push(args),mode=>selection.push(mode),()=>{},()=>{},()=>{},()=>{},()=>null,()=>null,{current:null},'room-ui-test',note,true,{},()=>{},()=>null);
  return {tree,commands,selection,all:nodes(tree)};
 }
 let count=0;function test(name,fn){fn();count++;console.log('  ✓ '+name);}
@@ -19,6 +19,20 @@ test('Guest sees waiting guidance without a mode selector or load button',()=>{c
 test('Both room roles can request read-only package health before loading',()=>{for(const host of [true,false]){const f=render('plugin-room',{host}),button=f.all.find(n=>n.tag==='button'&&text(n)==='重新体检');assert.ok(button);assert.equal(!!button.props.disabled,false);button.props.onClick();assert.deepEqual(f.commands,[['manifest_recheck',{}]]);assert.equal(f.all.some(n=>n.tag==='button'&&text(n).includes('重置隔离')),false);assert.equal(f.all.some(n=>n.tag==='input'&&n.props.type==='checkbox'),false);}});
 test('A dissolved public lobby can still display its preserved original-connection plugin room',()=>{const f=render('plugin-room',{code:null});assert.match(text(f.tree),/原连接房间/);assert.equal(f.all.some(n=>n.tag==='button'&&text(n)==='📋 复制'),false);assert.ok(f.all.some(n=>n.tag==='button'&&text(n).includes('载入到游戏')));});
 test('A failed load keeps explicit retry separate from the normal Load action',()=>{const f=render('failed',{retry:true}),load=f.all.find(n=>n.tag==='button'&&text(n).includes('载入到游戏')),retry=f.all.find(n=>n.tag==='button'&&text(n).includes('明确重试'));assert.equal(!!load.props.disabled,true);retry.props.onClick();assert.deepEqual(f.commands,[['retry_round',{}]]);});
+test('Only a host can retry a paused guest, using the exact operation and seat attempt',()=>{
+ const bridge={state:{round:{operationId:'op'},members:[{peerId:'guest',slot:1,phase:'paused',retryAttempt:'attempt'}]}};
+ const f=render('waiting',{bridge});
+ const button=f.all.find(n=>n.tag==='button'&&text(n)==='单独重试载入');
+ assert.ok(button);button.props.onClick();
+ assert.deepEqual(f.commands,[['retry_peer',{peerId:'guest',operationId:'op',seatAttempt:'attempt'}]]);
+ assert.equal(f.all.find(n=>n.tag==='button'&&text(n).includes('载入到游戏')).props.disabled,true);
+ assert.doesNotMatch(text(render('waiting',{bridge,host:false}).tree),/单独重试/);
+ assert.doesNotMatch(text(render('playing',{bridge}).tree),/单独重试/);
+ bridge.state.members[0].retryAttempt=null;
+ assert.match(text(render('waiting',{bridge}).tree),/退出房间后重新加入/);
+ bridge.state.members[0].phase='binding';bridge.state.members[0].slow=true;
+ assert.match(text(render('waiting',{bridge}).tree),/载入较慢/);
+});
 const leaveStart=src.indexOf('      function leaveRoom('),leaveCode=src.slice(leaveStart,src.indexOf('      /* 邀请码列表',leaveStart));
 const createLeave=new Function('roomBrief','window','sendCmd','setNote','setRoomPopupOpen',leaveCode+';return leaveRoom;');
 test('Ending either role warns about original connections and waits for kernel confirmation',()=>{for(const host of[true,false]){const commands=[],notes=[],closed=[],confirms=[],leave=createLeave(()=>({list:[{},{}]}),{confirm:message=>{confirms.push(message);return true;}},action=>commands.push(action),message=>notes.push(message),value=>closed.push(value));leave(host);assert.deepEqual(commands,['cancel']);assert.deepEqual(closed,[]);assert.match(notes[0],/正在退出.*等待内核确认/);assert.doesNotMatch(notes[0],/已退出|已解散/);assert.match(confirms[0],/结束当前联机会话/);assert.match(confirms[0],/原连接/);}});

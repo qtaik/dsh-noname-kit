@@ -2,6 +2,7 @@ import { opendir, lstat } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { assertNoLinkPath, extRootOf, safeFolderPath } from './write.js'
 import { readBoundedBytes, readBoundedUtf8, loadPackageSources, modeDefinitions, readGap, PACKAGE_READ_LIMITS } from './package-read.js'
+import { simulatePackage, simulationSettings, combineRegistrations } from './project-simulation.js'
 import { sourceModel } from './module-parser.js'
 import { localImagePath } from './card-checks.js'
 import { mechanicsFromSources } from './mechanics.js'
@@ -10,11 +11,12 @@ import { indexHeroSources, heroLinks, heroSource } from './project-hero.js'
 
 const IMAGE = /\.(?:jpe?g|png|gif|webp)$/i
 const AUDIO = /\.(?:mp3|ogg|wav|m4a|aac|flac|opus)$/i
-const assets = ['image','images','audio','video','character','card']
+const assets = ['image','images','audio','video','character','card','assets']
 const groups = new Map(Object.entries({ wei: '魏', shu: '蜀', wu: '吴', qun: '群', jin: '晋', shen: '神', ye: '野', key: 'Key' }))
 // High-resolution portraits can exceed the parser's per-file limit.
 const maxImage = 64 * 1024 * 1024
 const mediaKey = s => process.platform === 'win32' ? s.toLowerCase() : s
+const mediaRoot = s => assets.includes(mediaKey(s))
 const validPart = s => s && s.length <= 255 && !/^[.]|[. ]$|[\\/:*?"<>|\x00-\x1f]/.test(s) && !/^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(s)
 const validFile = s => typeof s === 'string' && s.length <= 1024 && s.split('/').every(validPart)
 
@@ -32,7 +34,7 @@ function scalar(node) {
   if (node?.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked
 }
 // Bound both the expansion of repeated/cyclic constants and the resulting string.
-function staticValue(node, field) {
+function staticValue(node, field, portrait = false) {
   let budget = 128
   const maxLength = 2048
   function read(n, resolve) {
@@ -40,6 +42,15 @@ function staticValue(node, field) {
     if (n.type === 'Literal') {
       const v = scalar(n)
       return typeof v === 'string' && v.length > maxLength ? undefined : v
+    }
+    if (portrait && n.type === 'MemberExpression' && !n.computed && n.property.name === 'length') {
+      const value = resolve(n.object, read)
+      if (typeof value === 'string') return value.length
+    }
+    if (portrait && n.type === 'CallExpression' && n.callee.type === 'MemberExpression' &&
+        !n.callee.computed && n.callee.property.name === 'slice' && n.arguments.length === 1) {
+      const value = resolve(n.callee.object, read), start = resolve(n.arguments[0], read)
+      if (typeof value === 'string' && Number.isSafeInteger(start)) return value.slice(start)
     }
     if (n.type === 'BinaryExpression' && n.operator === '+') {
       const left = resolve(n.left, read)
@@ -103,7 +114,7 @@ function mechanicCalls(node) {
   return [...refs]
 }
 
-function describe({kind, id, file, start, end, value, field}) {
+function describe({kind, id, file, start, end, value, field, portrait}) {
   if (!value || !isEntryId(id)) return
   const row = { kind, id, file, start, end }
   const raw = (k, index) => value.type === 'ArrayExpression' ? value.elements[index] : fieldAt(value, k)
@@ -133,6 +144,7 @@ function describe({kind, id, file, start, end, value, field}) {
   row.customImage = !!img
   if (kind==='card') {
     row.type = str('type')
+    if (ref===true) row.assetImage = true
     const alias = raw('cardimage')
     if (alias) {
       const target = staticValue(alias,field)
@@ -148,9 +160,16 @@ function describe({kind, id, file, start, end, value, field}) {
   if (!img || ref === '') {
     const extra = raw('trashBin', 4)
     const tags = field(extra, (list, owner) => list.elements?.map(n => staticValue(n, owner)))
-    row.img = tags?.find(t => /^(ext:|db:|character:|extension\/)/.test(t)) || ''
+    const tag = tags?.find(t => /^(img:|ext:|db:|mode:|character:|extension\/)/.test(t))
+    row.img = tag?.replace(/^img:/, '') || ''
     // An unresolved tag may point outside this package. Don't substitute a namesake.
-    if (row.img || tags?.includes(undefined) || (extra && !tags && extra.type !== 'Literal')) row.customImage = true
+    if (tag || tags?.includes(undefined) || (extra && !tags && extra.type !== 'Literal')) row.customImage = true
+  }
+  if (!row.customImage && portrait) {
+    const ref = portrait.image && staticValue(portrait.image, portrait.field, true)
+    row.img = typeof ref === 'string' ? ref : ''
+    row.customImage = true
+    if (row.img.includes('/*/')) row.styleImage = true
   }
   return row
 }
@@ -159,7 +178,11 @@ async function mediaIndex(root, coverage) {
   const found = new Map(), incomplete = new Set()
   let count = 0
   async function visit(rel, depth) {
-    if (depth > 6) throw new Error('素材目录层数超出扫描范围。')
+    if (depth > 6) {
+      incomplete.add(rel.split('/')[0])
+      readGap(coverage,'media-incomplete',rel,'素材目录层数超出扫描范围。')
+      return
+    }
     const dir = join(root,rel)
     assertNoLinkPath(dir)
     const iter = await opendir(dir)
@@ -168,7 +191,7 @@ async function mediaIndex(root, coverage) {
       if (!validPart(ent.name) || ent.name === 'backup') continue
       const file = posix.join(rel,ent.name)
       if (ent.isSymbolicLink()) { incomplete.add(rel.split('/')[0]); readGap(coverage,'media-link',file,'跳过目录链接或符号链接。'); continue }
-      if (ent.isDirectory() && (rel || assets.includes(ent.name))) await visit(file,depth+1)
+      if (ent.isDirectory() && (rel || mediaRoot(ent.name))) await visit(file,depth+1)
       if (!ent.isFile() || !validFile(file) || !(IMAGE.test(file) || AUDIO.test(file) || /\.(?:mp4|webm|m4v|mov|ogv)$/i.test(file))) continue
       found.set(mediaKey(file),file)
     }
@@ -177,9 +200,10 @@ async function mediaIndex(root, coverage) {
   catch (error) { incomplete.add(''); readGap(coverage,'media-incomplete','',error.message) }
   return {found, incomplete}
 }
-function pictureCandidates(row, folder) {
+function pictureCandidates(row, folder, variants) {
   if (!row) return []
-  const ref = row.img.replaceAll('\\','/')
+  const ref = row.img.trim().replaceAll('\\','/')
+  if (row.kind === 'character' && /^image\/mode\/[^/]+\/character\//.test(ref)) return []
   let path = ref
   if (row.kind==='card' && /^(?:ext:|(?:\.\/)?extension\/)/.test(ref)) {
     try { path = localImagePath(ref,folder) } catch { return [] }
@@ -187,16 +211,35 @@ function pictureCandidates(row, folder) {
     const prefix = ['ext:'+folder+'/', 'extension/'+folder+'/'].find(p => ref.startsWith(p))
     if (prefix) path = ref.slice(prefix.length)
   }
-  if (path && validFile(path) && IMAGE.test(path) && (!path.includes('/') || assets.includes(path.split('/')[0]))) return [path]
+  if (row.styleImage) {
+    const match = variants.get(mediaKey(path))
+    return match ? [match] : []
+  }
+  if (path && validFile(path) && IMAGE.test(path) && (!path.includes('/') || mediaRoot(path.split('/')[0]))) {
+    if (path !== ref || path.includes('/')) return [path]
+    return [path,'assets/'+row.kind+'/'+path,variants.get(mediaKey('assets/'+row.kind+'/*/'+path))].filter(Boolean)
+  }
+  if (row.assetImage) return ['assets/card/'+row.id+'.png']
   if (row.customImage) return []
   const candidates = row.defaultImage ? [row.defaultImage] : []
-  for (const dir of ['image/', 'image/'+row.kind+'/', row.kind+'/', 'images/', '']) {
+  for (const dir of ['image/', 'image/'+row.kind+'/', row.kind+'/', 'images/', '', 'assets/'+row.kind+'/']) {
     for (const ext of ['jpg','png','webp','jpeg','gif']) candidates.push(dir+row.id+'.'+ext)
+  }
+  if (row.kind==='character') for (const ext of ['jpg','png','webp','jpeg','gif']) {
+    const match = variants.get(mediaKey('assets/character/*/'+row.id+'.'+ext))
+    if (match) candidates.push(match)
   }
   return candidates
 }
 function addMedia(entries, folder, media) {
   const { found, incomplete } = media, lookup = file => found.get(mediaKey(file))
+  // 只在当前包里按目录层级匹配一个可变样式目录。多个样式并存时不能替玩家选择。
+  const variants = new Map()
+  for (const [path,file] of found) {
+    if (!IMAGE.test(path) || !/^(?:assets|image|images)\/(?:character|card)\/[^/]+\/[^/]+$/.test(path)) continue
+    const key = path.replace(/\/[^/]+\/([^/]+)$/, '/*/$1')
+    variants.set(key,variants.has(key) ? null : file)
+  }
   const skills = new Map()
   for (const s of entries.filter(t => t.kind === 'skill')) {
     const audio = s.audio
@@ -225,9 +268,13 @@ function addMedia(entries, folder, media) {
   for (const h of entries.filter(t => ['character','card'].includes(t.kind))) {
     // 引擎先用 cardimage 选定牌，再读取目标牌的 image，不递归追溯别名。
     const owner = h.cardimage===undefined ? h : cards.get(h.cardimage)
-    const candidates = pictureCandidates(owner,folder)
+    const candidates = pictureCandidates(owner,folder,variants)
     h.picture = candidates.map(lookup).find(Boolean) || ''
-    h.art = h.picture ? 'ready' : !candidates.length || incomplete.size ? 'unknown' : 'missing'
+    const external = owner && /^image\/(?:character|card|mode)\//.test(owner.img.trim().replaceAll('\\','/'))
+    h.art = h.picture ? 'ready' : !candidates.length || incomplete.size || external || owner?.assetImage ? 'unknown' : 'missing'
+    if (external && !h.picture) h.artNote = '引用游戏图片，未在本包找到。'
+    else if (owner?.styleImage) h.artNote = h.picture ? '按包内唯一匹配的样式预览，游戏内以实际设置为准。' : '图片样式取决于游戏设置，无法唯一确定。'
+    else if (h.art === 'unknown' && /^https?:\/\//i.test(owner?.img.trim())) h.artNote = '引用网络图片，离线扫描未下载。'
     const states = h.skills.map(id=>skills.get(id)?.voice || 'unknown')
     h.voice = states.includes('missing') ? 'missing' : h.dynamic || states.includes('unknown') ? 'unknown'
       : !states.length ? (h.kind === 'character' ? 'noSkills' : 'unknown')
@@ -245,10 +292,31 @@ function lineCounter(code) {
   }
 }
 
-export async function readProject(dir, folder) {
+let simulating=false
+export async function simulateProject(dir,folder,request,signal){
+  const settings=simulationSettings(request)
+  if(simulating)throw Error('已有扩展正在模拟加载，请稍后再试。')
+  simulating=true
+  try {return await buildProject(dir,folder,settings,signal)}
+  finally {simulating=false}
+}
+
+export async function readProject(dir,folder){
+  return buildProject(dir,folder)
+}
+
+async function buildProject(dir, folder, settings, signal) {
   const root = await folderRoot(dir,folder)
   const {modules,coverage} = await loadPackageSources(root)
+  let registration
+  if(settings){
+    if(settings.snapshot!==coverage.snapshot)throw Error('扩展源码已经变化，请刷新项目后再模拟。')
+    if(coverage.gaps.length)throw Error('未能完整读取扩展源码，暂时无法模拟。')
+    registration=await simulatePackage(dir,root,folder,modules,settings,signal)
+    signal?.throwIfAborted()
+  }
   const warnings = [], rows = [], labels = new Map(), descriptions = new Map(), details = new Map()
+  const groupFallbacks = new Map()
   const nestedCards = new Map()
   const entry = modules.has('extension.js') ? 'extension.js' : modules.keys().next().value
   const model = entry && sourceModel(modules.get(entry), {
@@ -260,6 +328,10 @@ export async function readProject(dir, folder) {
       const name = data.cardText?.get(row.id)
       if (name) nestedCards.set(row.id,{name,description:data.cardText.get(row.id+'_info')})
       if (row.kind==='character' || row.kind==='skill') details.set(row,heroLinks(data,{scalar,fieldAt,propKey}))
+    },
+    projectGroupFallback(id, value) {
+      const name = text(value)
+      groupFallbacks.set(id, groupFallbacks.has(id) && groupFallbacks.get(id) !== name ? '' : name)
     },
     projectGroup(id, short, full, config, field) {
       const badge = text(staticValue(short, field)), name = text(staticValue(full, field)) || badge
@@ -297,7 +369,8 @@ export async function readProject(dir, folder) {
     row.line = lines.get(row.file)?.(row.start) || 1
     if (row.group) {
       const group = labels.get(row.group)
-      row.faction = group?.name || groups.get(row.group) || text(model.displayNames.get(row.group)) || row.group
+      const label = model.displayNames.get(row.group) ?? groupFallbacks.get(row.group)
+      row.faction = group?.name || groups.get(row.group) || text(label) || row.group
       if (group?.badge) row.factionShort = group.badge
       if (group?.color) row.factionColor = group.color
     }
@@ -306,6 +379,27 @@ export async function readProject(dir, folder) {
   await indexHeroSources(root,modules,coverage.snapshot,entries,model?.tables,details)
   const media = await mediaIndex(root,coverage)
   addMedia(entries,folder,media)
+  let simulation
+  if(registration){
+    const previews=new Map(entries.filter(r=>r.picture).map(r=>[r,r.picture]))
+    simulation=combineRegistrations(entries,registration)
+    coverage.staticOnly=false
+    coverage.runtimeEvaluated=true
+    for(const row of entries){
+      delete row.artNote
+      if(row.group&&row.group===row.faction)row.faction=groups.get(row.group)||row.group
+    }
+    addMedia(entries,folder,media)
+    for(const [row,file] of previews){
+      if(!row.picture&&/^https?:\/\//i.test(row.img)){
+        row.picture=file
+        row.artNote='模拟引用网络图片，未下载。此处仅预览静态扫描匹配的本地文件。'
+      }
+    }
+  }
+  if (!media.found.size && !media.incomplete.size && entries.some(r => r.art === 'missing')) {
+    warnings.push('本包未扫描到图片或音视频，请核对素材是否已安装到当前扩展目录。')
+  }
   const files = [...modules.keys()]
   let version = ''
   try {
@@ -318,7 +412,7 @@ export async function readProject(dir, folder) {
   if (!editable) warnings.push('目录名超出工坊写入支持范围，仅供浏览。')
   if (!entry) warnings.push('没有可读取的 JavaScript 文件。')
   if (entries.some(t=>t.ambiguous)) warnings.push('部分 ID 有多个来源，已停用这些条目的编辑入口。')
-  return {ok:true, folder, version, editable, entries, files, media:[...media.found.values()], mechanics:data.mechanics,
+  return {ok:true, folder, version, editable, entries, files, simulation, media:[...media.found.values()], mechanics:data.mechanics,
     warnings:[...warnings,...(data.warnings||[])],coverage}
 }
 
@@ -327,7 +421,7 @@ export async function readHeroSource(dir,folder,selection) {
 }
 
 export async function readProjectImage(dir,folder,file) {
-  if (!validFile(file) || !IMAGE.test(file) || (file.includes('/') && !assets.includes(file.split('/')[0]))) throw new Error('无效的立绘路径。')
+  if (!validFile(file) || !IMAGE.test(file) || (file.includes('/') && !mediaRoot(file.split('/')[0]))) throw new Error('无效的立绘路径。')
   const root = await folderRoot(dir,folder)
   const bytes = await readBoundedBytes(root,join(root,file),maxImage)
   const format = bytes.subarray(0,8).toString('hex')

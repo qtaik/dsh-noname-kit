@@ -36,10 +36,12 @@ export async function prepareEngine(nnk,lease){
 function profile(nnk,lease){
   assertCurrent(lease);
   const config={};for(const key of Object.keys(nnk.modules.config.defaults))config[key]=nnk.modules.config.get(key);
+  // 大厅只有网络窗口。交接当前游戏已加载的武将 ID，校验头像时无需启动对局或传递武将代码。
+  const avatarIds=nnk.modules.compat?.avatarIds?.()||[];
   const file=path.join(lease.info.root,'extension','联机助手','nnk-bridge.json');
   const bridge=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;
   return {version:nnk.env.lib.version,build:nnk.build||null,root:lease.info.root,origin:lease.info.origin,config,configStorage:{prefix:nnk.env.lib.configprefix,useDB:!!nnk.env.lib.db},
-    identity:{connectNickname:nnk.env.lib.config.connect_nickname,connectAvatar:nnk.env.lib.config.connect_avatar},
+    avatarIds:[...avatarIds],identity:{connectNickname:nnk.env.lib.config.connect_nickname,connectAvatar:nnk.env.lib.config.connect_avatar},
     inventory:nnk.modules.manifest?.collect?.()||null,stockExtensions:[...(nnk.env.lib.config.all?.stockextension||[])],stockPlays:[...(nnk.env.lib.config.all?.plays||[])],bridge};
 }
 export async function install(nnk,lease){

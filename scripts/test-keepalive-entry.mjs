@@ -39,6 +39,21 @@ await test('Late old port callbacks and all six scope variants cannot change cur
  assert.equal(sent.length,0);assert.equal(current.status.proof,'current');assert.equal(current.error,null);
  let closed=0;await manager.acceptPort({ports:[{close(){closed++;}}]},{sourceWindowId:2,scope:scope('new',99)});assert.equal(closed,1);assert.equal(current.port,null);manager.dispose();
 });
+await test('Slow guest startup gets extra time only in a negotiated initial load',async()=>{
+ for(const lease of [{role:'guest',seatAttempt:'first'},{role:'guest'},{role:'host'},{role:'guest',continuationPeers:['p']}]){
+  let budget,packet;
+  const native={onInvalidated:()=>()=>{},createGame:async operation=>{
+   packet=operation;return {windowId:1,closeCapability:{operationId:'op',operationGeneration:1}};
+  }};
+  const manager=new EngineBindingManager({native,ipc:new EventEmitter()});
+  try{
+   manager.wait=async(b,condition,label,ms)=>{budget=ms;assert.ok(!condition());b.port={};b.status={environmentProofReady:true};assert.equal(condition(),true);};
+   await manager.create({...lease,operationId:'op',roundId:'r',partySessionId:'p',operationGeneration:1});
+   assert.equal(budget,lease.seatAttempt?45000:20000);
+   assert.ok(!Object.hasOwn(packet,'seatAttempt'));
+  }finally{manager.dispose();}
+ }
+});
 await test('Endpoint operation rejects and clears pending request rather than swallowing false',async()=>{
  const ipc=new EventEmitter(),manager=new EngineBindingManager({native:{onInvalidated:()=>()=>{}},ipc,onEvent:()=>{}});
  const b={closed:false,scope:scope(),error:null,pending:new Map(),port:{postMessage(message){queueMicrotask(()=>manager.receive(b,{type:'result',scope:b.scope,requestId:message.requestId,ok:false,error:{message:'readback mismatch'}}));}}};manager.current=b;

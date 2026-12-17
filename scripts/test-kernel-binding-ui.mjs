@@ -79,10 +79,36 @@ async function test(name, body) { await body(); count++; console.log('  ✓ ' + 
 
 await test('a foreign binding is diagnosed before the generic enable-extension advice', () => {
   const panel = mount(snapshot({ kernel: { boundApi: 'http://127.0.0.1:54258', tokenMatches: false } }));
-  assert.match(text(panel.tree()), /当前绑定到另一个 DSH（端口 54258），本页端口为 45678/);
-  assert.match(text(panel.tree()), /点「绑定到此 DSH」切回本页/);
+  assert.match(text(panel.tree()), /游戏配置的端口为 54258，当前 DSH 的心跳端口为 45678/);
+  assert.match(text(panel.tree()), /点「绑定到此 DSH」更新连接/);
   assert.doesNotMatch(text(panel.tree()), /一直离线:|自动在线|点「升级内核」并重启游戏即切回/);
   assert.equal(panel.button('绑定到此 DSH').props.disabled, false);
+});
+await test('Desktop uses the server heartbeat port, even when the page has no HTTP port', () => {
+  const desktop = { protocol: 'dsh-app:', hostname: 'app', port: '' };
+  const initial = snapshot({ kernel: { boundApi: 'http://127.0.0.1:61515/noname-kit-api' } });
+  const panel = mount(initial, [], desktop);
+  assert.doesNotMatch(text(panel.tree()), /端口为 80|另一个 DSH|无需重复绑定/);
+  panel.update({ ...initial, bridgePort: 61515 });
+  assert.match(text(panel.tree()), /已绑定到此 DSH（端口 61515），无需重复绑定。未收到游戏心跳/);
+  assert.doesNotMatch(text(panel.tree()), /端口为 80|内核在线|先启动游戏/);
+  panel.update({ ...initial, bridgePort: 61234 });
+  assert.match(text(panel.tree()), /61515.*61234.*绑定到此 DSH/);
+  panel.update({ ...initial, bridgePort: null, bridgeError: '本机心跳服务启动失败：EACCES' });
+  assert.match(text(panel.tree()), /本机心跳服务启动失败：EACCES/);
+  assert.doesNotMatch(text(panel.tree()), /无需重复绑定/);
+});
+await test('the web page can have a different port and rebinding the same address does not claim a new connection', async () => {
+  const current = { ...snapshot(), bridgePort: 45678 };
+  const panel = mount(current, [reply({ ok: true, bridgeBinding: { changed: false } }), reply(current)], { port: '54321', protocol: 'http:' });
+  assert.doesNotMatch(text(panel.tree()), /54321/);
+  await panel.button('绑定到此 DSH').props.onClick();
+  assert.match(panel.notes.at(-1), /已绑定到此 DSH，无需重复绑定/);
+  assert.equal(panel.values[0].bridge.online, false);
+  assert.equal(panel.calls[1].options.cache, 'no-store');
+  panel.update({ ...snapshot({ bridge: { online: true } }), bridgePort: 45678 });
+  assert.match(text(panel.tree()), /内核在线/);
+  assert.doesNotMatch(text(panel.tree()), /未收到游戏心跳/);
 });
 await test('localhost and 127.0.0.1 with the same port do not appear as another DSH', () => {
   const panel = mount();
@@ -111,7 +137,7 @@ await test('binding is a same-origin JSON request followed by an actual status r
   assert.deepEqual(JSON.parse(panel.calls[0].options.body), {});
   assert.deepEqual(panel.states, [refreshed]);
   assert.equal(panel.values[0].bridge.online, false);
-  assert.match(panel.notes.join('\n'), /绑定已保存，等待内核重新连接；已运行的旧内核需完全退出并重启无名杀/);
+  assert.match(panel.notes.join('\n'), /绑定已保存。/);
   assert.doesNotMatch(panel.calls.map(call => call.url).join(''), /kernel\/install/);
 });
 await test('rapid repeated binding clicks make only one write while the first is pending', async () => {
@@ -336,10 +362,50 @@ await test('new comparison wording does not hide foreign-port or token binding d
   for (const comparison of ['exact', 'line_endings_only', 'different']) {
     for (const foreign of [true, false]) {
       const panel = mount(snapshot({ kernel: { state: comparison === 'different' ? 'stale' : 'ok', comparison, boundApi: 'http://127.0.0.1:' + (foreign ? '54258' : '45678'), tokenMatches: false } }));
-      assert.match(text(panel.tree()), foreign ? /当前绑定到另一个 DSH/ : /连接凭据与当前 DSH 不一致/);
+      assert.match(text(panel.tree()), foreign ? /游戏配置的端口为 54258，当前 DSH 的心跳端口为 45678/ : /连接凭据与当前 DSH 不一致/);
       assert.equal(panel.button('绑定到此 DSH').props.disabled, false);
       assert.equal(panel.calls.length, 0);
     }
   }
+});
+await test('A delayed heartbeat pauses actions without asking for a new binding', () => {
+  const panel = mount(snapshot({ bridge: { health: 'delayed', online: false }, runtimeStatus: 'delayed' }));
+  assert.match(text(panel.tree()), /心跳延迟/);
+  assert.doesNotMatch(text(panel.tree()), /内核离线|重新保存本机绑定/);
+  assert.ok(panel.all().find(n => n.tag === 'button' && text(n).includes('创建 P2P 房间')).props.disabled);
+  panel.update(snapshot({ bridge: { online: true, health: 'healthy' } }));
+  assert.doesNotMatch(text(panel.tree()), /心跳延迟/);
+});
+
+await test('Diagnostics retain actionable steps while excluding supplied text, credentials and player identifiers', () => {
+  const secret = 'PRIVATE-INPUT';
+  const panel = mount(snapshot({ bridge: {
+    online: true, health: 'healthy', role: 'host', heartbeatAgeMs: 31,
+    delivery: { supported: true, pending: 1, last: { action: secret, status: 'received', attempts: 2, key: secret } },
+    cfg: { onlineName: secret, mqttUrl: secret, link: { remote: 'srflx', ip: secret },
+      network: { url: secret, username: secret, credential: secret } },
+    state: { phase: 'waiting', roomCode: secret, round: { phase: 'waiting', error: secret },
+      lastLinkFault: { kind: 'signal', at: Date.now(), stack: secret },
+      signalPaths: {primary:'offline', backup:'online'},
+      peerLinks: [{peerId:secret,peerLabel:secret,kind:'relay',state:'slow',rtt:550,variation:10,timeouts:0}],
+      members: [{ slot: 1, phase: 'paused', peerId: secret, retryAttempt: secret }, { slot: 2, phase: secret }] },
+    events: [{ type: 'error', data: { message: secret } }]
+  } }));
+  assert.match(text(panel.tree()), /房号信令/);
+  panel.button('导出诊断报告').props.onClick();
+  panel.render();
+  const raw = panel.all().find(n => n.tag === 'textarea' && n.props.readOnly && n.props.value.includes('online-diagnostics')).props.value;
+  assert.doesNotMatch(raw, /PRIVATE-INPUT|127\.0\.0\.1|45678|peerId|retryAttempt/);
+  const report = JSON.parse(raw);
+  assert.equal(report.delivery.action, undefined);
+  assert.equal(report.delivery.operation, null);
+  assert.equal(report.delivery.attempts, 2);
+  assert.equal(report.kernel.ageMs, 31);
+  assert.equal(report.room.lastFault, 'signal');
+  assert.equal(report.room.linkType, 'srflx');
+  assert.deepEqual(report.room.signal, ['offline','online']);
+  assert.deepEqual(report.room.links, [{type:'relay',rttMs:550,variationMs:10,timeouts:0,state:'slow'}]);
+  assert.deepEqual(report.room.seats.map(m => m.phase), ['paused', null]);
+  assert.equal(panel.calls.length, 0);
 });
 console.log('全部通过: ' + count + ' 项（生产界面与受控响应；不替代真实 DSH 验证）');

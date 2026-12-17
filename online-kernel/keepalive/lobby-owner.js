@@ -1,3 +1,5 @@
+import {validIceKey} from './room-ice.js';
+
 // Public discovery owns only unadopted attempts. Registered transports live in SessionRegistry.
 const clone=value=>JSON.parse(JSON.stringify(value));
 const MODES=new Set(['identity','guozhan','versus','doudizhu','single']);
@@ -25,12 +27,13 @@ export class LobbyOwner {
  _error(error,detail={},context=this._context()){context.emit('error',{message:error?.message||String(error),...detail});}
  _current(lobby){return !!lobby&&lobby===this.lobby&&lobby.open;}
  // Local display metadata only. The peer roomCode remains the open-lobby sentinel.
- _roomAvailability(){return this._current(this.lobby)&&!!this.publication&&(!this.publicationContext||this._live(this.publicationContext))&&this.publication.code===this.lobby.code&&this.publication.publicationEpoch===this.publicationEpoch&&this.publication.snapshot?.()?.closed!==true;}
+ signalStatus(){return this._current(this.lobby)?this.publication?.signalStatus?.()??null:null;}
+ _roomAvailability(){const paths=this.signalStatus();return (!paths||Object.values(paths).includes('online'))&&this._current(this.lobby)&&!!this.publication&&(!this.publicationContext||this._live(this.publicationContext))&&this.publication.code===this.lobby.code&&this.publication.publicationEpoch===this.publicationEpoch&&this.publication.snapshot?.()?.closed!==true;}
  capacities(){return {...DEFAULT_CAPS,...this.boot.modeCaps};}
  _phase(context=this._context()){if(!this._live(context))return;const continuation=this.coordinator.continuationSnapshot?.()??null;
   const phase=this.role==='guest'?(this.sessions.list().length?'connected':this.joinAttempt?'joining':'idle'):
    this.lobby?.open?(this.invites.some(x=>x.status==='answering')?'connecting':this.invites.some(x=>x.status==='pending')?'invite_ready':'room_open'):continuation?'room_open':'idle';
-  context.setPhase(phase,{roomCode:this.lobby?.open?this.lobby.code:null,roomCodeAvailable:this._roomAvailability(),lobbyOpen:!!this.lobby?.open,nextMode:this.nextMode,continuation});}
+  context.setPhase(phase,{answerId:this.joinAttempt?.answerId||null,invites:this.role==='host'?this.inviteMetadata():[],roomCode:this.lobby?.open?this.lobby.code:null,roomCodeAvailable:this._roomAvailability(),lobbyOpen:!!this.lobby?.open,nextMode:this.nextMode,continuation});}
  memberState(){const actual=this.coordinator.lobbySnapshot?.()??{};return projectLobbyMembers({...actual,mode:actual.mode||this.nextMode,nextMode:this.nextMode,caps:this.capacities(),hostIdentity:actual.hostIdentity||this.boot.identity,records:this.sessions.list(),lobbyOpen:!!this.lobby?.open,roomCode:this.lobby?.open?this.lobby.code:null});}
  _members(context=this._context()){
   if(!this._live(context))return null;
@@ -62,16 +65,24 @@ export class LobbyOwner {
     if(!this._live(context)||!this._current(lobby)||epoch!==this.publicationEpoch)return;
     if(!/^[0-9a-z]{4,12}$/.test(message?.guestId)||message?.sdp?.type!=='offer')return;
     const key=epoch+':'+message.guestId,last=this.pendingOffers.get(key),peer=this.acceptedRoomPeers.get(key),now=Date.now();
-    if(last||peer&&this.sessions.isLive(peer)||now-(this.offerTimes.get(key)||0)<1500)return;
+    if(peer&&this.sessions.isLive(peer))return;
+    if(last){
+     // A second offer must identify the still-unopened exchange it replaces.
+     if(!last.iceKey||last.second||message.replaces!==last.iceKey||message.iceKey===last.iceKey||
+        !validIceKey(message.iceKey)||!last.attempt?.canReplace?.())return;
+     last.attempt.closeUnentered('fresh-ice-attempt');
+    }else if(now-(this.offerTimes.get(key)||0)<1500)return;
     this.offerTimes.set(key,now);if(this.offerTimes.size>64){const oldest=this.offerTimes.keys().next().value;this.offerTimes.delete(oldest);}
-    this.pendingOffers.set(key,{at:Date.now(),attempt:null});let attempt=null;
+    const pending={at:Date.now(),attempt:null,iceKey:message.iceKey,second:!!message.replaces};
+    this.pendingOffers.set(key,pending);let attempt=null;
     try{attempt=await this.connector.answerRoomOffer({publication:actualPublication,message,signal:lobby.controller.signal,
       onReady:connection=>this._ready(lobby,connection,null,epoch,key,context),
-      onTerminal:()=>{lobby.attempts.delete(attempt);this.pendingOffers.delete(key);},
+      onTerminal:()=>{lobby.attempts.delete(attempt);if(this.pendingOffers.get(key)===pending)this.pendingOffers.delete(key);},
       onFailure:error=>{if(this._live(context)&&this._current(lobby)&&epoch===this.publicationEpoch)this._error(error,{},context);}});
+     pending.attempt=attempt;
      if(!this._live(context)||!this._current(lobby)||epoch!==this.publicationEpoch)attempt.closeUnentered('Publication retired');
      else if(!attempt.snapshot().closed)lobby.attempts.add(attempt);
-    }catch(error){this.pendingOffers.delete(key);if(this._live(context)&&this._current(lobby)&&epoch===this.publicationEpoch)this._error(error,{},context);}
+    }catch(error){if(this.pendingOffers.get(key)===pending)this.pendingOffers.delete(key);if(this._live(context)&&this._current(lobby)&&epoch===this.publicationEpoch)this._error(error,{},context);}
    }});
   if(!this._live(context)||!this._current(lobby)||epoch!==this.publicationEpoch||this.publicationOperation!==operation){publication.endAndClearRetained();throw Error('大厅发布已退休，结果已取消');}
   this.publication=publication;this.publicationContext=context;
@@ -147,7 +158,9 @@ export class LobbyOwner {
    marker.attempt=null;if(!summary.adopted&&this.joinAttempt===marker){this.joinAttempt=null;this.joinKind=null;this._phase(context);}},onFailure:(error,detail)=>{
    if(!this._live(context)||marker.epoch!==this.sessionEpoch)return;this._error(error,{scope:'initial-attempt',attemptId:detail?.attemptId,peerId:registeredPeerId,retired:this.joinAttempt!==marker&&!registeredPeerId},context);}};
   try{const attempt=await (kind==='room'?this.connector.joinRoom(options):this.connector.joinInvite({...options,onAnswerCode:answer=>{
-     if(!this._live(context)||this.joinAttempt!==marker)return;context.setPhase('answer_ready');context.emit('answer_ready',{code:answer});}}));
+     if(!this._live(context)||this.joinAttempt!==marker)return;
+     marker.answerId=crypto.randomUUID();
+     context.setPhase('answer_ready',{answerId:marker.answerId});context.emit('answer_ready',{code:answer,answerId:marker.answerId});}}));
    marker.attempt=attempt;if(!this._live(context)||this.joinAttempt!==marker){if(this.joinAttempt===marker)this.joinAttempt=null;attempt.closeUnentered('Join no longer pending');}return true;
   }catch(error){if(this.joinAttempt===marker){this.joinAttempt=null;this.joinKind=null;marker.controller.abort();this._phase(context);}throw error;}
  }

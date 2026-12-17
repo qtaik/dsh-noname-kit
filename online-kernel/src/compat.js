@@ -113,10 +113,7 @@
 	/* 通过 clearQuarantine 与 blocklist 管理手动隔离名单，不提供自动隔离链路。 */
 
 	function clearQuarantine() {
-		try {
-			nnk.modules.config.set("unlockBlock", []);
-		} catch (e) { /* 忽略 */ }
-		bridgeApi().emit("ext_error", { message: "隔离名单已清空,重启游戏后全部扩展恢复联机加载" });
+		nnk.modules.config.set("unlockBlock", []);
 	}
 
 	
@@ -444,25 +441,38 @@
 		} catch (e) { /* 身份写不进去不致命,引擎默认值(无名玩家/caocao)兜底 */ }
 	}
 
-	/* 武将 id 是否本机存在:set_identity 的头像校验用。lib.character 已含全部
-	 * 已加载包,characterPack 查询兜底 mode_ 临时包;判定不了按原生姿势放行
-	 * (原生设置页就是个文本框,啥 id 都收,引擎自己兜底渲染)。 */
-	function hasCharacter(id) {
-		try {
-			var lib = nnk.env.lib;
-			if (lib.character && lib.character[id]) {
-				return true;
-			}
-			var packs = lib.characterPack || {};
-			for (var p in packs) {
-				if (packs[p] && packs[p][id]) {
-					return true;
+	/* 停在模式选择页时，自带包已导入，武将表和扩展内容可能尚未合并。
+	 * 只取引擎已登记的武将 ID，不执行扩展的 content，也不读取未启用的包。 */
+	function avatarIds() {
+		var lib = nnk.env.lib;
+		var ids = new Set();
+		function collect(readTable) {
+			try {
+				var characters = readTable();
+				if (!characters || typeof characters !== "object") return;
+				for (var key of Object.keys(characters)) {
+					var entry = Object.getOwnPropertyDescriptor(characters, key);
+					if (key && key.length <= 24 && entry && (entry.value || entry.get)) ids.add(key);
 				}
-			}
-			return false;
-		} catch (e) {
-			return true;
+			} catch (e) { /* 个别扩展的动态表不可枚举，保留其他包的结果。 */ }
 		}
+		collect(() => lib.character);
+		for (var pack of Object.keys(lib.characterPack || {})) collect(() => lib.characterPack[pack]);
+		for (var imported of Object.keys(lib.imported?.character || {})) collect(() => lib.imported.character[imported]?.character);
+		if (Array.isArray(lib.extensions)) {
+			for (var extension of lib.extensions) {
+				collect(function() {
+					var pkg = extension?.[4];
+					if (!pkg || pkg.nopack || lib.config["extension_" + extension[0] + "_enable"] === false) return;
+					return pkg.character?.character;
+				});
+			}
+		}
+		return ids;
+	}
+
+	function hasCharacter(id) {
+		return avatarIds().has(id);
 	}
 
 	nnk.modules.compat = {
@@ -562,6 +572,7 @@
 		gameRoot: gameRoot,
 		dumpExtensions: dumpExtensions,
 		applyIdentity: applyIdentity,
+		avatarIds: avatarIds,
 		hasCharacter: hasCharacter
 	};
 })();

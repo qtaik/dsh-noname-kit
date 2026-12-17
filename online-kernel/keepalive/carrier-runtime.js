@@ -9,7 +9,7 @@ import {collectLobbyInventory} from './lobby-inventory.js';
 import {SettledPartyRecovery} from './party-recovery.js';
 import {CarrierTransfer,TRANSFER_TYPES,TRANSFER_PROTOCOL} from './carrier-transfer.js';
 import {enableBatchExtensions,withBatchActivation} from './batch-activation.js';
-import {saveConfigValue,saveTransferLimit,validTransferLimit} from './transfer-limit-config.js';
+import {saveConfigValue,savePlayerIdentity,saveTransferLimit,validTransferLimit} from './transfer-limit-config.js';
 import {normalizeSignalingUrl,saveSignalingUrl} from './signaling-config.js';
 import {transferPeerDisplay} from './transfer-display.js';
 const clone=value=>JSON.parse(JSON.stringify(value));
@@ -24,8 +24,17 @@ export class CarrierRuntime {
   constructor({nnk,native,ipc,profile,onDisplay=()=>{}}){
     Object.assign(this,{nnk,native,ipc,profile,onDisplay});this.events=[];this.identities=new Map();this.stopped=false;this.nativeSnapshot=null;this.nativePollPending=false;this.leaving=false;this.leavePromise=null;this.carrierSessionId=crypto.randomUUID();this.partyEpoch=0;
     this.profileOperations=new Map();this.profileOperationSequence=0;this.profileConfirmedSequence=0;this.transferLimitSaving=null;this.autoTransferSaving=null;this.signalingSaving=null;this.transferRequest=null;this.manualManifestRows=new WeakMap();
+    this.avatarIds=new Set(profile.avatarIds||[]);
+    delete profile.avatarIds;
     const bridge=nnk.modules.bridge;
-    const event=(name,data={})=>{const row={at:Date.now(),name,data:clone(data)};this.events.push(row);if(this.events.length>160)this.events.shift();if(name==='error')onDisplay(data.message,true);};
+    const event=(name,data={})=>{
+      if(!this.leaving&&!this.stopped){
+        const kind=name==='room-publication-failed'?'signal':name==='initial-operation-failed'?data.kind:
+          name==='transport-stopped'?'p2p':name==='error'&&data.roundId?'engine':null;
+        if(kind)this.lastLinkFault={kind,at:Date.now()};
+        if(name==='room-ice-retry')bridge.emit('info',{message:'首次连接尚未打通，正在自动重试，无需重新输入房号。'});
+      }
+      const row={at:Date.now(),name,data:clone(data)};this.events.push(row);if(this.events.length>160)this.events.shift();if(name==='error')onDisplay(data.message,true);};
     this.event=event;this.sessions=new SessionRegistry({onStopped:record=>{
       if(this.transferRequest?.peerId===record.peerId)this.clearTransferRequest(this.transferRequest,'连接已结束，本次重新传输已取消。');
       this.recovery?.captureBeforeDisconnect(record.peerId);this.identities.delete(record.peerId);
@@ -33,10 +42,15 @@ export class CarrierRuntime {
       const enrolled=r&&record.lease&&['partySessionId','roundId','operationId'].every(key=>record.lease[key]===r[key]);
       const participant=this.coordinator?.role==='guest'?record.peerId===this.coordinator.guestPeer:this.coordinator?.members.has(record.peerId)||r?.continuationPeers?.includes(record.peerId);
       const inParty=enrolled||r?.continuationPeers?.includes(record.peerId);
+      const released=!this.leaving&&inParty&&participant&&this.coordinator.releaseDisconnected(r,record.peerId);
       this.coordinator?.unregister(record.peerId);this.lobby?.onSessionChanged();
-      if(!this.leaving&&r&&!r.failed&&inParty&&participant)this.coordinator.fail(r,Error('本局原连接已终止：'+record.reason));
+      const interrupted=!released&&!this.leaving&&r&&!r.failed&&inParty&&participant;
+      const {peerLabel}=transferPeerDisplay(record,this.coordinator.role);
+      if(interrupted)this.coordinator.fail(r,Error(peerLabel+'本局已中断：'+record.reason));
       if(!this.leaving)this.recovery?.maybeRecover().catch(error=>bridge.emit('error',{message:'旧局回收未完成：'+error.message}));
-      event('transport-stopped',record);if(!this.leaving)bridge.emit(inParty&&participant?'error':'info',{message:inParty&&participant?'本局保活连接已终止：'+record.reason:'大厅连接已结束：'+record.reason});this.update();
+      event('transport-stopped',record);
+      if(!interrupted&&!released&&!this.leaving)bridge.emit('room_closed',{peerLabel,reason:record.reason});
+      this.update();
     },onEvent:event});
     this.engines=new EngineBindingManager({native,ipc,onEvent:event,
       onSend:(binding,peerId,raw,terminal)=>{
@@ -53,7 +67,6 @@ export class CarrierRuntime {
         if(['config_applied','identity_applied'].includes(name)){event('profile-notification-observed',{name,scope:binding.scope});return;}
         this.coordinator.settlement.engineEvent(binding,name,data);
         if(name==='round-return-request')this.coordinator.returnToPluginRoom({requestId:data.requestId}).catch(error=>bridge.emit('error',{message:error.message}));
-        if(name==='round-return-waiting')bridge.emit('info',{message:data.message});
         bridge.emit(name,{...data,scope:binding.scope});event('engine-module-event',{name,scope:binding.scope});
       },onFailure:(binding,error)=>{if(binding.lease.roundId===this.coordinator.round?.roundId)this.coordinator.fail(this.coordinator.round,error);this.update();}});
     this.coordinator=this.newCoordinator();this.installTransfer();this.installManifest();
@@ -67,6 +80,23 @@ export class CarrierRuntime {
       createOwner:({role,offerer})=>{
       this.assertSessionOpen();const coordinator=this.coordinator;coordinator.setRole(role);let owner;
       owner=new TransportOwner({role,offerer,contextFromOffer:true,sessionId:'uncommitted:'+crypto.randomUUID(),peerId:role,remotePeerId:role==='host'?'guest':'host',rtc:nnk.modules.rtc,
+        // The guest offers for room codes. The host offers for offline invitations.
+        seatRecovery:typeof nnk.modules.signaling?.decodeResume==='function'?{
+          mode:(role==='guest')===offerer?'room':'invite',signaling:nnk.modules.signaling,
+          isCurrent:lease=>{
+            const r=coordinator.round,peer=this.sessions.peerForActualOwner(owner);
+            return !this.leaving&&!this.stopped&&this.coordinator===coordinator&&coordinator.live(r)&&
+              ['seating','waiting','playing'].includes(r.phase)&&this.sessions.isEntered(peer)&&
+              ['partySessionId','roundId','operationId'].every(key=>r[key]===lease[key])&&
+              this.engines.current?.scope.documentGeneration===owner.snapshot().documentGeneration;
+          },
+          onChange:message=>{
+            if(this.stopped||this.leaving)return;
+            const record=this.sessions.get(this.sessions.peerForActualOwner(owner));
+            if(message&&record)bridge.emit('info',{message:transferPeerDisplay(record,role).peerLabel+' '+message});
+            this.update();
+          }
+        }:null,
         validateControl:frame=>{if(this.leaving||this.stopped||coordinator!==this.coordinator||coordinator.closed)return 'retired-party';const transfer=this.transfer.validate(owner,frame);if(transfer!==null)return transfer;const result=this.manifest.validate(owner,frame);return result===null?coordinator.validate(owner,frame):result;},
         onControl:frame=>TRANSFER_TYPES.has(frame.type)?this.transfer.control(owner,frame):LOBBY_MANIFEST_TYPES.has(frame.type)?this.manifest.control(owner,frame):coordinator.control(owner,frame),onControlFailure:(error,frame)=>coordinator.failure(owner,error,frame),
         onGame:(raw,envelope)=>{
@@ -81,7 +111,10 @@ export class CarrierRuntime {
       onRegistered:async record=>{
         this.assertSessionOpen();const before=this.coordinator;await this.recovery.maybeRecover();this.assertSessionOpen();if(this.coordinator!==before||before.closed)throw Error('原联机会话已结束，本次旧操作已取消');const coordinator=this.coordinator;coordinator.setRole(record.role);const owner=this.sessions.getOwner(record.peerId);if(!owner||!this.sessions.isLive(record.peerId))throw Error('原加入连接已结束');const actual=owner.actualIdentity();
         this.identities.set(record.peerId,{pc:new WeakRef(actual.pc),link:new WeakRef(actual.link),ping:new WeakRef(actual.ping)});
-        try{if(!owner||!this.sessions.isLive(record.peerId))throw Error('原加入连接已结束');await coordinator.onRegistered(record);this.update();}catch(error){if(!this.leaving&&this.coordinator===coordinator&&!coordinator.closed){coordinator.fail(coordinator.round,error);bridge.emit('error',{message:error.message});}throw error;}
+        try{if(!owner||!this.sessions.isLive(record.peerId))throw Error('原加入连接已结束');
+          if(record.role==='host')bridge.emit('guest_connected',{peerLabel:transferPeerDisplay(record,'host').peerLabel});
+          else bridge.emit('session_established',{});
+          await coordinator.onRegistered(record);this.update();}catch(error){if(!this.leaving&&this.coordinator===coordinator&&!coordinator.closed){coordinator.fail(coordinator.round,error);bridge.emit('error',{message:error.message});}throw error;}
       },onMembers:()=>{
         if(this.stopped||this.leaving)return;
         if(this.lobby?.role==='host')for(const peer of this.sessions.snapshot())if(this.sessions.isLive(peer.peerId))this.coordinator.publishLobby(peer.peerId);
@@ -161,6 +194,25 @@ export class CarrierRuntime {
       return {profile,key:'transferLimitMB',value:saved.value};
     }finally{if(this.transferLimitSaving===ticket){this.transferLimitSaving=null;this.nnk.state.transferLimitSaving=false;this.update();this.maybeAutoHealth();}}
   }
+  async saveRoomIdentity(args,context){
+    if(this.profileOperations.size||this.transferLimitSaving||this.signalingSaving)throw Error('其它配置正在保存，请稍后重试。');
+    if(this.profileOperationSequence>=1000000000)throw Error('当前配置操作已达上限，请重新打开联机入口。');
+    const ticket={coordinator:this.coordinator,epoch:this.partyEpoch,sequence:++this.profileOperationSequence,requestId:crypto.randomUUID()};
+    this.profileOperations.set(ticket.sequence,ticket);
+    const current=()=>!this.stopped&&!this.leaving&&!this.engines.current&&this.coordinator===ticket.coordinator&&
+      !ticket.coordinator.closed&&this.partyEpoch===ticket.epoch&&context.isCurrent?.()!==false;
+    try{
+      const {name,avatar}=args;
+      const saved=await savePlayerIdentity({profile:this.profile,name,avatar,hasCharacter:id=>this.avatarIds.has(id),isCurrent:current});
+      if(!current()||ticket.sequence<=this.profileConfirmedSequence)throw Error('原人物标识设置操作已失效');
+      this.profileConfirmedSequence=ticket.sequence;
+      const profile={config:{...this.profile.config,onlineName:name,onlineAvatar:avatar},identity:saved.identity};
+      this.confirmProfile(profile,ticket.requestId,true);
+      const applied=this.coordinator.getLocalIdentity();
+      context.emit('identity_applied',{...applied,avatarLabel:applied.avatar,profile,requestId:ticket.requestId});
+      return {profile,applied,persistence:saved.persistence};
+    }finally{this.profileOperations.delete(ticket.sequence);}
+  }
   async saveRoomSignaling(args,context=this.nnk.modules.bridge.captureContext?.()||this.nnk.modules.bridge){
     if(this.autoTransferSaving||this.signalingSaving)throw Error('其它配置正在保存，请稍后重试');
     const value=normalizeSignalingUrl(args.value),ticket={coordinator:this.coordinator,epoch:this.partyEpoch};this.signalingSaving=ticket;this.update();
@@ -196,9 +248,15 @@ export class CarrierRuntime {
   }
   newCoordinator(operationGeneration=0){
     const bridge=this.nnk.modules.bridge,c=new InitialPartyCoordinator({sessions:this.sessions,engines:this.engines,
-      onEvent:(name,data)=>{if(c!==this.coordinator||c.closed)return;this.event(name,data);bridge.emit(name,data);},
+      onEvent:(name,data)=>{
+        if(c!==this.coordinator||c.closed)return;
+        this.event(name,data);
+        // 入座时记录当时的玩家，避免重连或改名后把旧事件归给别人。
+        if(name==='native-seated')data={...data,peerLabel:transferPeerDisplay(this.sessions.get(data.peerId),c.role).peerLabel};
+        bridge.emit(name,data);
+      },
       onState:()=>{if(!this.stopped&&!this.leaving&&c===this.coordinator)this.lobby?._members();},
-      getLobbyState:()=>({roomCode:this.lobby?.snapshot().roomCode??null,roomMode:this.lobby?.nextMode,memberState:this.lobby?.role==='host'?this.lobby.memberState():null}),
+      getLobbyState:()=>({roomCode:this.lobby?.snapshot().roomCode??null,roomCodeAvailable:this.lobby?.snapshot().roomCodeAvailable,roomMode:this.lobby?.nextMode,memberState:this.lobby?.role==='host'?this.lobby.memberState():null}),
       getLocalIdentity:()=>profileIdentity(this.profile),onIdentity:()=>{if(c===this.coordinator&&!this.leaving)this.lobby?.onSessionChanged();}});
     c.operationGeneration=operationGeneration;return c;
   }
@@ -250,7 +308,9 @@ export class CarrierRuntime {
     return {requested:true};
   }
   manifestEvent(checker,name,data){
-    this.event(name,data);this.nnk.modules.bridge.emit(name,data);
+    this.event(name,data);
+    const record=this.sessions.get(data.peerId);
+    this.nnk.modules.bridge.emit(name,record?{...data,peerLabel:transferPeerDisplay(record,data.role).peerLabel}:data);
     const manual=this.manualManifestRows?.get(checker)?.has(data.request)===true,ticket=this.transferRequest;
     const selected=ticket&&ticket.manifest===checker&&ticket.request===data.request&&ticket.peerId===data.peerId&&sameTransferScope(ticket.scope,data.scope);
     if(ticket&&!this.transferRequestCurrent(ticket))this.clearTransferRequest(ticket);
@@ -274,7 +334,7 @@ export class CarrierRuntime {
       await this.transfer.dispose();await this.files?.dispose?.();await this.lobby.cancelAll();this.sessions.stopAll(reason);await c.retire(reason);
       if(this.stopped)throw Error('联机窗口已关闭');
       if(this.sessions.snapshot().length||this.engines.current)throw Error('原会话尚未完全回收，请重试退出。');
-      this.profileOperations.clear();this.identities.clear();this.coordinator=this.newCoordinator(c.operationGeneration);++this.partyEpoch;this.installTransfer();this.installManifest();this.leaving=false;this.lobby.resetSession();
+      this.profileOperations.clear();this.identities.clear();this.coordinator=this.newCoordinator(c.operationGeneration);++this.partyEpoch;this.lastLinkFault=null;this.installTransfer();this.installManifest();this.leaving=false;this.lobby.resetSession();
       this.nnk.modules.bridge.emit('cancelled',{scope:'session'});this.update();return {ended:true};
     })();
     this.leavePromise=task;task.finally(()=>{if(this.leavePromise===task)this.leavePromise=null;}).catch(()=>{});return task;
@@ -298,14 +358,26 @@ export class CarrierRuntime {
       this.sessions.snapshot().length?(r?'connected':ownLobbyMember?.queued?'queued':'lobby_waiting'):this.lobby.joinAttempt?'joining':'idle';
     const roomCode=lobby.role==='guest'?remote?.roomCode??null:lobby.roomCode;
     // An invitation does not prove that the Host's internal lobby code was publicly published.
-    const roomCodeAvailable=lobby.role==='guest'?lobby.joinKind==='room'&&roomCode!==null:lobby.roomCodeAvailable===true;
-    this.nnk.modules.bridge.setPhase(phase,{roomCode,roomCodeAvailable,lobbyOpen:lobby.role==='guest'?roomCode!==null:lobby.lobbyOpen,signalingSaving:!!this.signalingSaving,stage:this.coordinator.room.ready()?'lobby':r?'loaded':'lobby',nextMode:lobby.role==='guest'?remote?.mode||lobby.nextMode:lobby.nextMode,roundPhase:r?.phase||null,round:r,continuation:this.sessions.hasEnteredConnections()?c:null,
-      members:c.members,invites:this.lobby.inviteMetadata(),transferPaused:!transferState.available,transferProtocol:TRANSFER_PROTOCOL,transferAvailable:transferState.available,transferUnavailableReason:transferState.reason,transferScope:this.manifestScope(),transferBusy:transferState.busy||!!this.transferRequest,transferRequestPending:!!this.transferRequest,transferLimitSaving:!!this.transferLimitSaving,autoTransferSaving:!!this.autoTransferSaving,transferRequestBusy:transferState.requestBusy,transferPeers:transferState.peers.map(peerId=>({peerId,name:String(this.sessions.get(peerId)?.identity?.name||'').slice(0,12),...transferPeerDisplay(this.sessions.get(peerId),this.coordinator.role)})),transferParticipants:this.sessions.snapshot().filter(record=>this.sessions.isLive(record.peerId)).map(record=>({peerId:record.peerId,...transferPeerDisplay(record,this.coordinator.role),transferCapable:transferState.peers.includes(record.peerId),scope:this.manifestScope()})),batchProposals:transferState.proposals,fileBatches:transferState.files,manifestScope:this.manifestScope(),manifestAvailable:!this.leaving&&manifestState.available,manifestUnavailableReason:this.leaving?'正在退出原联机会话':manifestState.reason,
+    const roomCodeAvailable=lobby.role==='guest'?lobby.joinKind==='room'&&roomCode!==null&&remote?.roomCodeAvailable!==false:lobby.roomCodeAvailable===true;
+    const signalPaths=this.lobby.signalStatus?.()??null;
+    if(lobby.role==='host'&&this.publishedOnline!==roomCodeAvailable){
+      this.publishedOnline=roomCodeAvailable;
+      for(const peer of this.sessions.snapshot())if(this.sessions.isLive(peer.peerId))this.coordinator.publishLobby(peer.peerId);
+    }
+    const seatRecoveries=[],peerLinks=[];
+    for(const record of this.sessions.snapshot()){
+      const owner=this.sessions.getOwner(record.peerId);
+      const recovery=owner?.seatRecovery?.view();
+      if(owner?.linkQuality)peerLinks.push({peerId:record.peerId,peerLabel:transferPeerDisplay(record,this.coordinator.role).peerLabel,...owner.linkQuality()});
+      if(recovery)seatRecoveries.push({...recovery,peerId:record.peerId,peerLabel:transferPeerDisplay(record,this.coordinator.role).peerLabel});
+    }
+    this.nnk.modules.bridge.setPhase(phase,{seatRecoveries,peerLinks,signalPaths,roomSignaling:!!signalPaths||lobby.joinKind==='room',answerId:this.lobby.joinAttempt?.answerId||null,roomCode,roomCodeAvailable,lobbyOpen:lobby.role==='guest'?roomCode!==null:lobby.lobbyOpen,signalingSaving:!!this.signalingSaving,stage:this.coordinator.room.ready()?'lobby':r?'loaded':'lobby',nextMode:lobby.role==='guest'?remote?.mode||lobby.nextMode:lobby.nextMode,roundPhase:r?.phase||null,round:r,continuation:this.sessions.hasEnteredConnections()?c:null,
+      lastLinkFault:this.lastLinkFault||null,members:c.members,invites:this.lobby.inviteMetadata(),transferPaused:!transferState.available,transferProtocol:TRANSFER_PROTOCOL,transferAvailable:transferState.available,transferUnavailableReason:transferState.reason,transferScope:this.manifestScope(),transferBusy:transferState.busy||!!this.transferRequest,transferRequestPending:!!this.transferRequest,transferLimitSaving:!!this.transferLimitSaving,autoTransferSaving:!!this.autoTransferSaving,transferRequestBusy:transferState.requestBusy,transferPeers:transferState.peers.map(peerId=>({peerId,name:String(this.sessions.get(peerId)?.identity?.name||'').slice(0,12),...transferPeerDisplay(this.sessions.get(peerId),this.coordinator.role)})),transferParticipants:this.sessions.snapshot().filter(record=>this.sessions.isLive(record.peerId)).map(record=>({peerId:record.peerId,...transferPeerDisplay(record,this.coordinator.role),transferCapable:transferState.peers.includes(record.peerId),scope:this.manifestScope()})),batchProposals:transferState.proposals,fileBatches:transferState.files,manifestScope:this.manifestScope(),manifestAvailable:!this.leaving&&manifestState.available,manifestUnavailableReason:this.leaving?'正在退出原联机会话':manifestState.reason,
       manifestInventorySource:this.engines.current?'当前游戏配置与本机文件清单':'最近游戏配置快照与实时文件指纹；更改游戏内启用状态后需重新打开联机入口。',partyRecovery:recoveryState,
 
       keepaliveDiagnostics:{scope:'actual current process observations; finite samples',carrierPid:process.pid,carrierMemoryBytes:process.memoryUsage(),native:this.nativeSnapshot,
         transportIdentity:this.transportIdentity(),engine:this.engines.snapshot(),registryResources:this.sessions.resourceSnapshot(),lobbyResources:this.lobby.resourceSnapshot(),initialResources:this.connector.resourceSnapshot?.()||null}});
-    this.onDisplay(r?.failed?r.error:r?.phase==='returning'?'正在返回插件房间…':r?.phase==='plugin-room'?'已返回插件房间，等待房主选择模式并载入':r?.phase==='loading'?'正在载入新的游戏窗口…':r?.phase==='playing'?'对局进行中':r?.phase==='waiting'?'游戏等待房已就绪':this.sessions.snapshot().length?'已连接，等待本局入座':'网络窗口已就绪');
+    this.onDisplay(r?.failed?r.error:seatRecoveries.length?'正在恢复原座位，请保留游戏窗口并查看联机助手':r?.phase==='returning'?'正在返回插件房间…':r?.phase==='plugin-room'?'已返回插件房间，等待房主选择模式并载入':r?.phase==='loading'?'正在载入新的游戏窗口…':r?.phase==='playing'?'对局进行中':r?.phase==='waiting'?'游戏等待房已就绪':this.sessions.snapshot().length?'已连接，等待本局入座':'网络窗口已就绪');
   }
   async createInternetRoom(mode,signaling,context=this.nnk.modules.bridge.captureContext?.()||this.nnk.modules.bridge){this.assertSessionOpen();const before=this.coordinator;await this.recovery.maybeRecover();this.assertSessionOpen();if(context.isCurrent?.()===false)throw Error('原绑定的联机操作已失效');if(this.coordinator!==before||before.closed)throw Error('原联机会话已结束，本次旧操作已取消');this.coordinator.setRole('host');return this.lobby.createInternetRoom(mode,signaling,context);}
   async restartRoom(mode){this.assertSessionOpen();const before=this.coordinator;await this.recovery.maybeRecover();this.assertSessionOpen();if(this.coordinator!==before||before.closed)throw Error('原联机会话已结束，本次旧操作已取消');const c=this.coordinator;c.assertFilesIdle();if(this.recovery.status().blocked)throw Error('旧局名单中仍有玩家在线，请保留原组或结束原会话后重新建房；新连接不会替换旧座位。');if(c.round?.failed&&c.next.lastPlan?.lease.roundId===c.round.roundId)throw Error('本次续局载入失败，须使用明确重试；不会自动重连');if(c.round&&['settled','settling','returning'].includes(c.round.phase))throw Error('请先在结算页点击“返回插件房间”');const result=await (c.round&&['plugin-room','preparing'].includes(c.round.phase)?c.prepareNext({mode:mode||this.lobby.nextMode}):c.start(mode||this.lobby.nextMode));this.update();return result;}
@@ -325,6 +397,12 @@ export class CarrierRuntime {
     }
     if(this.autoTransferSaving&&['set_config','set_identity','clear_quarantine'].includes(cmd.action))throw Error('补传开关正在保存，请完成后再修改其它配置。');
     if(!this.autoTransferEnabled()&&(cmd.action==='batch_request'||cmd.action==='batch_retry'||cmd.action==='batch_decision'&&a.yes===true))throw Error('本机已关闭扩展补传；请重新开启后再使用本批传输。');
+    if(cmd.action==='resume_seat'||cmd.action==='manual_seat'){
+      const recovery=this.sessions.getOwner(a.peerId)?.seatRecovery;
+      if(!recovery||context.isCurrent?.()===false)throw Error('原座位恢复请求已失效');
+      return cmd.action==='manual_seat'?recovery.useCodes(a.recoveryId):recovery.submit(a.recoveryId,a.code);
+    }
+    if(cmd.action==='retry_peer')return this.coordinator.retryPeer(a);
     if(cmd.action==='batch_request')return this.requestTransfer(a);
     if(cmd.action==='manifest_recheck')return this.manifest.recheck(a);
     const actions={create_room:()=>this.createInternetRoom(a.mode,a.signaling,context),restart_room:()=>this.restartRoom(a.mode),return_plugin_room:()=>this.coordinator.returnToPluginRoom(a),next_round:()=>this.coordinator.prepareNext(a),retry_round:()=>this.retryRound(),set_mode:()=>this.setRoomMode(a.mode),join_room:()=>this.joinByRoomCode(a.code,context),join_invite:()=>this.joinByInvite(a.code,context),invite_refresh:()=>this.refreshInvite(a.kind,a.id,context),accept_answer:()=>this.acceptAnswer(a.id,a.code,context),cancel:()=>this.cancelAll()};
@@ -342,6 +420,7 @@ export class CarrierRuntime {
       if(!a||typeof a!=='object'||Array.isArray(a)||![Object.prototype,null].includes(Object.getPrototypeOf(a))||Object.keys(a).length!==2||!Object.hasOwn(a,'key')||!Object.hasOwn(a,'value')||!validTransferLimit(a.value))throw Error('补传容量须为 1 至 1024 MiB 的整数');
       this.assertTransferLimitIdle();if(!this.engines.current)return this.saveRoomTransferLimit(a,context);
     }
+    if(cmd.action==='set_identity'&&!this.engines.current)return this.saveRoomIdentity(a,context);
     if(['set_config','set_identity','clear_quarantine'].includes(cmd.action)){
       const binding=this.engines.current;if(this.stopped||!binding)throw Error('当前没有可操作的游戏文档；请先载入到游戏。');
       if(this.profileOperations.size>=8||this.profileOperationSequence>=1000000000)throw Error('当前配置操作已达上限，请等待现有操作完成。');
@@ -352,6 +431,7 @@ export class CarrierRuntime {
         if(result?.profile&&operation.sequence>this.profileConfirmedSequence){
           this.profileConfirmedSequence=operation.sequence;this.confirmProfile(result.profile,operation.requestId,cmd.action==='set_identity');
           if(cmd.action==='set_identity'){const applied=this.coordinator.getLocalIdentity();context.emit('identity_applied',{...applied,avatarLabel:applied.avatar,profile:result.profile,requestId:operation.requestId});}
+          if(cmd.action==='clear_quarantine')context.emit('info',{message:'隔离名单已清空，请重启游戏后核对扩展加载情况。'});
           if(cmd.action==='set_config')context.emit('config_applied',{key:a.key,value:result.profile.config?.[a.key],profile:result.profile,requestId:a.key==='mqttUrl'&&a.requestId?a.requestId:operation.requestId});
         }
         return result;
@@ -363,5 +443,5 @@ export class CarrierRuntime {
     const now=this.sessions.getOwner(record.peerId).actualIdentity(),before=this.identities.get(record.peerId);
     return {peerId:record.peerId,sessionId:record.connectionSessionId,samePC:now.pc===before?.pc.deref(),sameLink:now.link===before?.link.deref(),samePing:now.ping===before?.ping.deref(),snapshot:this.sessions.getOwner(record.peerId).snapshot()};});}
   snapshot(){return {coordinator:this.coordinator.snapshot(),sessions:this.sessions.snapshot(),engine:this.engines.snapshot(),transportIdentity:this.transportIdentity(),resources:{registry:this.sessions.resourceSnapshot(),lobby:this.lobby.resourceSnapshot(),initial:this.connector.resourceSnapshot?.()||null},events:this.events.slice()};}
-  dispose(){this.stopped=true;if(this.transferRequest)this.clearTransferRequest(this.transferRequest);this.recovery.dispose();this.manifest.dispose();this.transfer.dispose().then(()=>this.files?.dispose?.()).catch(()=>{});this.profileOperations.clear();clearInterval(this.nativePollTimer);this.nativePollTimer=null;this.coordinator.dispose();this.engines.dispose();this.nnk.modules.bridge.stop('carrier retired');this.identities.clear();}
+  dispose(){this.stopped=true;this.leaving=true;this.sessions.stopAll('carrier retired');if(this.transferRequest)this.clearTransferRequest(this.transferRequest);this.recovery.dispose();this.manifest.dispose();this.transfer.dispose().then(()=>this.files?.dispose?.()).catch(()=>{});this.profileOperations.clear();clearInterval(this.nativePollTimer);this.nativePollTimer=null;this.coordinator.dispose();this.engines.dispose();this.nnk.modules.bridge.stop('carrier retired');this.identities.clear();}
 }

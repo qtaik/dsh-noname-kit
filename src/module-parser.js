@@ -137,7 +137,15 @@ function moduleModel(code, file) {
     if (node.type === 'VariableDeclaration') {
       for (const decl of node.declarations) {
         const at = node.kind === 'var' ? scope.functionScope : scope
-        for (const name of patternNames(decl.id)) bind(at, name, decl.id.type === 'Identifier' ? decl.init : null)
+        for (const name of patternNames(decl.id)) {
+          const prior = at.bindings.get(name)
+          bind(at, name, decl.id.type === 'Identifier' ? decl.init : null)
+          if (node.kind === 'var' && prior && !prior.mutated && decl.id.type === 'Identifier' &&
+              decl.init?.type === 'ObjectExpression' && parent?.type === 'BlockStatement' &&
+              at.fn?.params.some(p => p.type === 'Identifier' && p.name === name)) {
+            Object.assign(at.bindings.get(name), {paramObject: decl.init, blockEnd: parent.end})
+          }
+        }
       }
     }
     if (node.type === 'ImportDeclaration') {
@@ -208,6 +216,7 @@ export function sourceModel(code, options = {}) {
   const physical = new Set(), visitedTables = new Set(), activeTables = new Set(), activeGroups = new Set(), visitedDescriptors = new Set(), registered = new Set()
   const allowedFunctions = new Set()
   const engineFactories = new Set()
+  const entryRoots = []
   const derivedProperties = new Set()
   const addIssue = (m, reason, kind) => {
     if (!unresolved.some(x => x.file === m.file && x.reason === reason && x.kind === kind)) unresolved.push({ file: m.file, reason, ...(kind ? { kind } : {}) })
@@ -236,6 +245,18 @@ export function sourceModel(code, options = {}) {
     const node = ex[0].node
     return resolve(node.type === 'FunctionDeclaration' && node.id ? node.id : node, m, trail)
   }
+  // 仅在全包读取时推导表的来源，单文件写入与卡牌校验仍使用原有边界。
+  function inferredBinding(binding, node, m) {
+    if (!options.allModules || options.cardChecks) return null
+    // 加载函数有时把同名参数重新声明为 var。只认同一块中初始化后的引用。
+    const init = binding.paramObject
+    if (init && !binding.mutationNodes && node.start >= init.end && node.end <= binding.blockEnd) return init
+    // 有些旧包在技能回调中把外层 const 表名当作临时变量使用。
+    // 该赋值不可能重绑定常量，读取声明不代表回调执行成功。
+    if (binding.scope !== m.root || binding.node?.type !== 'ObjectExpression' || !binding.mutationNodes?.length) return null
+    const declaration = m.parents.get(m.parents.get(binding.node))
+    return declaration?.kind === 'const' && binding.mutationNodes.every(n => m.nodeScopes.get(n)?.fn) ? binding.node : null
+  }
   function resolve(node, m, trail = new Set()) {
     if (trail.size > MAX_DEPTH) { if (options.cardChecks) cardCheckIncomplete = true; return null }
     if (!node) return null
@@ -246,7 +267,10 @@ export function sourceModel(code, options = {}) {
     if (!scope) return null
     if (trail.has(token)) { if (options.cardChecks) cardCheckIncomplete = true; return null }
     const binding = scope.bindings.get(node.name)
-    if (binding.mutated) return null
+    if (binding.mutated) {
+      const init = inferredBinding(binding, node, m)
+      return init ? { node: init, m } : null
+    }
     const next = new Set(trail).add(token)
     if (binding.imported) {
       const target = importedModel(m, binding.imported.source)
@@ -315,19 +339,54 @@ export function sourceModel(code, options = {}) {
     }
     return { reachable: true, conditional }
   }
-  function hostGame(m, scope, allowEnginePath = false) {
+  function hostBinding(m, scope, name, allowEnginePath = false) {
     let at = scope
-    while (at && !at.bindings.has('game')) at = at.parent
+    while (at && !at.bindings.has(name)) at = at.parent
     if (!at) return true
-    const binding = at.bindings.get('game')
+    const binding = at.bindings.get(name)
     if (binding.mutated) return false
     if (binding.imported) {
       const {source, imported} = binding.imported
-      return imported === 'game' && (source === 'noname' || allowEnginePath && source.startsWith('.') &&
+      return imported === name && (source === 'noname' || allowEnginePath && source.startsWith('.') &&
         posix.join(posix.dirname(m.file), source) === (options.engineFile ?? '../../noname.js'))
     }
-    return binding.node == null && at.fn?.params?.[1]?.type === 'Identifier' && at.fn.params[1].name === 'game'
+    const param = at.fn?.params?.[name === 'game' ? 1 : 0]
+    return binding.node == null && param?.type === 'Identifier' && param.name === name
       && engineFactories.has(m.file + ':' + at.fn.start)
+  }
+  function directMethod(member, m) {
+    if (member.type !== 'MemberExpression' || member.computed || member.object.type !== 'Identifier') return
+    const ref = resolve(member.object, m)
+    if (ref?.node.type !== 'ObjectExpression') return
+    const props = ref.node.properties.filter(p => p.computed || p.type === 'SpreadElement' || (p.key.name ?? p.key.value) === member.property.name)
+    if (props.length !== 1 || fieldOf(props[0]) !== member.property.name || props[0].value.type !== 'FunctionExpression') return
+    return {m:ref.m, node:props[0].value}
+  }
+  // 同名工具方法只有原样转发参数到引擎，才能用调用处的名称和颜色。
+  function forwardsGroup(call, m) {
+    const method = directMethod(call.callee, m)
+    const first = method?.node.body.body[0]?.expression
+    if (first?.type !== 'CallExpression' || members(first.callee)?.join('.') !== 'game.addGroup' ||
+        !hostBinding(method.m, method.m.nodeScopes.get(first), 'game', true)) return false
+    const {params} = method.node
+    return first.arguments.length === params.length && params.length >= 3 && call.arguments.length <= params.length &&
+      params.every((p,i) => p.type === 'Identifier' && first.arguments[i].type === 'Identifier' && first.arguments[i].name === p.name)
+  }
+  function legacyGroups(m, fn) {
+    // 旧式注册要在同一函数中同时找到势力 ID 和它的译名。
+    const values = new Map(), groups = new Set()
+    for (const statement of fn.body.body || []) {
+      const expr = statement.expression
+      if (statement.type !== 'ExpressionStatement' || !hostBinding(m, m.nodeScopes.get(expr), 'lib', true)) continue
+      if (expr.type === 'CallExpression' && members(expr.callee)?.join('.') === 'lib.group.add') {
+        const id = valueOf(expr.arguments[0], m)
+        if (isEntryId(id)) groups.add(id)
+      } else if (expr.type === 'AssignmentExpression' && expr.operator === '=') {
+        const path = members(expr.left)
+        if (path?.length === 3 && path[0] === 'lib' && path[1] === 'translate') values.set(path[2],expr.right)
+      }
+    }
+    for (const id of groups) if (values.has(id)) options.projectGroup(id,values.get(id),values.get(id+'2'),null,projectField(m))
   }
   function readProjectGroup(call, m) {
     const [key, short, full, config] = call.arguments
@@ -399,8 +458,7 @@ export function sourceModel(code, options = {}) {
     }
     return provenance(node.callee, m)
   }
-  function propertyData(prop, m) {
-    const name = keyOf(prop)
+  function propertyData(prop, m, name = keyOf(prop)) {
     if (name == null) return null
     let value = prop.value
     if (characterConstructor(value, m)) value = value.arguments[0]
@@ -783,6 +841,57 @@ export function sourceModel(code, options = {}) {
         source: { file: m.file, start: node.start, end: node.end - 1 },
         uncertain: descriptor.type !== 'object' || descriptor.uncertain || data?.type === 'unknown' } })
   }
+  // 只追踪表自身的顶层 for...in，不执行包里的函数或读取用户的游戏配置。
+  const portraitTables = new WeakMap()
+  function portraitPattern(m, table, id) {
+    if (!portraitTables.has(m)) {
+      const templates = new Map()
+      portraitTables.set(m, templates)
+      for (const loop of m.ast.body) {
+        if (loop.type !== 'ForInStatement' || loop.body.type !== 'BlockStatement' || loop.left.type !== 'VariableDeclaration') continue
+        const key = loop.left.declarations[0].id
+        const binding = bindingOf(key, m), source = resolve(loop.right, m)
+        if (!binding || binding.mutated || binding.scope !== m.nodeScopes.get(loop) ||
+            source?.m !== m || source.node.type !== 'ObjectExpression' || source.node.end > loop.start) continue
+        for (const statement of loop.body.body) {
+          const expr = statement.expression
+          if (statement.type !== 'ExpressionStatement') continue
+          let target, image
+          if (expr.type === 'AssignmentExpression' && expr.operator === '=' && expr.left.type === 'MemberExpression' &&
+              !expr.left.computed && expr.left.property.name === 'img') {
+            target = expr.left.object
+            image = expr.right
+          } else if (expr.type === 'CallExpression' && expr.arguments.length === 1 && expr.callee.type === 'MemberExpression' &&
+              !expr.callee.computed && expr.callee.property.name === 'push' && expr.callee.object.type === 'MemberExpression' &&
+              !expr.callee.object.computed && expr.callee.object.property.name === 'trashBin') {
+            target = expr.callee.object.object
+            image = expr.arguments[0]
+          }
+          if (target?.type !== 'MemberExpression' || !target.computed || bindingOf(target.property, m) !== binding ||
+              resolve(target.object, m)?.node !== source.node) continue
+          templates.set(source.node, templates.has(source.node) ? null : {binding, image})
+        }
+      }
+    }
+    const patterns = portraitTables.get(m)
+    if (!patterns.has(table)) return
+    const pattern = patterns.get(table)
+    if (!pattern) return {}
+    const field = (node, read) => {
+      if (bindingOf(node, m) === pattern.binding) return read({type:'Literal', value:id}, field)
+      const ref = resolve(node, m)
+      if (!ref || ref.m !== m || ref.node.end > pattern.image.end) return
+      const n = ref.node
+      if (n.type === 'MemberExpression') {
+        const path = members(n)
+        if (path?.length === 3 && path[0] === 'lib' && path[1] === 'config' && hostBinding(m, m.nodeScopes.get(n), 'lib', true)) {
+          return read({type:'Literal', value:'*'}, field)
+        }
+      }
+      return read(n, field)
+    }
+    return {image:pattern.image, field}
+  }
   function addTable(node, m, kind, inferred = false, depth = 0, derived = false) {
     if (depth > MAX_DEPTH) { addIssue(m, 'Static table depth limit', kind); return }
     const ref = resolve(node, m)
@@ -792,6 +901,7 @@ export function sourceModel(code, options = {}) {
       else addIssue(m, 'Unresolved content table', kind)
       return
     }
+    if (node.type === 'Identifier' && bindingOf(node, m)?.mutated) derived = true
     node = ref.node; m = ref.m
     const token = m.file + ':' + node.start + ':' + kind
     if (activeTables.has(token)) { addIssue(m, 'Cyclic table spread', kind); return }
@@ -808,9 +918,11 @@ export function sourceModel(code, options = {}) {
     }
     const own = explicit.filter(p => contentShape(p, m, kind, inferred))
     if (inferred && explicit.length && !own.length && !node.properties.some(p => p.type === 'SpreadElement')) return
-    if (derived) for (const prop of node.properties) {
-      derivedProperties.add(m.file + ':' + prop.start)
-      for (const table of tables) if (table.file === m.file && table.start === prop.start) { table.readOnly = true; table.indirect = true }
+    if (derived) {
+      for (const prop of node.properties) derivedProperties.add(m.file + ':' + prop.start)
+      if (visitedTables.has(token)) for (const table of tables) {
+        if (table.file === m.file && table.sectionStart === node.start) table.readOnly = table.indirect = true
+      }
     }
     if (visitedTables.has(token)) return
     visitedTables.add(token)
@@ -821,7 +933,11 @@ export function sourceModel(code, options = {}) {
     const cardText = options.projectEntry && kind === 'card' && !wrapper ? nestedCardText(node) : undefined
     for (const prop of node.properties) {
       if (prop.type === 'SpreadElement') { addTable(prop.argument, m, kind, inferred, depth + 1, derived); continue }
-      const id = keyOf(prop)
+      // 技能表的 [常量] 可静态定位，但原文不是可直接改写的字面键。
+      const computed = options.allModules && kind === 'skill' && prop.computed && prop.kind === 'init' &&
+        !prop.method && prop.key.type === 'Identifier' && prop.value.type === 'ObjectExpression'
+      const id = computed ? valueOf(prop.key, m) : keyOf(prop)
+      if (computed && (!isEntryId(id) || kinds.has(id))) continue
       if (wrapper && kinds.has(id)) {
         if (derived && kind === 'translate' && id !== 'translate') { addIssue(m, 'Non-translation field in a derived translation table', 'translate'); continue }
         addTable(prop.value, m, id, false, depth + 1, derived); continue
@@ -833,16 +949,20 @@ export function sourceModel(code, options = {}) {
         const ref = resolve(prop.value, m)
         const value = ref && characterConstructor(ref.node, ref.m) ? ref.node.arguments[0] : ref?.node
         options.projectEntry({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, value, cardText,
+          portrait: kind === 'character' && isEntryId(id) ? portraitPattern(m, node, id) : undefined,
           field: projectField(ref?.m || m), source: ref?.m.file || m.file })
       }
-      if (!contentShape(prop, m, kind, inferred)) continue
+      if (!computed && !contentShape(prop, m, kind, inferred)) continue
       const key = m.file + ':' + prop.start + ':' + kind
       if (physical.has(key)) continue
       physical.add(key)
-      const data = propertyData(prop, m)
+      const data = propertyData(prop, m, id)
+      const indirect = !!computed || derived || m.file !== file
       tables.push({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, sectionStart: node.start, sectionEnd: node.end - 1, valueType: prop.value.type,
-        readOnly: !!data.readOnly || derived || m.file !== file, indirect: derived || m.file !== file, skillIds: data.skillIds, skillsDynamic: data.skillsDynamic,
-        ...(data.literalValue !== undefined ? { literalValue: data.literalValue } : {}), text: m.code.slice(prop.start, prop.end) })
+        readOnly: !!data.readOnly || indirect, indirect, skillIds: data.skillIds, skillsDynamic: data.skillsDynamic,
+        ...(data.literalValue !== undefined ? { literalValue: data.literalValue }
+          : kind === 'translate' && prop.value.type === 'TemplateLiteral' && !prop.value.expressions.length
+            ? { literalValue: translationLabel(prop.value) } : {}), text: m.code.slice(prop.start, prop.end) })
     }
     activeTables.delete(token)
   }
@@ -906,6 +1026,10 @@ export function sourceModel(code, options = {}) {
     const found = []
     if (/Function/.test(ref.node.type)) {
       if (ref.node.body.type === 'ObjectExpression') return [{ node: ref.node.body, m: ref.m }]
+      if (options.allModules && !options.cardChecks && ref.node.body.type === 'Identifier') {
+        const result = resolve(ref.node.body, ref.m)
+        return result?.node.type === 'ObjectExpression' ? [result] : []
+      }
       const visit = n => {
         if (!n || typeof n !== 'object') return
         if (n.type === 'ReturnStatement') { const r = resolve(n.argument, ref.m); if (r?.node.type === 'ObjectExpression') found.push(r); return }
@@ -943,6 +1067,7 @@ export function sourceModel(code, options = {}) {
     if (!targets.length) {
       registrations.push({ kind, id, file: m.file, descriptor: null, start: call.start, end: call.end - 1, dynamic: true })
       if (kind === 'mode') addIssue(m, 'Dynamic or unresolved mode registration', kind)
+      if (kind === 'character') addIssue(m, '武将包在运行时组装，仅列出可静态定位的定义。', kind)
     } else for (const target of targets) {
       const isImport = members(call.callee)?.join('.') === 'game.import'
       const named = valueOf(target.node.properties.find(p => keyOf(p) === 'name')?.value, target.m)
@@ -952,6 +1077,116 @@ export function sourceModel(code, options = {}) {
         descriptor: { file: target.m.file, open: target.node.start, close: target.node.end - 1 }, start: call.start, end: call.end - 1, dynamic: !effectiveId || flow.conditional,
         ...(flow.conditional ? { conditional: true } : {}) })
       descriptor(target.node, target.m)
+    }
+  }
+  // for (const k in packs) { const p = packs[k]; game.import('character', () => p) }
+  // 只接受循环本身的键和同一张静态包表，不从变量名猜测归属。
+  function loopPackages(m, call, scope) {
+    if (scope.fn || !hostBinding(m, scope, 'game', true) || !registrationFlow(m, call).reachable) return
+    const factory = resolve(call.arguments[1], m)
+    if (!factory || factory.m !== m || factory.node.type !== 'ArrowFunctionExpression') return
+    const entry = resolve(factory.node.body, m)
+    if (!entry || entry.m !== m || entry.node.type !== 'MemberExpression' || !entry.node.computed) return
+    const key = bindingOf(entry.node.property, m)
+    if (!key || key.mutated) return
+    let loop = m.parents.get(call)
+    while (loop && (loop.type !== 'ForInStatement' || m.nodeScopes.get(loop) !== key.scope)) loop = m.parents.get(loop)
+    if (!loop || loop.left.declarations?.[0]?.id.name !== entry.node.property.name) return
+    const collection = resolve(loop.right, m), source = resolve(entry.node.object, m)
+    if (collection?.node.type !== 'ObjectExpression' || collection.node !== source?.node || collection.m !== source.m) return
+    for (const p of collection.node.properties) {
+      if (keyOf(p)) descriptor(p.value, collection.m)
+    }
+  }
+
+  // 只沿已经确认的表合并模块顶层 Object.assign 的静态来源。
+  function readMergedTables() {
+    for (const m of models.values()) for (const {node, scope} of m.calls) {
+      if (scope !== m.root || m.parents.get(node)?.type !== 'ExpressionStatement' ||
+          m.parents.get(m.parents.get(node)) !== m.ast || members(node.callee)?.join('.') !== 'Object.assign' || !intrinsic(m, node, 'Object')) continue
+      const [target, ...parts] = node.arguments
+      if (target?.type !== 'Identifier') continue
+      const dest = resolve(target, m)
+      if (dest?.node.type !== 'ObjectExpression' || dest.m !== m || dest.node.end > node.start) continue
+      for (const kind of kinds) {
+        if (!visitedTables.has(m.file + ':' + dest.node.start + ':' + kind)) continue
+        for (const part of parts) {
+          const src = resolve(part, m)
+          if (src?.node.type !== 'ObjectExpression' || (src.m === m && part.type === 'Identifier' && src.node.end > node.start)) {
+            addIssue(m, '部分合并项由运行时生成。', kind)
+            continue
+          }
+          if (!visitedTables.has(src.m.file + ':' + src.node.start + ':' + kind)) addTable(src.node, src.m, kind, false, 0, true)
+        }
+      }
+    }
+  }
+  // 加载钩子可能跨文件调用注册函数。仅追踪直接调用，不把回调或未调用的示例当成包定义。
+  function readLifecycleRegistrations() {
+    const pending = [], seen = new Set()
+    const key = (m, fn) => m.file + ':' + fn.start
+    function enqueue(node, m, depth, conditional) {
+      const ref = resolve(node, m)
+      if (!ref || !/Function/.test(ref.node.type) || ref.node.generator) return
+      const id = key(ref.m, ref.node)
+      if (seen.has(id)) return
+      if (depth > MAX_DEPTH) { addIssue(m, '武将包的注册调用层级过深。', 'character'); return }
+      seen.add(id)
+      pending.push({ m: ref.m, id, depth, conditional })
+    }
+    for (const {node, m} of entryRoots) {
+      for (const target of objectDescriptors(node, m)) {
+        for (const p of target.node.properties) {
+          if (lifecycle.has(fieldOf(p))) enqueue(p.value, target.m, 0, false)
+        }
+      }
+    }
+    const first = tables.length
+    const calls = new Map(), groupMethods = new Set()
+    if (options.projectGroup) for (const m of models.values()) for (const {node, scope} of m.calls) {
+      if (scope.fn && members(node.callee)?.join('.') === 'lib.group.add') groupMethods.add(scope.fn)
+    }
+    for (const m of models.values()) for (const call of m.calls) {
+      const {node, scope} = call
+      if (node.callee.type !== 'Identifier') {
+        if (members(node.callee)?.join('.') === 'game.import') {
+          if (!['character','card'].includes(valueOf(node.arguments[0], m))) continue
+          if (!scope.fn && scope !== m.root) loopPackages(m, node, scope)
+        } else if (!groupMethods.size || !scope.fn || node.callee.object?.type !== 'Identifier') continue
+      }
+      if (!scope.fn || !pending.length) continue
+      const id = key(m, scope.fn)
+      if (!calls.has(id)) calls.set(id, [])
+      calls.get(id).push(call)
+    }
+    for (const {m, id, depth, conditional} of pending) {
+      for (const {node, scope} of calls.get(id) || []) {
+        const flow = registrationFlow(m, node)
+        if (!flow.reachable) continue
+        if (node.callee.type === 'Identifier') {
+          enqueue(node.callee, m, depth + 1, conditional || flow.conditional)
+        } else if (members(node.callee)?.join('.') === 'game.import') {
+          if (hostBinding(m, scope, 'game', true)) register(m, node, valueOf(node.arguments[0], m), node.arguments[0], node.arguments[1], {conditional: conditional || flow.conditional})
+        } else {
+          const method = directMethod(node.callee, m)
+          if (method && groupMethods.delete(method.node)) legacyGroups(method.m, method.node)
+        }
+      }
+    }
+    // 这一路径只补足项目和任务的读取，不扩大单文件可写区块。
+    for (let i = first; i < tables.length; i++) tables[i].readOnly = tables[i].indirect = true
+    if (!options.projectGroupFallback) return
+    // lib.translate[id] = lib.translate[id] || '名称' 只能补充同一势力的缺省译名。
+    for (const m of models.values()) for (const node of m.assignments) {
+      const {left, right} = node
+      if (node.operator !== '=' || right.type !== 'LogicalExpression' || right.operator !== '||') continue
+      const parts = members(left)
+      if (parts?.length !== 3 || parts[0] !== 'lib' || parts[1] !== 'translate' || !isEntryId(parts[2])) continue
+      const prior = members(right.left), scope = m.nodeScopes.get(node)
+      if (prior?.length !== 3 || !prior.every((p, i) => p === parts[i])) continue
+      if (!scope.fn || !seen.has(key(m, scope.fn)) || !hostBinding(m, scope, 'lib', true) || !registrationFlow(m, node).reachable) continue
+      const name = valueOf(right.right, m)
+      if (typeof name === 'string' && name.trim()) options.projectGroupFallback(parts[2], name)
     }
   }
   function process(m) {
@@ -971,6 +1206,7 @@ export function sourceModel(code, options = {}) {
       const target = exportRef(m, 'default', new Set())
       if (target) {
         descriptor(target.node, target.m)
+        if (m === main) entryRoots.push(target)
         const node = target.node
         const isDescriptor = node.type === 'ObjectExpression' && node.properties.some(p => ['name', 'package', 'start', 'precontent', 'content', 'characterPack', 'cardPack'].includes(keyOf(p)))
         const hint = hintFor(m.file)
@@ -993,11 +1229,12 @@ export function sourceModel(code, options = {}) {
     }
     for (const { node, scope } of m.calls) {
       const chain = members(node.callee)
-      if (chain?.join('.') === 'game.import' && scope === m.root && hostGame(m, scope)) {
+      if (chain?.join('.') === 'game.import' && scope === m.root && hostBinding(m, scope, 'game')) {
         const kind = valueOf(node.arguments[0], m)
         if (['extension', 'character', 'card', 'mode'].includes(kind)) {
           const factory = resolve(node.arguments[1], m)
           if (factory && /Function/.test(factory.node.type)) engineFactories.add(factory.m.file + ':' + factory.node.start)
+          if (m === main && kind === 'extension') entryRoots.push({ node: node.arguments[1], m })
           descriptor(node.arguments[1], m)
           register(m, node, kind, node.arguments[0], node.arguments[1])
         }
@@ -1013,17 +1250,22 @@ export function sourceModel(code, options = {}) {
   for (const m of models.values()) {
     const scopeDepth = scope => { let n = 0; for (; scope; scope = scope.parent) if (scope.fn) n++; return n }
     for (const { node, scope } of [...m.calls].sort((a, b) => scopeDepth(a.scope) - scopeDepth(b.scope) || a.node.start - b.node.start)) {
-      if (options.projectGroup && members(node.callee)?.join('.') === 'game.addGroup' && hostGame(m, scope, true) && registrationFlow(m, node).reachable) {
-        readProjectGroup(node, m)
+      const callee = members(node.callee)
+      if (options.projectGroup && callee?.length === 2 && callee[1] === 'addGroup' && registrationFlow(m, node).reachable) {
+        if (callee[0] === 'game' ? hostBinding(m, scope, 'game', true) : forwardsGroup(node, m)) readProjectGroup(node, m)
       }
-      if (members(node.callee)?.join('.') !== 'game.addMode') continue
+      if (callee?.join('.') !== 'game.addMode') continue
       const flow = registrationFlow(m, node)
       if (!flow.reachable) continue
       if (tables.some(t => t.file === m.file && t.kind !== 'translate' && node.start > t.start && node.end - 1 < t.end)) continue
-      const allowed = (scope === m.root || scope.fn && allowedFunctions.has(m.file + ':' + scope.fn.start)) && hostGame(m, scope, true)
+      const allowed = (scope === m.root || scope.fn && allowedFunctions.has(m.file + ':' + scope.fn.start)) && hostBinding(m, scope, 'game', true)
       if (allowed) register(m, node, 'mode', node.arguments[0], node.arguments[1], flow)
       else addIssue(m, 'Registration outside a trusted direct lifecycle or using a shadowed game binding', 'mode')
     }
+  }
+  if (options.allModules && !options.cardChecks) {
+    readLifecycleRegistrations()
+    readMergedTables()
   }
   // A standalone export and its registration may describe the same physical mode.
   for (const r of registrations) {

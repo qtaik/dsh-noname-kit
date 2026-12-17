@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import {mount,status} from './fixtures/online-panel.mjs';
+
+const initial = status();
+const check = initial.bridge.cfg.networkCheck = {active:''};
+initial.savedIdentity = {name:'甲',avatar:''};
+const panel = await mount(initial);
+const field = name => node => node.tag === 'input' && node.props['aria-label'] === name;
+const title = '联机前检测与房主推荐';
+const fold = panel.all().find(node => node.props.role === 'button' && JSON.stringify(node.children).includes(title));
+assert(fold);
+assert.equal(panel.commands.length,0);
+fold.props.onClick();
+await panel.advance(1);
+assert.equal(panel.commands.length,0);
+assert(panel.text().includes('不使用 TURN'));
+assert.equal(await panel.click('加入测速'),false);
+await panel.click('检测本机');
+assert.deepEqual(panel.commands.at(-1),{action:'network_check',args:{kind:'local'}});
+check.active='local';
+await panel.update({...initial});
+assert(!panel.button('创建测速组'));
+await panel.click('取消检测');
+assert.deepEqual(panel.commands.at(-1).args,{kind:'stop'});
+
+check.active='';
+check.local={at:Date.now(),udp:true,mapping:'changed',adapters:2,v6:true};
+await panel.update({...initial});
+assert.match(panel.text(),/映射不同/);
+assert.match(panel.text(),/检测到公网 IPv6 地址/);
+assert(!panel.text().includes('IPv6 直连'));
+await panel.click('创建测速组');
+assert.deepEqual(panel.commands.at(-1),{action:'network_check',args:{kind:'create',name:'甲'}});
+const code='NNKT1.'+'a'.repeat(32);
+const group = check.group = {code,leader:true,remaining:140,reason:'pending',players:[
+  {id:'a',name:'甲',me:true,waiting:1,connected:1,worst:42},
+  {id:'b',name:'乙',waiting:0,connected:2,worst:60,link:{ms:42,route:'ipv6'}},
+  {id:'c',name:'丙',waiting:1,connected:1,worst:60},
+]};
+check.active='create';
+await panel.update({...initial});
+assert.match(panel.text(),/正在逐对测速/);
+assert(!panel.text().includes('建议由'));
+await panel.click('复制测速码');
+assert.equal(panel.copied.at(-1),code);
+assert.match(panel.text(),/与你 · IPv6 直连 42 ms/);
+group.reason='ready';
+group.recommend='b';
+group.players[2].link={ms:801,route:'adapter',v6:'unconfirmed'};
+await panel.update({...initial});
+assert.match(panel.text(),/建议由 乙 建房/);
+assert.match(panel.text(),/虚拟网卡 801 ms/);
+assert.match(panel.text(),/IPv6 未确认/);
+group.reason='unreachable';
+group.recommend=null;
+await panel.update({...initial});
+assert.match(panel.text(),/暂时没有能连齐所有人的房主/);
+await panel.click('结束测速');
+assert.deepEqual(panel.commands.at(-1),{action:'network_check',args:{kind:'stop'}});
+check.active='';
+delete check.group;
+await panel.update({...initial});
+await panel.change(field('测速昵称'),'丁');
+await panel.change(field('测速码'),code);
+await panel.click('加入测速');
+assert.deepEqual(panel.commands.at(-1),{action:'network_check',args:{kind:'join',name:'丁',code}});
+assert.equal(panel.all().find(field('测速码')).props.value,'');
+initial.bridge.state={phase:'room_open',lobbyOpen:true};
+await panel.update({...initial});
+assert(!panel.text().includes(title));
+const old=await mount(status());
+old.all().find(n=>n.props.role==='button' && JSON.stringify(n.children).includes(title)).props.onClick();
+await old.advance(1);
+assert(!old.button('检测本机'));
+assert.match(old.text(),/请先更新联机内核/);
+console.log('全部通过: 5 项');

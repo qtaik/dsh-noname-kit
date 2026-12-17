@@ -65,6 +65,13 @@ window.__ModuleLoader__.load({
       '.nnk-panel{position:fixed;width:380px;max-height:560px;display:flex;flex-direction:column;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:12px;box-shadow:0 8px 28px rgba(0,0,0,.25);z-index:60}',
       '.nnk-panel-head{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--dsw-alias-border-l2);cursor:move;user-select:none}',
       '.nnk-panel-title{font-weight:600;font-size:13px;color:var(--dsw-alias-label-primary)}',
+      '.nnk-help-open{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:13px;color:var(--dsw-alias-label-secondary);background:transparent;border:0;border-radius:6px;cursor:pointer;white-space:nowrap;padding:5px 7px}',
+      '.nnk-help-open:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2)}',
+      '.nnk-panel-head>.nnk-help-open{margin-left:auto;margin-right:6px}',
+      '.nnk-appearancebar:has(>.nnk-help-open){flex-wrap:wrap}',
+      'dialog.nnk-guide{box-sizing:border-box;inset:0;margin:auto;padding:0;width:min(1020px,96vw);height:min(820px,92vh);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;background:var(--dsw-alias-bg-layer-1,Canvas);color:var(--dsw-alias-label-primary,CanvasText);box-shadow:0 20px 70px #0003;cursor:auto;user-select:text;font:14px/1.65 "Segoe UI","Microsoft YaHei UI",sans-serif;text-align:left;white-space:normal}',
+      'dialog.nnk-guide::backdrop{background:#0b132160}',
+      '.nnk-guide-loading{display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap;padding:32px 18px}',
       '.nnk-brand-icon{display:block;flex-shrink:0;object-fit:contain}',
       '.nnk-brand-label,.nnk-modern .nnk-identity.nnk-brand-label{display:inline-flex;align-items:center;gap:6px}',
       '.nnk-panel-close{border:none;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font-size:16px;line-height:1;padding:2px 6px}',
@@ -79,6 +86,11 @@ window.__ModuleLoader__.load({
       '.nnk-path-row .nnk-input{flex:1 1 125px;min-width:0;width:auto}',
       '.nnk-path-row .nnk-smallbtn{flex:none;white-space:nowrap;margin:0;min-height:34px}',
       '.nnk-skill-fields .nnk-path-field{margin-top:4px}',
+      '.nnk-skill-copy{display:grid;gap:5px;margin:8px 0 10px;min-width:0}',
+      '.nnk-skill-copy label{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 8px;font-size:13px;font-weight:600;color:inherit;cursor:text}',
+      '.nnk-skill-copy label:not(:first-child){margin-top:5px}',
+      '.nnk-skill-copy .nnk-hint{margin:0;font-weight:400}',
+      '.nnk-skill-copy .nnk-textarea{width:100%;min-height:60px;box-sizing:border-box;resize:vertical}',
       '.nnk-path-summary{overflow-wrap:anywhere;font-size:12px;line-height:1.5;margin-top:4px}',
       '.nnk-smallbtn:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}',
       '.nnk-fbrow{border-left:3px solid var(--dsw-alias-border-l2);padding:2px 8px;margin:4px 0;font-size:12px;color:var(--dsw-alias-label-secondary)}',
@@ -747,7 +759,7 @@ window.__ModuleLoader__.load({
       var state = React.useState(Object.assign({
         mode: 'new', type: 'character', folder: '我的扩展', taskId: '', title: '', idPrefix: '',
         packageAuthor: '', packageIntro: '', packageVersion: '1.0',
-        charInfo: '', skills: [{ name: '', desc: '', audios: '' }], image: '', dieAudios: '', archiveIds: null, archiveFailed: false, notes: [],
+        charInfo: '', skills: [{ name: '', desc: '', note: '', audios: '' }], cardEffect: '', image: '', dieAudios: '', archiveIds: null, archiveFailed: false, notes: [],
         createFaction: false, factionName: '', factionImage: '', factionColor: '', usePortraitVideo: false, portraitVideo: '',
         pileJoin: false, pileRows: [{ suit: 'spade', point: '' }],
         style: 'classic', packageLayout: 'single', layoutHint: '', writeMode: 'auto',
@@ -764,7 +776,7 @@ window.__ModuleLoader__.load({
         goal: initial.id || (initial.folder && initial.type === 'mode') ? 'edit' : 'create',
         folder: initial.folder ? '' : '我的扩展', extList: initial.folders
       } : {}));
-      // pickedSkills = [{ id, name, note }]:勾选的技能 + 用户当场写的修改内容
+      // 勾选已有技能时，desc 只放用户指定的替换原文，note 记录实现要求。
       var form = state[0], setForm = state[1];
       var sessionChoiceKey = 'dsh-noname-kit.newTaskSession';
       var sessionChoice = React.useState(function () {
@@ -1029,7 +1041,7 @@ window.__ModuleLoader__.load({
 
       var togglePicked = function (id, name) {
         var has = form.pickedSkills.some(function (p) { return p.id === id });
-        patch({ pickedSkills: has ? form.pickedSkills.filter(function (p) { return p.id !== id }) : form.pickedSkills.concat([{ id: id, name: name, note: '' }]) });
+        patch({ pickedSkills: has ? form.pickedSkills.filter(function (p) { return p.id !== id }) : form.pickedSkills.concat([{ id: id, name: name, desc: '', note: '' }]) });
       };
 
       var updatePicked = function (id, changes) {
@@ -1123,10 +1135,10 @@ window.__ModuleLoader__.load({
         }, function (e) { patch({ busy: false, currentInfo: '❌ 建立失败: ' + (e && e.message || e) }) });
       };
 
-      // 技能列表行:{ name, desc, audios }(audios = 配音源路径,逗号分隔的原始输入)
+      // 注释随技能一起排序，始终与局内文本分开。
       var addSkill = function () {
         setSkillView(function (prev) { return { ids: prev.ids.concat([prev.serial + 1]), serial: prev.serial + 1, folded: prev.folded } });
-        patch({ skills: form.skills.concat([{ name: '', desc: '' }]) });
+        patch({ skills: form.skills.concat([{ name: '', desc: '', note: '', audios: '' }]) });
       };
       var removeSkill = function (idx) {
         var skills = form.skills.filter(function (row, i) { return i !== idx });
@@ -1157,11 +1169,14 @@ window.__ModuleLoader__.load({
         var isMode = form.type === 'mode';
         var isMechanic = form.type === 'mechanic';
         var isModeCreate = isMode && !editingExisting;
-        var filledSkills = form.skills.filter(function (s) { return s.name.trim() || s.desc.trim() });
+        var filledSkills = form.skills.filter(function (s) { return s.name.trim() || s.desc.trim() || s.note.trim() });
         var errSet = function (msg) { setForm(function (prev) { return Object.assign({}, prev, { err: msg }) }) };
         if (form.type === 'character' && (!editingExisting || form.addSkills) && form.skills.some(function (s) {
           return s.mechanicIds && s.mechanicIds.length && !s.name.trim();
         })) { errSet('请为引用了机制的技能填写名称'); return }
+        if (form.type === 'character' && (!editingExisting || form.addSkills) && filledSkills.some(function (s) { return !s.name.trim() })) {
+          errSet('请为填写了局内文本或注释的技能补上技能名'); return
+        }
         var mechanic = null;
         var title = (isMechanic ? form.mechanicName : form.title).trim();
         if (isMechanic) {
@@ -1193,14 +1208,15 @@ window.__ModuleLoader__.load({
           var entryLabel = form.type === 'mode' ? '规则/条目' : (form.type === 'card' ? '卡牌' : '武将');
           if (isMode && form.entryList.length > 1 && !form.entryId && form.entryList.some(function (item) { return !item.ambiguous })) { errSet('请先选择要修改的模式'); return }
           if (form.type !== 'mode' && !form.entryId) { errSet('请先选择要修改的' + entryLabel); return }
-          var emptyNote = form.pickedSkills.filter(function (p) { return !p.note.trim() && !(p.mechanicIds || []).length }).map(function (p) { return p.name || p.id });
-          if (emptyNote.length) { errSet('勾选的技能要填写修改内容或选择机制: ' + emptyNote.join('、')); return }
-          var addSkillFilled = form.addSkills && form.type === 'character' && form.skills.some(function (s) { return s.name.trim() || s.desc.trim() });
+          var emptyNote = form.pickedSkills.filter(function (p) { return !p.desc.trim() && !p.note.trim() && !(p.mechanicIds || []).length }).map(function (p) { return p.name || p.id });
+          if (emptyNote.length) { errSet('勾选的技能要填写新文本、修改注释或选择机制：' + emptyNote.join('、')); return }
+          var addSkillFilled = form.addSkills && form.type === 'character' && filledSkills.length > 0;
           var modeRulesFilled = isMode && form.rules.trim();
           var videoEditSelected = form.type === 'character' && form.usePortraitVideo;
           if (!form.editNotes.trim() && !form.pickedSkills.length && !addSkillFilled && !modeRulesFilled && !videoEditSelected) { errSet('请填写改动描述、选择技能改动，或为武将勾选视频动态立绘——至少填一项'); return }
         } else {
-          if (!filledSkills.length) { errSet('请至少填写一个技能(技能名和效果至少填一处)'); return }
+          if (form.type === 'card' && !form.cardEffect.trim()) { errSet('请填写卡牌效果'); return }
+          if (form.type === 'character' && !filledSkills.length) { errSet('请至少填写一个技能'); return }
           if (!form.folder.trim()) { errSet('目标扩展文件夹不能为空'); return }
           if (form.type === 'card' && form.pileJoin && !form.pileRows.some(function (r) { return r.point !== '' })) { errSet('选了「加入牌堆」但没填任何牌的花色点数——至少填一行,或改选「不加入牌堆」'); return }
         }
@@ -1228,22 +1244,32 @@ window.__ModuleLoader__.load({
         setForm(function (prev) { return Object.assign({}, prev, { busy: true, err: '', notice: '' }) });
 
         var type = form.type;
-        var newSkillRows = type === 'character' && (!editingExisting || form.addSkills)
-          ? filledSkills.map(function (s) { return { name: s.name.trim(), desc: s.desc.trim(), audios: splitAudioPaths(s.audios), mechanicIds: s.mechanicIds || [] } })
-          : [];
+        function skillRequest(s) {
+          var original = s.desc.trim() ? s.desc : '';
+          var row = {
+            name: (s.name || '').trim() || s.id, desc: original,
+            textMode: original ? 'exact' : s.id ? 'keep' : 'draft',
+            implementationNote: s.note.trim(), mechanicIds: s.mechanicIds || [],
+          };
+          if (s.id) row.skillId = s.id;
+          else row.audios = splitAudioPaths(s.audios);
+          return row;
+        }
+        var newSkillRows = type === 'character' && (!editingExisting || form.addSkills) ? filledSkills.map(skillRequest) : [];
+        var pickedSkillRows = editingExisting ? form.pickedSkills.map(skillRequest) : [];
         var skills = isMechanic ? [{ name: title, desc: mechanic.rules }]
           : isMode && !editingExisting
           ? []
           : editingExisting
           ? [].concat(
               form.editNotes.trim() ? [{ name: form.type === 'mode' ? '模式包调整' : '修改 ' + form.entryId, desc: form.editNotes.trim() }] : [],
-              form.pickedSkills.map(function (p) { return { name: p.name || p.id, desc: p.note.trim(), mechanicIds: p.mechanicIds || [] } }),
+              pickedSkillRows,
               newSkillRows,
               isMode && form.rules.trim() ? [{ name: '模式规则调整', desc: form.rules.trim() }] : []
             )
           : (type === 'character'
           ? newSkillRows
-          : [{ name: form.title.trim() || '新卡牌', desc: (form.skills[0] && form.skills[0].desc ? form.skills[0].desc.trim() : '') }]);
+          : [{ name: form.title.trim() || '新卡牌', desc: form.cardEffect.trim() }]);
         if (editingExisting && portraitVideo) {
           var videoNodeName = '视频动态立绘', videoNodeNumber = 1;
           while (skills.some(function (s) { return s.name === videoNodeName })) { videoNodeName = '视频动态立绘 ' + (++videoNodeNumber) }
@@ -1284,7 +1310,20 @@ window.__ModuleLoader__.load({
           var generationOnly = ctx2.generationOnly;
           var gameDir = generationOnly ? '' : ctx2.gameDir || '';
           var gameDirPosix = ctx2.gameDirPosix || '';
-          var skillLines = skills.map(function (s, i) { return (i + 1) + '. ' + s.name + (s.desc ? ':' + s.desc : '') }).join('\n');
+          function skillLines(rows) {
+            return rows.map(function (s, i) {
+              var heading = (i + 1) + '. ' + s.name + (s.skillId ? '(内部ID ' + s.skillId + ')' : '');
+              if (!s.textMode) return heading + (s.desc ? ':' + s.desc : '');
+              return [heading,
+                s.textMode === 'exact' ? '局内技能文本（逐字保留）：' + JSON.stringify(s.desc)
+                  : s.textMode === 'keep' ? '局内技能文本：保留现有原文。' : '局内技能文本：请在确认清单中拟写，待我确认。',
+                s.implementationNote ? '注释（只供实现）：' + JSON.stringify(s.implementationNote) : ''
+              ].filter(Boolean).join('\n');
+            }).join('\n');
+          }
+          var skillTextRule = pickedSkillRows.length || newSkillRows.length
+            ? '局内原文按 JSON 字符串解码后原样写入对应的 _info，保留标点、空格和换行。注释只用于理解实现，不写入局内文本、动态描述或提示。两者冲突先问我。每次写入都带上本任务的 taskId。'
+            : '';
           var mechanicReferences = skills.filter(function (s) { return s.mechanicIds && s.mechanicIds.length }).map(function (s) {
             return '- ' + s.name + '：' + s.mechanicIds.map(function (id) {
               var item = mechanisms.find(function (row) { return row.id === id });
@@ -1409,7 +1448,6 @@ window.__ModuleLoader__.load({
               form.idPrefix.trim() ? '内部 ID 命名规则:模式名/新增技能的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,面向玩家展示的名称与描述写入 translate，内部规则技按实际展示需要设置。' : '',
             ].filter(Boolean).join('\n');
           } else if (editingExisting) {
-            var pickedSkillRows = form.pickedSkills;
             var entryFile = (form.entryList.filter(function (en) { return en.id === form.entryId })[0] || {}).file || 'extension.js';
             text = [
               '【无名杀工坊·编辑任务】',
@@ -1425,8 +1463,9 @@ window.__ModuleLoader__.load({
               (form.notes && form.notes.length ? '该包有历史注意点 ' + form.notes.length + ' 条(过往任务实测结论):与本任务相关时才用 noname_read_extension 传 notes:true 拉取,无关条目忽略,与需求冲突时以需求为准。' : ''),
               (form.editNotes.trim() ? '── ' + (type === 'mode' ? '模式骨架与规则改动' : (type === 'card' ? '卡牌' : '武将') + '改动(条目本身:体力/护甲/名称等)') + ' ──\n' + form.editNotes.trim() : ''),
               (type === 'mode' && form.rules.trim() ? '── 新增或调整的规则(用户逐条写的改动要求) ──\n' + form.rules.trim() : ''),
-              (pickedSkillRows.length ? '── 修改技能(用户逐技能写明的改动要求) ──\n' + pickedSkillRows.map(function (p, i) { return (i + 1) + '. ' + p.name + '(内部ID ' + p.id + '):' + p.note.trim() }).join('\n') : ''),
-              (newSkillRows.length ? '── 新增技能(加到目标' + (type === 'card' ? '卡牌' : '武将') + '上,按顺序实现) ──\n' + newSkillRows.map(function (s, i) { return (i + 1) + '. ' + s.name + (s.desc ? ':' + s.desc : '') }).join('\n') : ''),
+              (pickedSkillRows.length ? '── 修改技能 ──\n' + skillLines(pickedSkillRows) : ''),
+              (newSkillRows.length ? '── 新增技能(加到目标武将上,按顺序实现) ──\n' + skillLines(newSkillRows) : ''),
+              skillTextRule,
               '── 任务技能节点(收口时 noname_skills_written 的 skills 参数必须逐字使用这些名称) ──\n' + skills.map(function (s) { return '- ' + s.name }).join('\n'),
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
               form.image.trim() ? '── 图片 ──\n用户已提供图片路径: ' + form.image.trim() + '\n实现完成后用 noname_copy_images 复制进扩展包 image/ 目录,按目标条目ID(' + form.entryId + ')命名文件,调用时带上任务ID。' : '',
@@ -1449,7 +1488,8 @@ window.__ModuleLoader__.load({
               (form.charInfo.trim() ? '── 武将/卡牌基本信息(势力/体力/性别等)──\n' + form.charInfo.trim() : ''),
               (form.notes && form.notes.length ? '该包有历史注意点 ' + form.notes.length + ' 条(过往任务实测结论):与本任务相关时才用 noname_read_extension 传 notes:true 拉取,无关条目忽略,与需求冲突时以需求为准。' : ''),
               '── 技能/卡牌清单(按顺序实现) ──',
-              skillLines,
+              skillLines(skills),
+              skillTextRule,
               '── 牌堆 ──',
               pileText,
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
@@ -1475,7 +1515,8 @@ window.__ModuleLoader__.load({
               (gameDir ? '游戏目录(所有读写的根;bash 里写作 ' + gameDirPosix + '): ' + gameDir : ''),
               form.charInfo.trim() ? '── 基本信息 ──\n' + form.charInfo.trim() : '',
               '── 技能/卡牌清单(按顺序实现) ──',
-              skillLines,
+              skillLines(skills),
+              skillTextRule,
               '── 牌堆 ──',
               pileText,
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
@@ -1531,6 +1572,24 @@ window.__ModuleLoader__.load({
           }) : null);
       };
       // 技能列表编辑器(创建新武将 / 编辑已有+新增技能 共用)
+      function skillTextFields(row, key, change) {
+        var existing = !!row.id;
+        return h('div', { key: key, className: 'nnk-skill-copy' },
+          h('label', { htmlFor: key + '-text' }, '局内技能文本',
+            e('span', 'nnk-hint', existing ? '原样替换，留空保留原文' : '原样显示，留空让 AI 拟写后确认')),
+          h('textarea', {
+            id: key + '-text', className: 'nnk-textarea', rows: 3, value: row.desc,
+            placeholder: existing ? '需要修改局内文字时，填完整的新原文' : '例：回合结束时，你可以摸一张牌。',
+            onChange: function (ev) { change('desc', ev.target.value) },
+          }),
+          h('label', { htmlFor: key + '-note' }, '注释', e('span', 'nnk-hint', '只给 AI 看，不显示在局内')),
+          h('textarea', {
+            id: key + '-note', className: 'nnk-textarea', rows: 2, value: row.note,
+            placeholder: existing ? '说明要怎么改，例如只修复重复触发的问题' : '例：这里指每名角色的回合，包括我自己。',
+            onChange: function (ev) { change('note', ev.target.value) },
+          })
+        );
+      }
       var skillRows = function () {
         return [
           e('label', 'nnk-label', fieldLabelParts('技能列表(按此顺序逐个实现;可增删、排序)')),
@@ -1554,7 +1613,7 @@ window.__ModuleLoader__.load({
               h('div', { id: bodyId, className: 'nnk-skill-body' + (s.desc ? ' nnk-description-body' : '') + (folded ? ' nnk-skill-closed' : ''), 'data-nnk-description': s.desc ? true : undefined },
                 h('div', { className: 'nnk-skill-inner nnk-description-editor', inert: hidden ? '' : undefined, 'aria-hidden': hidden || undefined }, h('div', { className: 'nnk-skill-fields' },
               h('input', { className: 'nnk-input', value: s.name, placeholder: '技能名(显示名,例: 挥砍)', style: { marginBottom: '4px' }, onChange: function (ev) { setSkill(idx, 'name')(ev.target.value) } }),
-              h('textarea', { className: 'nnk-textarea', style: { minHeight: '60px' }, value: s.desc, placeholder: '效果:触发/频率/目标/数值/边界', onChange: function (ev) { setSkill(idx, 'desc')(ev.target.value) } }),
+              skillTextFields(s, bodyId, function (field, value) { setSkill(idx, field)(value) }),
               h(PathInput, { kind: 'audios', name: '技能 ' + (idx + 1) + ' 配音', value: s.audios || '', placeholder: '技能配音（可选，MP3 可多选，手填用逗号分隔）', onValue: setSkill(idx, 'audios') }),
               mechanicPicker(s.mechanicIds, setSkill(idx, 'mechanicIds'))
                 )),
@@ -1717,7 +1776,9 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'checkbox', checked: !!picked, onChange: function () { togglePicked(en.id, en.name) } }),
                   en.id + (en.name ? '(' + en.name + ')' : '')
                 ),
-                picked ? [h('input', { key: 'note', className: 'nnk-input', style: { display: 'block', width: '100%', boxSizing: 'border-box', marginTop: '4px' }, value: picked.note, placeholder: '要改成什么，例如每回合限一次', onChange: function (ev) { updatePicked(en.id, { note: ev.target.value }) } }),
+                picked ? [skillTextFields(picked, skillScope + '-edit-' + en.id, function (field, value) {
+                    var changes = {}; changes[field] = value; updatePicked(en.id, changes);
+                  }),
                   form.type === 'character' ? mechanicPicker(picked.mechanicIds, function (ids) { updatePicked(en.id, { mechanicIds: ids }) }) : null] : null
               );
             }))
@@ -1767,15 +1828,8 @@ window.__ModuleLoader__.load({
           placeholder: '例：D:\\audio\\die1.mp3', onValue: set('dieAudios')
         }) : null,
         (editingExisting || form.type === 'mode' || isMechanic) ? null : (form.type === 'character' ? skillRows() : [
-          h(FormField, { fieldKey: 'card-effect', label: '卡牌效果', value: form.skills[0].desc, foldable: true },
-          h('textarea', { className: 'nnk-textarea', value: form.skills[0].desc, placeholder: '效果:类型/花色点数需求/效果/边界', onChange: (function () {
-            return function (ev) {
-              var skills = form.skills.slice();
-              if (!skills[0]) skills[0] = { name: '', desc: '' };
-              skills[0] = Object.assign({}, skills[0]); skills[0].desc = ev.target.value;
-              patch({ skills: skills });
-            };
-          })() }))
+          h(FormField, { fieldKey: 'card-effect', label: '卡牌效果', value: form.cardEffect, foldable: true },
+          h('textarea', { className: 'nnk-textarea', value: form.cardEffect, placeholder: '效果:类型/花色点数需求/效果/边界', onChange: function (ev) { set('cardEffect')(ev.target.value) } }))
         ]),
         isEdit ? e('div', 'nnk-hint', '写法和文件结构沿用已有扩展包。') : (form.type === 'mode' ? e('div', 'nnk-hint', '🎲 新玩法使用新版 ES Module 写法(模式注册依赖新版引擎机制)。') : radioGroup('写法版本', form.style, [{ value: 'classic', text: '老版 game.import' }, { value: 'module', text: '新版 ES Module' }], set('style'))),
         packageLayout ? h('div', { className: 'nnk-package-layout' },
@@ -2181,18 +2235,19 @@ window.__ModuleLoader__.load({
     var GUEST_PHASES = ['guest_booting', 'joining', 'waiting_host', 'answer_ready', 'entering', 'connected', 'queued', 'lobby_waiting'];
     var ONLINE_PHASE_TEXT = {
       idle: '待机',
-      host_booting: '正在进入建房流程(游戏将自动重载,约几秒)…',
-      guest_booting: '正在重载进联机模式(约几秒),落地后自动继续加入…',
+      host_booting: '正在载入游戏…',
+      guest_booting: '正在进入联机模式…',
       hosting: '游戏房间已建好,等待客人加入…',
       mqtt_waiting: '房号就绪!把 6 位房号发给朋友,等朋友加入…',
       invite_ready: '邀请码已生成,等待客人回执码…',
-      connecting: '正在建立点对点直连…(最长约 20 秒,打不通会自动换新码)',
+      connecting: '正在建立游戏连接…',
       room_open: '插件房间已建立，可在房间里体检并载入游戏',
-      joining: '正在连接信令服务器并发出加入请求…',
-      waiting_host: '加入请求已发出,等待房主应答…(最长约 30 秒)',
+      joining: '正在请求加入房间…',
+      waiting_host: '加入请求已发出，等待房主应答…',
       answer_ready: '回执码已生成,发给房主等他粘贴…',
-      entering: '直连已建立,正在进入房间…',
-      connected: '✅ 已进入房间!',
+      entering: '连接已建立，正在进入房间…',
+      connected: '已建立连接，正在同步房间状态',
+      error: '联机操作未完成，请查看动态',
       queued: '⏳ 已连接，等待加入本次入座名单',
       lobby_waiting: '✅ 已进入房间大厅,等待房主点「载入到游戏」…'
     };
@@ -2204,7 +2259,12 @@ window.__ModuleLoader__.load({
       }
       return null;
     }
-    function onlineManifestCheck(evs, currentScope) {
+    function onlineManifestCheck(evs, currentScope, state) {
+      if (!currentScope && state) {
+        var engine = state.keepaliveDiagnostics && state.keepaliveDiagnostics.engine;
+        currentScope = state.manifestScope || engine && engine.current && engine.current.scope ||
+          state.round && { sessionId: state.round.partySessionId, roundId: state.round.roundId };
+      }
       var start = -1, check = null, diff = null, reference = onlinePickEvent(evs, 'manifest_diff');
       function scoped(data) { return !currentScope || data && data.scope && ['sessionId','roundId','documentGeneration','bindingId','bindingNonce','carrierSessionId','partyEpoch'].every(function(key) { return currentScope[key] === undefined || data.scope[key] === currentScope[key]; }); }
       if (!Array.isArray(evs)) return { check: null, diff: null, reference: null, verified: false };
@@ -2222,43 +2282,97 @@ window.__ModuleLoader__.load({
         if (ev.type === 'manifest_check' && check.status !== 'closed') check = data;
         if (ev.type === 'manifest_diff' && data.verification === 'verified') diff = ev;
       }
-      return { check: check, diff: diff, reference: reference, verified: !!(check && check.status === 'verified' && diff) };
+      return { scope: currentScope, check: check, diff: diff, reference: reference, verified: !!(check && check.status === 'verified' && diff) };
     }
-    function onlineEventText(ev, evs, omitPeerLabel) {
-      /* 事件列表里的空项或异常项用简短文本显示，避免中断其余事件的渲染。 */
-      if (!ev || typeof ev !== 'object') return String(ev || '(空事件)');
-      var eventPeerLabel = ev.data && ev.data.peerLabel;
-      if (!omitPeerLabel && typeof eventPeerLabel === 'string' && eventPeerLabel.trim()) return '[' + eventPeerLabel.trim().slice(0, 120) + '] ' + onlineEventText(ev, evs, true);
+    function onlineEventText(ev, evs, omitPeerLabel, manifest) {
+      if (!ev || typeof ev.type !== 'string') return '';
+      var data = ev.data || {}, eventPeerLabel = data.peerLabel;
+      if (!omitPeerLabel && typeof eventPeerLabel === 'string' && eventPeerLabel.trim()) {
+        var body = onlineEventText(ev, evs, true, manifest);
+        return body && '[' + onlineDisplayText(eventPeerLabel).slice(0, 120) + '] ' + body;
+      }
+      var message = data.message || ev.message;
       switch (ev.type) {
         case 'invite_ready': return '📨 邀请码已生成';
-        case 'answer_ready': return '📨 回执码已生成';
-        case 'guest_connected': return '🤝 客人已连接';
-        case 'session_established': return '✅ 已进入房间';
-        case 'entering_room': return '🚪 正在进入房间';
-        case 'room_closed': return '🔌 连接断开';
-        case 'cancelled': return '🚫 已取消';
-        case 'error': return '❌ ' + ((ev.data && ev.data.message) || '出错');
-        case 'identity_applied': return '✅ 人物标识已生效:名字「' + ((ev.data && ev.data.name) || '') + '」/ 头像「' + ((ev.data && ev.data.avatar) || '不设置') + '」';
+        case 'answer_ready': return '📨 回执码已生成，请发给房主';
+        case 'guest_connected': return '🤝 已与客机建立游戏连接';
+        case 'session_established': return '🤝 已与房主建立游戏连接';
+        case 'entering_room': return '🚪 正在进入插件房间';
+        case 'room_closed': return onlineReason(data.reason || message, '联机连接已断开，请核对房间成员状态。');
+        case 'cancelled': return data.scope === 'public lobby' ? '已关闭大厅加入入口' : data.scope === 'session' ? '已退出本次联机' : '操作已取消';
+        case 'error': {
+          var actions = { create_room: '创建房间', join_room: '通过房号加入', join_invite: '通过邀请码加入', invite_refresh: '更新邀请',
+            accept_answer: '接收回执码', restart_room: '载入游戏', retry_round: '重新载入', retry_peer: '重试入座', resume_seat: '恢复原座位', manual_seat: '切换座位恢复码', network_settings: '配置网络', network_check: '联机前检测', set_mode: '修改模式',
+            set_identity: '保存人物标识', set_config: '保存联机设置', manifest_recheck: '包体检', return_plugin_room: '返回插件房间',
+            next_round: '准备下一局', cancel: '退出联机', clear_quarantine: '清空隔离名单' };
+          var action = typeof actions[data.cmd] === 'string' ? actions[data.cmd] : /^batch_/.test(data.cmd) ? '补传' : '联机操作';
+          if (data.roundId && !data.cmd) action = '本局游戏操作';
+          return '❌ ' + onlineReason(message, action + '未完成，请先核对房间状态和游戏窗口。');
+        }
+        case 'identity_applied':
+          return '本机游戏已保存人物标识' + (data.name ? '，昵称「' + onlineDisplayText(data.name) + '」' : '，未指定昵称')
+            + (data.avatar ? '，头像「' + onlineDisplayText(data.avatarLabel || data.avatar) + '」' : '，未指定头像');
+        case 'identity-synchronized': return '房主已确认本次人物标识更新';
+        case 'config_applied':
+          if (data.key === 'autoTransfer' && typeof data.value === 'boolean') return '本机已' + (data.value ? '开启' : '关闭') + '自动补传';
+          if (data.key === 'transferLimitMB' && Number.isSafeInteger(data.value)) return '本机补传容量上限已设为 ' + data.value + ' MiB';
+          if (data.key === 'mqttUrl') return '本机已保存信令服务器设置';
+          return '本机已保存联机设置';
+        case 'native-seated': return data.peerLabel ? '已在游戏中入座' : '一名客机已在游戏中入座';
+        case 'native-round-ended': return '本局游戏已结束，正在核对结算结果';
+        case 'native-terminal-applied': return '本机游戏已收到并处理本局结算';
+        case 'native-settlement-reload-held': return '本局已结束，请通过“返回插件房间”继续联机';
+        case 'native-settlement-unavailable':
+        case 'settlement-incomplete': return '结算尚未确认。' + onlineReason(message, '请核对各端的游戏结算画面。');
+        case 'settlement-fence': return '本局结算已发出，等待各客机确认';
+        case 'settlement-applied-ack': return '本机已向房主发送结算确认';
+        case 'settlement-complete': return '本局结算已全部确认，可以返回插件房间';
+        case 'round-return-waiting': return '等待本局所有玩家完成结算。';
+        case 'plugin-room-return-preparing': return '正在准备返回插件房间';
+        case 'plugin-room-engine-closed': return '本机对局窗口已关闭，正在返回插件房间';
+        case 'plugin-room-ready': return '已返回插件房间';
+        case 'plugin-room-return-failed': return '返回插件房间未完成。' + onlineReason(message, '请核对游戏窗口和连接状态。');
+        case 'next-preparing': return '正在确认下一局的玩家和模式';
+        case 'next-committed': return '已开始载入下一局';
+        case 'next-native-seated': return '下一局的入座确认已完成';
+        case 'next-preparation-cancelled': return '已停止准备下一局。' + onlineReason(data.reason, '请核对房间成员状态。');
+        case 'next-cancel-notice-failed': return '未能通知对方取消下一局，请核对双方房间状态。';
+        case 'room-return-cancel-notice-failed': return '未能通知对方取消返回，请核对双方房间状态。';
+        case 'operation-failure-notice-error': return '未能把本次失败通知对方，请核对双方连接状态。';
+        case 'settled-party-recovered': return '上一局的连接已清理';
+        case 'settled-party-recovery-failed': return '上一局的连接未能清理。' + onlineReason(message, '请检查游戏窗口。');
+        case 'batch_upgrade': return onlineReason(message, '双方的补传协议不兼容，请更新内核并重启游戏。');
         case 'manifest_diff': {
           var d = ev.data || {};
-          var current = onlineManifestCheck(evs);
+          var current = manifest || onlineManifestCheck(evs);
           if (!current.verified || current.diff !== ev) return '📦 包体检历史或参考记录（不代表本次检查）';
           var exts = d.exts || {}, count = function (v) { return Array.isArray(v) ? v.length : 0 };
           var miss = count(exts.missing), missPack = count(d.packs && d.packs.missing), missCard = count(d.cards && d.cards.missing);
-          if (d.inventoryVerified === false && !count(exts.unverified)) return '📦 包体检：本次尚未核验，文件摘要采集未完成';
-          if (count(exts.unverified)) return '📦 包体检：本次尚未核验，' + count(exts.unverified) + ' 个扩展内容未核验';
-          if (count(exts.changed)) return '📦 包体检：' + count(exts.changed) + ' 个同名扩展内容不同';
-          if (count(exts.disabled)) return '📦 包体检：' + count(exts.disabled) + ' 个扩展尚未启用';
-          if (miss || missPack || missCard) return '📦 包体检：缺 ' + miss + ' 个扩展、' + missPack + ' 个武将包、' + missCard + ' 个卡牌包';
-          return Array.isArray(exts.matching) ? '📦 包体检：本次已核验的启用扩展内容一致' : '📦 包体检：本次尚未核验';
+          var issues = [];
+          if (d.inventoryVerified === false || count(exts.unverified)) issues.push('本次尚未核验，文件摘要不完整');
+          if (count(exts.changed)) issues.push(count(exts.changed) + ' 个同名扩展内容不同');
+          if (count(exts.disabled)) issues.push('客机有 ' + count(exts.disabled) + ' 个扩展尚未启用');
+          if (miss) issues.push('客机缺 ' + miss + ' 个扩展');
+          if (missPack) issues.push('客机缺 ' + missPack + ' 个武将包');
+          if (missCard) issues.push('客机缺 ' + missCard + ' 个卡牌包');
+          if (count(exts.extra)) issues.push('客机另有 ' + count(exts.extra) + ' 个扩展');
+          if (issues.length) return '📦 包体检：' + issues.join('，');
+          if (!Array.isArray(exts.matching)) return '📦 包体检：本次尚未核验';
+          return exts.matching.length ? '📦 包体检：本次已核验的启用扩展内容一致' : '📦 包体检：本次没有可对比的启用扩展';
         }
         case 'manifest_check': {
-          var active = onlineManifestCheck(evs), state = ev.data || {};
+          var active = manifest || onlineManifestCheck(evs), state = ev.data || {};
           if (active.check !== state) return '📦 包体检历史状态（不代表本次结果）';
-          return active.verified ? '📦 当前体检结果已返回' : '📦 包体检：' + (state.reason && state.reason.indexOf('本次尚未核验') >= 0 ? state.reason : '本次尚未核验' + (state.reason ? '（' + state.reason + '）' : ''));
+          var why = onlineReason(state.reason, '');
+          return active.verified ? '📦 当前体检结果已返回' : '📦 包体检：' + (why.indexOf('本次尚未核验') >= 0 ? why : '本次尚未核验' + (why ? '（' + why + '）' : ''));
         }
-        case 'ext_error': return '🧩 扩展报错(已拦截' + ((ev.data && ev.data.ext) ? ':' + ev.data.ext : '') + ')';
-        case 'ext_quarantined': return '🚫 扩展「' + ((ev.data && ev.data.ext) || '?') + '」联机下爆栈,已自动隔离';
+        case 'ext_error': {
+          if (!data.ext && !data.hook && /^隔离名单已清空/.test(message)) return '已收到清空隔离名单的请求，请重启游戏后核对。';
+          var source = data.ext ? '扩展「' + onlineDisplayText(data.ext) + '」' : data.hook ? '游戏引擎钩子' : '游戏';
+          var cause = onlineReason(message, '').replace(/^\[引擎钩子\]\s*/, '');
+          return '🧩 已拦截' + source + '的运行错误' + (cause ? '。' + cause : '，请核对游戏和扩展版本。');
+        }
+        case 'ext_quarantined': return '旧版内核曾报告隔离扩展「' + (onlineDisplayText(data.ext) || '未知') + '」，请核对当前隔离名单。';
         case 'ext_dump': {
           /* 将内核上报的包池字段归一为数组，保证 join 与 length 操作可用。 */
           var dd = ev.data || {};
@@ -2284,13 +2398,16 @@ window.__ModuleLoader__.load({
           if (pkAll.length && pkAll.length !== pkConnect.length) {
             line += ' | 全部包(' + pkAll.length + '):' + pkAll.join('、');
           }
-          return line;
+          return onlineDisplayText(line);
         }
-        case 'info': return 'ℹ️ ' + ((ev.data && ev.data.message) || '');
+        case 'info': {
+          var info = onlineReason(message, '');
+          return info ? 'ℹ️ ' + info : '';
+        }
         case 'batch_consent': {
           var consent = ev.data || {};
           var consentLabels = { preparing: '正在核验本批文件', pending: '等待客机确认本批', accepting: '客机已发送同意，等待房主确认', rejecting: '客机已发送拒绝，等待房主确认', authorized_paused: '本批已授权，等待自动传输', declined: '客机已拒绝本批', cancelled: '本批已取消', expired: '本批已超时，授权失效', disconnected: '连接结束，授权失效', failed: '本批提议失败' };
-          return '📦 本批补传：' + (consentLabels[consent.status] || '授权状态：' + (consent.status || '未知')) + (consent.reason ? '；' + consent.reason : '');
+          return '📦 本批补传：' + (typeof consentLabels[consent.status] === 'string' ? consentLabels[consent.status] : '请核对授权状态') + (consent.reason ? '；' + onlineReason(consent.reason, '请核对本批请求。') : '');
         }
         case 'batch_files': {
           var files = ev.data || {};
@@ -2302,28 +2419,212 @@ window.__ModuleLoader__.load({
           var pct = valid ? Math.floor(bounded * 1000 / total) / 10 : null;
           var detail = pct === null ? '' : ' · ' + (files.role === 'host' ? '客机已确认接收 ' : '已接收至暂存区 ') + pct + '%';
           if (pct === 100 && ['sending', 'receiving'].indexOf(files.status) >= 0) detail += '，等待整批校验、提交及启用结果';
-          return '📦 本批补传：' + (fileLabels[files.status] || '文件状态：' + (files.status || '未知')) + detail + (files.reason ? '；' + files.reason : '');
+          return '📦 本批补传：' + (typeof fileLabels[files.status] === 'string' ? fileLabels[files.status] : '请核对文件状态') + detail + (files.reason ? '；' + onlineReason(files.reason, '请核对本批文件。') : '');
         }
-        case 'transfer_begin': return '📦 开始补传「' + ((ev.data && ev.data.name) || '') + '」';
-        case 'transfer_progress': return '⏳ 补传中「' + ((ev.data && ev.data.name) || '') + '」' + ((ev.data && ev.data.pct) || 0) + '%';
+        case 'transfer_begin': return '📦 开始补传「' + onlineDisplayText(data.name) + '」';
+        case 'transfer_progress':
+          var pctText = Number.isFinite(data.pct) && data.pct >= 0 && data.pct <= 100 ? data.pct + '%' : '';
+          return '⏳ 补传中「' + onlineDisplayText(data.name) + '」' + pctText;
         case 'transfer_done':
-          return (ev.data && ev.data.side === 'guest')
-            ? '📦 补传完成「' + ((ev.data && ev.data.name) || '') + '」——请重启游戏,重启后重新输房号加入'
-            : '📦 补传完成「' + ((ev.data && ev.data.name) || '') + '」';
-        case 'transfer_failed': return '❌ 补传失败「' + ((ev.data && ev.data.name) || '') + '」:' + ((ev.data && ev.data.message) || '');
-        default: return ev.type;
+          return '📦 补传完成「' + onlineDisplayText(data.name) + '」' + (data.side === 'guest' ? '，请完全退出并重启游戏后重新加入' : '');
+        case 'transfer_failed':
+          return '❌ 补传失败「' + onlineDisplayText(data.name) + '」。' + onlineReason(message, '请核对本批文件和双方连接。');
+        case 'batch_activation': return onlineReason(message, data.activated === true ? '补传的扩展已启用，重启游戏后生效。' : '请核对补传扩展的启用状态。');
+        case 'round-return-request': return '已请求返回插件房间';
+        case 'native-terminal-duplicate':
+        case 'native-settlement-tail-applied':
+        case 'transfer-capability-ready':
+        case 'retired-control-failure':
+        case 'engine-phase':
+        case 'room_members': return '';
+        // 内核内部通知没有面向玩家的操作。遇到新版事件，保留可读的消息和失败提示。
+        default:
+          if (/(?:error|failed|unavailable|failure)$/.test(ev.type)) return '❌ ' + onlineReason(message || data.error, '联机操作未完成，请核对房间状态。');
+          return onlineReason(message, '');
       }
     }
-    function onlineKernelOfflineHint(kernel, pageLocation) {
+    // 只处理显示文字。路径、邀请码和发送给内核的参数一直使用原值。
+    function onlineDisplayText(value) {
+      if (typeof value !== 'string') return '';
+      // 部分引擎把已经转义的路径又编码了一次。逐个 UTF-8 字符还原，保留孤立的百分号和坏字节。
+      return value.replace(/%25(?=[0-9a-f]{2})/gi, '%')
+        .replace(/%(?:[0-7][\da-f]|[cd][\da-f]%[89ab][\da-f]|e[\da-f](?:%[89ab][\da-f]){2}|f[0-4](?:%[89ab][\da-f]){3})/gi, function (part) {
+          try { return decodeURIComponent(part); } catch (_) { return part; }
+        }).replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').trim();
+    }
+
+    function onlineMessageLine(value) {
+      if (typeof value !== 'string') return '';
+      // 命令异常在消息后追加了调用栈。只保留第一行原因，去掉连接地址中的凭据和查询参数。
+      function withoutAddress(input) {
+        return input.replace(/(?:https?|wss?|file):\/\/[^\s，。；)）]+/gi, function (url) {
+          var path = url.split(/[?#]/)[0].match(/\/extension\/(.+)$/i);
+          return path ? 'extension/' + path[1] : '（地址已省略）';
+        });
+      }
+      var raw = value.slice(0, 2048).split(/\s{2,}@|\r?\n\s*at\s/)[0];
+      var line = withoutAddress(onlineDisplayText(withoutAddress(raw))).split(/\s{2,}@/)[0];
+      return line.replace(/^(?:(?:Type|Range|Syntax)?Error:\s*)+/i, '')
+        .replace(/NNK1\.[\w.+=/-]+/g, '（联机码已省略）')
+        .replace(/(?:Error invoking remote method '[^']+':\s*(?:Error:\s*)?)+/gi, '')
+        .replace(/(?:对端本次引擎操作失败[：:]\s*)+/g, '对方游戏操作未完成，').slice(0, 360);
+    }
+
+    function onlineReason(value, fallback) {
+      var line = onlineMessageLine(value);
+      if (!line) return fallback;
+      // 旧内核也会在单个玩家断开时使用“大厅连接已结束”这个前缀。
+      var disconnect = /^(?:大厅连接已结束|本局保活连接已终止|本局原连接已终止)[：:]\s*/;
+      if (disconnect.test(line)) {
+        line = line.replace(disconnect, '');
+        fallback = '一条玩家连接已断开，请核对房间成员状态。';
+      }
+      // 房主的错误常由“玩家名 + 原因 + 可否单独重试”拼成，只翻译中间的原因。
+      var prefix = line.match(/^(.{0,100}?(?:载入暂停|载入未完成|本局已中断|对方游戏操作未完成|返回插件房间未完成|操作失败)[：:,，])\s*/);
+      var lead = prefix ? prefix[1] : '';
+      var retry = line.match(/。可单独重试。$|。请该玩家退出后重新加入。$/);
+      var reason = line.slice(lead.length, retry ? -retry[0].length : undefined).trim();
+      var hint = '';
+      if (/Failed to fetch dynamically imported module|Cannot find module|ERR_MODULE_NOT_FOUND|ENOENT/i.test(reason)) {
+        var file = reason.match(/(?:^|[\s\\/'"])extension[\\/]([^?#"'，。]+?)(?::\d+(?::\d+)?|$|["'，。])/i);
+        hint = '无法加载' + (file ? '扩展文件「' + file[1].trim() + '」' : '所需文件') + '，请核对文件路径和扩展是否安装完整。';
+      }
+      else if (/Host presence did not refresh/i.test(reason)) hint = '没有收到房主的房号更新。请核对房号，确认房主已启用房号，也可以改用邀请码。';
+      else if (/Invalid room code/i.test(reason)) hint = '房号格式有误，请核对房主发来的 6 位房号。';
+      else if (/Unused invitation deadline|invitation already selected an answer/i.test(reason)) hint = '这张邀请码已过期或已用过，请房主重新生成。';
+      else if (/Invitation is not an offer|Reply is not an answer|initial-answer-(?:application-)?failed/i.test(reason)) hint = '未能匹配邀请码和回执码。请客机粘贴邀请码，房主在对应邀请下粘贴完整回执码。';
+      else if (/initial handshake deadline|keepalive-capability-timeout/i.test(reason)) hint = '玩家间的连接建立超时，请确认双方都在联机助手中，再检查网络后重试。';
+      else if (/keepalive-not-supported|round-protocol-not-supported/i.test(reason)) hint = '双方未能确认联机协议，请核对两边的联机内核版本并重启游戏。';
+      else if (/heartbeat-dead/i.test(reason)) hint = '未收到对方的心跳，玩家间的连接已断开。请双方检查网络和游戏窗口。';
+      else if (/nnk-(?:link|ping)-(?:closed|error)|nnk-link is not open/i.test(reason)) hint = '玩家间的数据通道已断开。请确认对方是否退出，再检查双方网络。';
+      else if (/initial-offer-failed|initial-datachannel-creation-failed|RTCPeerConnection is unavailable/i.test(reason)) hint = '未能建立游戏连接，请确认游戏支持 WebRTC，检查网络后重试。';
+      else if (/信令服务器连不上|信令均未连通|信令订阅未确认|room signaling unavailable/i.test(reason)) hint = '连接信令服务失败，请检查网络和信令地址。房号不可用时可以改用邀请码。';
+      else if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|Failed to fetch/i.test(reason)) hint = '未能连接服务，请检查网络和服务地址。';
+      else if (/Initial .*capacity limit reached/i.test(reason)) hint = '同时连接的请求太多，请等待已有请求结束后再试。';
+      else if (/Room join cancelled|Join cancelled|initial attempt (?:cancelled|retired)/i.test(reason)) hint = '本次加入请求已结束。';
+      else if (/补传或文件恢复尚未结束/.test(reason)) hint = '补传或文件恢复尚未结束，暂时无法载入游戏。请先查看补传进度和文件恢复提示。';
+      else if (/ENOSPC|disk full/i.test(reason)) hint = '磁盘空间不足，请腾出空间后再试。';
+      else if (/EACCES|EPERM|EBUSY/i.test(reason)) hint = '文件无法访问，请检查文件是否被占用，以及游戏目录的读写权限。';
+      else if (/Config database read failed|persisted configuration mismatch|differs from persisted readback/i.test(reason)) hint = '游戏配置写入后未能核对，请重新检查游戏里的设置。';
+      else if (/no legal .*character|insufficient legal .*character|fallback pool is insufficient/i.test(reason)) hint = '可用武将不足，请房主检查已启用的武将包和禁将设置。';
+      else if (/(?:seat|bind|start-peer|next-plan)[\w-]*超时/i.test(reason)) hint = '游戏窗口未及时确认载入或入座，请核对各玩家的座位状态。';
+      else if (/[\w-]+超时|deadline exceeded|timed? ?out|^timeout$/i.test(reason)) hint = '等待响应超时，请先核对房间和游戏窗口的状态。';
+      else if (/^disconnected$/i.test(reason)) hint = '与对方的连接已断开。';
+      else if (/^cancelled$/i.test(reason)) hint = '操作已取消。';
+      else if (/^legacy-ambiguous$/i.test(reason)) hint = '无法确认旧版内核的回执属于哪次体检，请双方更新内核后重新体检。';
+      if (!hint && /[\u3400-\u9fff]/.test(reason)) return line;
+      if (!hint && /载入暂停|载入未完成/.test(lead)) hint = '游戏未能完成载入。';
+      return lead + (hint || fallback) + (retry ? retry[0].slice(1) : '');
+    }
+
+    function onlinePhaseText(phase, round) {
+      var phases = { loading: '正在载入游戏', 'awaiting-bind': '等待游戏窗口连接', seating: '正在确认游戏座位',
+        waiting: '游戏房间等待开局', playing: '对局进行中', settling: '等待各端确认结算', settled: '本局已结算，可以返回插件房间',
+        returning: '正在返回插件房间', 'plugin-room': '已返回插件房间', preparing: '正在准备下一局', failed: '本局操作未完成，请查看动态' };
+      if (round && typeof phases[round.phase] === 'string') return phases[round.phase];
+      return typeof ONLINE_PHASE_TEXT[phase] === 'string' ? ONLINE_PHASE_TEXT[phase] : '等待内核更新房间状态';
+    }
+
+    function onlineActivityRows(bridge, events) {
+      var active = bridge.online && bridge.health !== 'delayed';
+      var manifest = onlineManifestCheck(active ? events : [], null, bridge.state);
+      var rows = [], seen = new Set();
+      for (var i = events.length - 1; i >= 0 && rows.length < 20; i--) {
+        var ev = events[i];
+        if (!ev || typeof ev.type !== 'string' || ev.type === 'room_members') continue;
+        var data = ev.data || {};
+        // 体检开始、差异和完成分开上报。只有与当前房间和请求匹配的完整结果才可作结论。
+        if (ev.type === 'manifest_check' && (manifest.verified || manifest.check !== data)) continue;
+        if (ev.type === 'manifest_diff' && manifest.diff !== ev && manifest.reference !== ev) continue;
+        if (ev.type === 'plugin-room-return-failed' && events.some(function (later, j) {
+          return j > i && later && later.type === 'error' && later.data && later.data.roundId === data.roundId && later.data.message === '返回插件房间未完成：' + data.message;
+        })) continue;
+        var text = onlineEventText(ev, events, false, manifest);
+        if (!text) continue;
+        var ts = Number.isFinite(ev.ts) && ev.ts > 0 && ev.ts <= 8640000000000000 ? ev.ts : null;
+        // 心跳应答丢失时，内核会再次发送同一批带序号的事件。
+        var key = ts && Number.isSafeInteger(ev.seq) ? ts + '/' + ev.seq + '/' + ev.type : 'row/' + i;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        var detail = onlineMessageLine(data.message || ev.message || data.reason || data.error);
+        var technical = detail && text.indexOf(detail) < 0 && /[a-z]{3}/i.test(detail) &&
+          (/error|failed|unavailable|incomplete|failure/.test(ev.type) || data.status === 'failed');
+        rows.push({ key: key, time: ts ? new Date(ts).toLocaleTimeString() : '', text: text, detail: technical ? detail : '' });
+      }
+      return rows;
+    }
+
+    // 导出时仅组装诊断所需的字段。原始事件、用户文本和网络配置不进入报告。
+    function onlineDiagnosticReport(status) {
+      var b = status.bridge || {}, k = status.kernel || {}, s = b.state || {}, r = s.round || {};
+      var d = b.delivery || {}, last = d.last || {}, link = b.cfg && b.cfg.link || {};
+      function pick(value, items) { return items.indexOf(value) >= 0 ? value : null; }
+      function count(n, max) { return Number.isSafeInteger(n) && n >= 0 && n <= max ? n : null; }
+      var portMatch = null;
+      try {
+        var url = new URL(k.boundApi);
+        if (status.bridgePort) portMatch = Number(url.port || (url.protocol === 'https:' ? 443 : 80)) === Number(status.bridgePort);
+      } catch (_) {}
+      var seats = Array.isArray(s.members) ? s.members.slice(0, 32) : [];
+      return {
+        schema: 'noname-kit/online-diagnostics/1', generatedAt: new Date().toISOString(),
+        kernel: { installed: pick(k.state, ['ok','missing','unknown','stale']), restartRequired: status.runtimeStatus === 'restart_required',
+          heartbeat: pick(b.health, ['healthy','delayed','offline']) || (b.online ? 'healthy' : 'offline'),
+          ageMs: count(b.heartbeatAgeMs, 86400000), listenerError: !!status.bridgeError,
+          portMatch: portMatch, credentialMatch: typeof k.tokenMatches === 'boolean' ? k.tokenMatches : null },
+        delivery: { supported: d.supported === true, pending: count(d.pending, 32), attempts: count(last.attempts, 5),
+          operation: pick(last.action, ['create_room','join_room','join_invite','invite_refresh','accept_answer','restart_room','retry_round','retry_peer','resume_seat','manual_seat','network_settings','network_check','set_mode','cancel','manifest_recheck','batch_request','batch_decision','batch_cancel','batch_reload','batch_retry','set_config']),
+          status: pick(last.status, ['queued','sent','received','done','failed','retired','expired','unconfirmed']) },
+        room: { role: pick(b.role, ['host','guest']), published: s.roomCodeAvailable === true,
+          linkType: pick(link.remote, ['host','srflx','prflx','relay']) || pick(link.kind, ['direct','p2p','relay']),
+          signal: ['primary','backup'].map(function (key) { return pick(s.signalPaths && s.signalPaths[key], ['checking','online','offline','delayed']); }),
+          links: (Array.isArray(s.peerLinks) ? s.peerLinks.slice(0, 64) : []).map(function (row) {
+            return { type: pick(row.kind, ['direct','p2p','relay']), rttMs: count(row.rtt, 30000),
+              variationMs: count(row.variation, 30000), timeouts: count(row.timeouts, 6),
+              state: pick(row.state, ['connected','interrupted','congested','recovering','checking','closed','slow','unstable']) };
+          }),
+          transferBusy: s.transferBusy === true,
+          lastFault: pick(s.lastLinkFault && s.lastLinkFault.kind, ['signal','p2p','engine']),
+          phase: pick(r.phase, ['loading','waiting','seating','playing','awaiting-bind','preparing','settling','settled','returning','plugin-room','failed']),
+          seats: seats.map(function (m) {
+            return { slot: count(m && m.slot, 32), slow: !!(m && m.slow),
+              phase: pick(m && m.phase, ['accepted','binding','awaiting-bind-ready','seating','confirming','activating','entered','paused','releasing']) };
+          }) }
+      };
+    }
+
+    function onlineStatusHint(bridge) {
+      if (bridge.health === 'delayed') return '本机心跳延迟，正在等待游戏响应。房间状态暂时保留，请勿重复绑定或建房。';
+      if (!bridge.online) return '';
+      var last = bridge.delivery && bridge.delivery.last, s = bridge.state || {}, fault = s.lastLinkFault;
+      if (last && Date.now() - last.at < 15000) {
+        if (last.status === 'unconfirmed') return '未收到完整回执，请先核对房间和游戏窗口，再决定是否重试。';
+        if (last.status === 'expired' || last.status === 'retired') return '操作已过期或连接已切换，已停止补发。请核对当前房间。';
+        if (last.status === 'sent' || last.status === 'queued') return '等待游戏内核接收操作…';
+        if (last.status === 'received') return '游戏内核已接收，等待处理结果…';
+      }
+      if (!fault || Date.now() - fault.at > 60000) return '';
+      if (fault.kind === 'signal') return '最近一次异常出在房号信令。请检查信令服务或改用邀请码，已建立的游戏连接可继续使用。';
+      if (fault.kind === 'p2p') return '最近一次异常出在玩家间的游戏连接。请检查双方网络和房间成员状态。';
+      if (fault.kind === 'engine') return '最近一次异常出在游戏载入或入座。请查看房间内每位玩家的状态和下方动态。';
+      return '';
+    }
+
+    function onlineKernelOfflineHint(kernel, pageLocation, bridgePort, bridgeError) {
       if (!kernel || kernel.state === 'missing') return '内核尚未安装。先点「安装内核」，再到无名杀中启用「联机助手」。';
-      var port = String(pageLocation.port || (pageLocation.protocol === 'https:' ? '443' : '80'));
+      if (bridgeError) return '内核离线：' + bridgeError + '。请检查本机端口是否可用，稍后自动重试。';
+      var port = bridgePort ? String(bridgePort) : '';
+      // 旧版服务把心跳挂在网页端口上。桌面版的 dsh-app 页面没有 HTTP 端口。
+      if (bridgePort === undefined && pageLocation && /^https?:$/.test(pageLocation.protocol)) {
+        port = pageLocation.port || (pageLocation.protocol === 'https:' ? '443' : '80');
+      }
       var boundPort = null;
       try {
         var bound = new URL(kernel && kernel.boundApi);
         boundPort = bound.port || (bound.protocol === 'https:' ? '443' : '80');
       } catch (_) {}
-      if (boundPort && boundPort !== port) {
-        return '内核离线：当前绑定到另一个 DSH（端口 ' + boundPort + '），本页端口为 ' + port + '。点「绑定到此 DSH」切回本页。';
+      if (boundPort && port && boundPort !== port) {
+        return '内核离线：游戏配置的端口为 ' + boundPort + '，当前 DSH 的心跳端口为 ' + port + '。点「绑定到此 DSH」更新连接。';
       }
       if (kernel && kernel.tokenMatches === false) {
         return '内核离线：连接凭据与当前 DSH 不一致。点「绑定到此 DSH」更新本机绑定。';
@@ -2331,7 +2632,9 @@ window.__ModuleLoader__.load({
       if (kernel && (kernel.bridgeConfig === 'missing' || kernel.bridgeConfig === 'invalid' || !boundPort)) {
         return '内核离线：桥配置缺失或无法读取。点「绑定到此 DSH」重新保存本机绑定。';
       }
-      return '内核离线。若无名杀已打开，请确认「扩展」菜单中的「联机助手」已启用；列表中没有它时，开启「设置→通用→自动导入扩展」并完全重启无名杀。';
+      var matched = port && boundPort === port && kernel.tokenMatches === true;
+      return '内核离线：' + (matched ? '已绑定到此 DSH（端口 ' + port + '），无需重复绑定。' : '') +
+        '未收到游戏心跳。请启动工坊设置中对应的无名杀。若无名杀已打开，请确认「扩展」菜单中的「联机助手」已启用；列表中没有它时，开启「设置→通用→自动导入扩展」并完全重启无名杀。';
     }
     function OnlinePanel() {
       var onlineScope = React.useId();
@@ -2350,17 +2653,15 @@ window.__ModuleLoader__.load({
       var showInviteFallback = invFb[0], setShowInviteFallback = invFb[1];
       var noteState = React.useState('');
       var note = noteState[0], setNote = noteState[1];
-      /* 人物标识:本地编辑值。回填只在内核 cfg 变化时做一次(idCfgKey 指纹),
-       * 免得每 1.5s 的状态轮询把正在输入的字覆盖掉 */
-      var idNameState = React.useState('');
-      var idName = idNameState[0], setIdName = idNameState[1];
-      var idAvatarState = React.useState('');
-      var idAvatar = idAvatarState[0], setIdAvatar = idAvatarState[1];
+      /* 未编辑的字段跟随工坊记录。空字符串是用户主动清空，不能回填成上一次的值。 */
+      var idNameState = React.useState(null);
+      var idAvatarState = React.useState(null);
+      var idSaving = React.useRef(false);
       var avFilterState = React.useState('');
       var avFilter = avFilterState[0], setAvFilter = avFilterState[1];
-      var idCfgKeyState = React.useState(null);
-      var idCfgKey = idCfgKeyState[0], setIdCfgKey = idCfgKeyState[1];
-      /* 房间模式单选与内核的回同步指纹(同上:变化才同步,防轮询覆盖手点) */
+      var idSaveState = React.useState(null);
+      var idSave = idSaveState[0], setIdSave = idSaveState[1];
+      /* 房间模式变化时才回填，防止轮询覆盖手选。 */
       var rmSyncState = React.useState(null);
       var rmSyncKey = rmSyncState[0], setRmSyncKey = rmSyncState[1];
       var sigUrlState = React.useState('');
@@ -2394,7 +2695,9 @@ window.__ModuleLoader__.load({
       var ansPopState = React.useState('');
       var answerPopupDismissed = ansPopState[0], setAnswerPopupDismissed = ansPopState[1];
       /* 仪表盘折叠块:配置/帮助类默认收起,点标题展开 */
-      var foldsState = React.useState({ identity: false, signaling: false, help: false });
+      var foldsState = React.useState({ identity: false, signaling: false, network: false, help: false });
+      var netDraftState = React.useState({});
+      var checkDraftState = React.useState({});
       var batchUiState = React.useState({});
       var batchUi = batchUiState[0], setBatchUi = batchUiState[1];
       var folds = foldsState[0], setFolds = foldsState[1];
@@ -2414,30 +2717,36 @@ window.__ModuleLoader__.load({
         }, function () { if (alive) setAvatarList('插件服务不可达'); });
         return function () { alive = false; };
       }, []);
+      var bindBusyRef = React.useRef(false);
+      var statusRequests = React.useRef({ issued: 0, applied: 0 });
+      function refreshOnlineStatus(alive, savedNote) {
+        var requests = statusRequests.current;
+        var id = ++requests.issued;
+        // 绑定前发出的慢请求不能覆盖新地址或恢复旧的离线提示。
+        if (savedNote) requests.applied = id;
+        return fetch('/noname-kit-api/online/status', { cache: 'no-store' }).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          return r.json();
+        }).then(function (d) {
+          if (!alive() || id < requests.applied) return;
+          requests.applied = id;
+          setStatus(d);
+        }, function () {
+          if (!alive() || id < requests.applied) return;
+          requests.applied = id;
+          if (savedNote) setNote(savedNote + ' 当前状态刷新失败，稍后会自动重试。');
+          else setStatus({ fetchFailed: true });
+        });
+      }
       React.useEffect(function () {
         var alive = true;
         var tick = function () {
-          fetch('/noname-kit-api/online/status').then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
-            return r.json();
-          }).then(function (d) {
-            if (alive) setStatus(d);
-          }, function () { if (alive) setStatus({ fetchFailed: true }) });
+          if (!bindBusyRef.current) refreshOnlineStatus(function () { return alive; });
         };
         tick();
         var timer = setInterval(tick, 1500);
         return function () { alive = false; clearInterval(timer); };
       }, []);
-      React.useEffect(function () {
-        var cfg = status && status.bridge && status.bridge.cfg;
-        if (!cfg) return;
-        var key = (cfg.onlineName || '') + '|' + (cfg.onlineAvatar || '');
-        if (key !== idCfgKey) {
-          setIdCfgKey(key);
-          setIdName(cfg.onlineName || '');
-          setIdAvatar(cfg.onlineAvatar || '');
-        }
-      });
       React.useEffect(function () {
         var cfg = status && status.bridge && status.bridge.cfg;
         if (!cfg) return;
@@ -2466,7 +2775,7 @@ window.__ModuleLoader__.load({
           }
           if (ev.type === 'error' && data.cmd === 'set_config') {
             sigSaveRef.current = null;
-            var failed = '❌ 信令地址保存失败：' + (data.message || '内核未完成保存');
+            var failed = '❌ 信令地址保存失败：' + onlineReason(data.message, '内核未完成保存');
             setSigSave({ phase: 'failed', message: failed });
             setNote(failed);
             return;
@@ -2499,35 +2808,22 @@ window.__ModuleLoader__.load({
         setRmSyncKey(m);
         setRoomMode(m);
       });
-      /* 码正文只走事件流(不给 0.7 秒一轮的心跳塞 SDP):事件窗口只有几十条,
-       * 忙碌的房间会把较早的 invite_ready 挤出去——用一份按行号的缓存留住
-       * 见过的码;顺带发现新码就自动弹一次码窗口(每个行号只弹一次) */
-      var codeCacheState = React.useState({});
-      var codeCache = codeCacheState[0], setCodeCache = codeCacheState[1];
+      // 游戏重新启动后编号会重用，按本次邀请的创建时刻和行号匹配。
+      var codeCache = React.useRef({});
       var autoPopState = React.useState(null);
       var autoPopped = autoPopState[0], setAutoPopped = autoPopState[1];
       React.useEffect(function () {
-        var evs0 = (status && status.bridge && status.bridge.events) || [];
-        if (!Array.isArray(evs0)) return;   /* 形状防守:非数组直接跳过,不让 effect 抛错 */
-        var add = null;
-        var newest = null;
-        for (var i = 0; i < evs0.length; i++) {
-          var ev = evs0[i];
-          if (!ev || ev.type !== 'invite_ready' || !ev.data || !ev.data.id) continue;
-          if (ev.data.code && !codeCache[ev.data.id]) {
-            add = add || {};
-            add[ev.data.id] = ev.data.code;
-          }
-          newest = ev.data.id;
-        }
-        if (add) setCodeCache(Object.assign({}, codeCache, add));
-        /* 只在"出现更新的行号"时自动弹窗。不能用 invPop.popped !== newest 做
-         * 条件——那样每一轮心跳轮询都会把用户手动「🔎 再看」的旧行拉回最新行
-         * (可能导致:弹出来的是别的行的码,或整行点了没反应) */
-        if (typeof newest === 'number' && (autoPopped === null || newest > autoPopped)) {
-          setAutoPopped(newest);
-          setInvPop({ popped: newest, dismissed: null });
-        }
+        if (!status || !status.bridge) return;
+        var pending = inviteRows().filter(function (row) { return row.status === 'pending' && row.code; });
+        var codes = {};
+        pending.forEach(function (row) { if (row.at) codes[row.key] = row.code; });
+        codeCache.current = codes;
+        var newest = pending.pop();
+        if (!newest || typeof newest.id !== 'number') return;
+        var at = newest.at || 0;
+        if (autoPopped && (at < autoPopped.at || at === autoPopped.at && newest.id <= autoPopped.id)) return;
+        setAutoPopped({ at: at, id: newest.id });
+        setInvPop({ popped: newest.id, dismissed: null });
       });
       var sendCmd = function (action, args, quiet) {
         return fetch('/noname-kit-api/online/command', {
@@ -2539,6 +2835,18 @@ window.__ModuleLoader__.load({
           return d;
         }, function () { if (!quiet) setNote('❌ 插件服务不可达'); return { ok: false, error: '插件服务不可达' }; });
       };
+      var diagState = React.useState('');
+      function exportDiagnostics() {
+        var report = JSON.stringify(onlineDiagnosticReport(status), null, 2);
+        diagState[1](report);
+        try {
+          var target = document.createElement('a');
+          var local = URL.createObjectURL(new Blob([report], { type: 'application/json' }));
+          target.href = local;
+          target.download = 'noname-kit-online-' + Date.now() + '.json';
+          try { target.click(); } finally { setTimeout(function () { URL.revokeObjectURL(local); }, 30000); }
+        } catch (_) { /* 桌面端可能禁用下载，下方仍可复制。 */ }
+      }
       var returnedRoomState = React.useState(null);
       var returnedRoomSeen = returnedRoomState[0], setReturnedRoomSeen = returnedRoomState[1];
       React.useEffect(function () {
@@ -2554,7 +2862,6 @@ window.__ModuleLoader__.load({
           setRoomPopupOpen(true);
         }
       });
-      var bindBusyRef = React.useRef(false);
       var installBusyState = React.useState(false);
       var installBusy = installBusyState[0], setInstallBusy = installBusyState[1];
       var installKernel = function () {
@@ -2574,7 +2881,6 @@ window.__ModuleLoader__.load({
         bindBusyRef.current = true;
         setInstallBusy(true);
         setNote('正在绑定到此 DSH…');
-        var savedNote = '绑定已保存，等待内核重新连接；已运行的旧内核需完全退出并重启无名杀。';
         return fetch('/noname-kit-api/online/bridge/bind', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
           .then(function (r) {
             return r.json().then(function (d) {
@@ -2582,12 +2888,11 @@ window.__ModuleLoader__.load({
               return d;
             });
           })
-          .then(function () {
+          .then(function (result) {
+            var savedNote = result.bridgeBinding && result.bridgeBinding.changed === false
+              ? '当前已绑定到此 DSH，无需重复绑定。' : '绑定已保存。';
             setNote(savedNote);
-            return fetch('/noname-kit-api/online/status').then(function (r) {
-              if (!r.ok) throw new Error('HTTP ' + r.status);
-              return r.json();
-            }).then(function (d) { setStatus(d); }, function () { setNote(savedNote + ' 当前状态刷新失败，稍后会自动重试。'); });
+            return refreshOnlineStatus(function () { return true; }, savedNote);
           }, function (err) { setNote('❌ 绑定失败：' + (err && err.message || '插件服务不可达')); })
           .then(function () { bindBusyRef.current = false; setInstallBusy(false); });
       }
@@ -2619,8 +2924,9 @@ window.__ModuleLoader__.load({
       var onlineRound = bridge.state && bridge.state.round;
       var onlineNext = bridge.state && bridge.state.continuation && bridge.state.continuation.next;
       var onlineRoom = bridge.state && bridge.state.continuation && bridge.state.continuation.room;
-      var phaseText = ONLINE_PHASE_TEXT[phase] || phase;
-      var bridgeOnline = Boolean(bridge.online);
+      var phaseText = onlinePhaseText(phase, onlineRound);
+      var bridgeLimited = Boolean(bridge.online && bridge.state && bridge.state.bridgeLimited);
+      var bridgeOnline = Boolean(bridge.online && !bridgeLimited);
       var hostFlow = bridge.role !== 'guest' && HOST_PHASES.indexOf(phase) >= 0;
       var guestFlow = bridge.role !== 'host' && (GUEST_PHASES.indexOf(phase) >= 0 || bridge.role === 'guest' && HOST_PHASES.indexOf(phase) >= 0);
       /* 优先使用内核上报的房间角色；缺少 role 时根据已计算的 hostFlow 与 guestFlow 推断。 */
@@ -2629,6 +2935,8 @@ window.__ModuleLoader__.load({
       var kernelRepair = !!(kernel && (kernel.error || kernel.recoveryPending));
       /* 回执码仅在客人侧的有效连接状态展示，防止继续使用已失效的事件内容。 */
       var answerEv = (phase === 'joining' || phase === 'answer_ready' || phase === 'entering') ? onlinePickEvent(evs, 'answer_ready') : null;
+      if (answerEv && bridge.state && Object.prototype.hasOwnProperty.call(bridge.state, 'answerId') &&
+          (!bridge.state.answerId || !answerEv.data || answerEv.data.answerId !== bridge.state.answerId)) answerEv = null;
       /* 公开房号与大厅是否开放分别判断；私有大厅不得展示或复用内部房号。 */
       var roomClosed = Boolean(bridge.state && (bridge.state.lobbyOpen === false || bridge.state.lobbyOpen !== true && !Object.prototype.hasOwnProperty.call(bridge.state, 'roomCodeAvailable') && Object.prototype.hasOwnProperty.call(bridge.state, 'roomCode') && bridge.state.roomCode === null));
       var roomCodeAvailable = !bridge.state || bridge.state.roomCodeAvailable !== false;
@@ -2660,7 +2968,7 @@ window.__ModuleLoader__.load({
         var min = Math.floor(sec / 60);
         var text = '此码已生成 ' + min + ' 分钟';
         return sec >= 180
-          ? '⚠️ ' + text + '——候选地址多半过期了,直连大概率失败!请房主作废这张、重新生成一张,新码马上发马上用'
+          ? '⚠️ ' + text + '——候选地址可能已过期，连接容易失败。请房主作废这张、重新生成一张,新码马上发马上用'
           : text + '——放太久会失效,建议 3 分钟内用完';
       }
       function renderCodeModal(opts) {
@@ -2678,14 +2986,14 @@ window.__ModuleLoader__.load({
           body: h('div', {},
             e('div', 'nnk-hint', '1. 点「复制」把整段邀请码发给朋友;2. 朋友在「我要加入 → 📨 收到邀请码?从这里加入」粘贴,把生成的「回执码」发回给你;3. 回执码贴到下面(或列表里第 #' + row.id + ' 行),点「连接」。他进的是同一个房间,一样在大厅等载入。'),
             row.status === 'pending' && Date.now() - (row.at || 0) >= 180000
-              ? h('div', { className: 'nnk-hint', style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' } }, '⚠️ 这张码已生成 ' + Math.floor((Date.now() - row.at) / 60000) + ' 分钟——里面的候选地址基本过期了,直连大概率失败;作废它再生成一张新码,新码马上发马上用')
+              ? h('div', { className: 'nnk-hint', style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' } }, '⚠️ 这张码已生成 ' + Math.floor((Date.now() - row.at) / 60000) + ' 分钟——里面的候选地址可能已过期，连接容易失败。作废它再生成一张新码,新码马上发马上用')
               : null,
             e('div', 'nnk-label', '邀请码(整段复制)'),
             h('textarea', { className: 'nnk-textarea nnk-code', readOnly: true, value: row.code }),
             h('button', { className: 'nnk-copy', onClick: function () { copyText(row.code) } }, '📋 复制邀请码'),
             e('div', 'nnk-label', '朋友回发的「回执码」粘贴到这里(第 #' + row.id + ' 张码)'),
-            h('textarea', { className: 'nnk-textarea nnk-code', value: ansTexts[row.id] || '', onChange: function (ev2) { setAnsText(row.id, ev2.target.value) }, placeholder: '粘贴这位朋友的回执码…' }),
-            h('button', { className: 'nnk-copy', onClick: function () { sendCmd('accept_answer', { id: row.id, code: ansTexts[row.id] || '' }) } }, '🔗 连接'))
+            h('textarea', { className: 'nnk-textarea nnk-code', value: ansTexts[row.key] || '', onChange: function (ev2) { setAnsText(row.key, ev2.target.value) }, placeholder: '粘贴这位朋友的回执码…' }),
+            h('button', { className: 'nnk-copy', onClick: function () { sendCmd('accept_answer', { id: row.id, code: ansTexts[row.key] || '' }) } }, '🔗 连接'))
         });
       }
       function renderAnswerModal(ev) {
@@ -2694,7 +3002,7 @@ window.__ModuleLoader__.load({
           title: '📨 回执码已生成——发回给房主',
           onClose: function () { setAnswerPopupDismissed(code) },
           body: h('div', {},
-            e('div', 'nnk-hint', '把回执码整段发给房主,房主粘贴后点「连接」,直连打通后自动进房。房主没回音时在工坊动态看进度。'),
+            e('div', 'nnk-hint', '把回执码整段发给房主,房主粘贴后点「连接」,连接成功后自动进房。房主没回音时在工坊动态看进度。'),
             codeAgeText(ev.ts) ? h('div', { className: 'nnk-hint', style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' } }, codeAgeText(ev.ts)) : null,
             e('div', 'nnk-label', '回执码(整段复制)'),
             h('textarea', { className: 'nnk-textarea nnk-code', readOnly: true, value: code }),
@@ -2739,7 +3047,7 @@ window.__ModuleLoader__.load({
         var effective = sigSavedUrl;
         var saving = sigSave && sigSave.phase === 'pending';
         return h('div', {},
-          e('div', 'nnk-hint', '使用房号时双方须使用同一信令服务器(都不填=用默认)。保存后供下次建房使用，不切换现有连接；邀请码建房不依赖它。'),
+          e('div', 'nnk-hint', '使用房号时双方须有共同的信令服务器(都不填=用默认)。保存后供下次建房使用，不切换现有连接；邀请码建房不依赖它。'),
           h('div', { style: { marginTop: '8px' } },
             e('div', 'nnk-label', '信令地址(留空用默认)'),
             h('input', { className: 'nnk-input', value: sigUrl, placeholder: '默认 wss://broker.emqx.io:8084/mqtt', onChange: function (ev) { sigDraftDirty.current = true; setSigUrl(ev.target.value) } })),
@@ -2750,41 +3058,215 @@ window.__ModuleLoader__.load({
             (sigUrl.trim() || effective) ? h('button', { className: 'nnk-copy', disabled: !!saving, onClick: function () { sigDraftDirty.current = true; setSigUrl(''); saveSignalingAddress(''); } }, '↩️ 恢复默认') : null));
       }
 
+      function renderNetworkCheck() {
+        var cfg = bridge.cfg || {}, check = cfg.networkCheck;
+        if (!bridgeOnline || !check) return e('div', 'nnk-hint', '请先更新联机内核，启动无名杀并启用联机助手。');
+        if (bridge.health === 'delayed') return e('div', 'nnk-hint', '本机心跳延迟，请等内核恢复后再查看检测结果。');
+        var draft = checkDraftState[0], setDraft = checkDraftState[1], group = check.group;
+        var local = check.local, busy = !!draft.pending;
+        var name = draft.name == null ? (status.savedIdentity && status.savedIdentity.name || cfg.onlineName || '玩家') : draft.name;
+        function change(key, value) {
+          setDraft(function (prev) { var next = Object.assign({}, prev, {error: ''}); next[key] = value; return next; });
+        }
+        function submit(kind) {
+          var args = {kind: kind};
+          if (kind === 'join' || kind === 'create') args.name = name.trim();
+          if (kind === 'join') args.code = (draft.code || '').trim();
+          change('pending', true);
+          sendCmd('network_check', args, true).then(function (result) {
+            setDraft(function (prev) {
+              var next = Object.assign({}, prev, {pending: false, error: result.ok ? '' : result.error || '发送失败'});
+              if (result.ok && kind !== 'local') next.code = '';
+              return next;
+            });
+          });
+        }
+        function button(title, kind, blocked) {
+          return h('button', {className: 'nnk-copy', disabled: busy || !!blocked, onClick: function () { submit(kind); }}, title);
+        }
+        function playerName(p) {
+          var same = group.players.filter(function (row) { return row.name === p.name; }).length > 1;
+          return p.name + (same ? ' · ' + p.id.slice(-4) : '') + (p.me ? '（我）' : '');
+        }
+        function showGroup() {
+          var best = group.players.find(function (p) { return p.id === group.recommend; });
+          var hint = {connecting: '正在连接测速组…', alone: '等朋友加入测速组', pending: '正在逐对测速，等所有人加入后再看推荐。',
+            either: '两人之间可以直连，任一人都可以建房。', unreachable: '暂时没有能连齐所有人的房主。可换网络后重测，或在高级网络设置里自配 TURN。',
+            delayed: '信令更新延迟，暂不推荐房主。', lost: '有成员离开或失联，请重新组队测速。'};
+          return h('div', {},
+            group.leader ? h('div', {className: 'nnk-row'},
+              h('input', {className: 'nnk-input nnk-code', 'aria-label': '本组测速码', value: group.code, readOnly: true, onFocus: function (ev) { ev.target.select(); }}),
+              h('button', {className: 'nnk-copy', onClick: function () { copyText(group.code); }}, '复制测速码')) : null,
+            e('div', 'nnk-hint', group.players.length + ' / 8 人 · 剩余 ' + group.remaining + ' 秒'),
+            best ? e('div', 'nnk-ok', '建议由 ' + playerName(best) + ' 建房，能连齐当前成员，最慢一路往返 ' + best.worst + ' ms。')
+              : e('div', 'nnk-hint', hint[group.reason] || '测试中'),
+            group.players.map(function (p) {
+              var parts = ['已连通 ' + p.connected + '/' + (group.players.length - 1)];
+              if (p.waiting) parts.push(p.waiting + ' 路待确认');
+              if (p.failed) parts.push(p.failed + ' 路未连通');
+              if (p.worst != null) parts.push('最慢 ' + p.worst + ' ms');
+              if (!p.me && p.link) {
+                var l = p.link, path = l.route === 'ipv6' ? 'IPv6 直连' : l.route === 'adapter' ? '虚拟网卡' : '直连';
+                parts.push(l.ms === null ? '与你未连通' : '与你 · ' + path + ' ' + l.ms + ' ms');
+                if (l.v6 === 'ok' && l.route !== 'ipv6') parts.push('IPv6 也已实测连通');
+                if (l.v6 === 'unconfirmed') parts.push('IPv6 未确认');
+              }
+              return h('div', {key: p.id, className: 'nnk-break', style: {marginTop: '8px'}},
+                h('b', {}, playerName(p)), e('div', 'nnk-hint', parts.join(' · ')));
+            }),
+            e('div', 'nnk-hint', '核对人数后，由推荐玩家正常建房。测速码不能加入游戏，建房或入房会自动结束检测。'));
+        }
+        return h('div', {},
+          e('div', 'nnk-hint', '可选。只测直连，不使用 TURN。使用虚拟组网时，底层线路由组网软件决定。'),
+          local ? h('div', {className: 'nnk-break'},
+            e('div', 'nnk-label', '本机检测 · ' + new Date(local.at).toLocaleTimeString()),
+            e('div', 'nnk-hint', (local.udp ? 'UDP 已收到 STUN 回应' : 'UDP 未确认') + ' · ' +
+              (local.v6 ? '检测到公网 IPv6 地址' : '未检测到公网 IPv6 地址') + ' · 虚拟网卡候选 ' + local.adapters + ' 个'),
+            e('div', 'nnk-hint', local.mapping === 'stable' ? '两处看到的外网映射一致，能否直连以组队实测为准。' :
+              local.mapping === 'changed' ? '两处看到的外网映射不同，直连可能较难。建议组队测速后再选房主。' :
+              '映射未确认。缺少两个不同服务器的有效回应，仍可尝试组队测速。')) : null,
+          check.active === 'local' ? e('div', 'nnk-hint', '正在检测本机网络…') : null,
+          group ? showGroup() : null,
+          check.active ? button(group ? '结束测速' : '取消检测', 'stop') : h('div', {},
+            button('检测本机', 'local'),
+            e('div', 'nnk-label', '组队测速与房主推荐'),
+            e('div', 'nnk-hint', '仅把测速码发给信任的朋友。成员会通过加密信令交换昵称、连接候选地址和测速结果。最多 8 人，3 分钟后结束。'),
+            h('div', {className: 'nnk-row'},
+              h('input', {className: 'nnk-input', 'aria-label': '测速昵称', maxLength: 24, placeholder: '测速昵称', value: name,
+                onChange: function (ev) { change('name', ev.target.value); }}),
+              button('创建测速组', 'create', !name.trim())),
+            h('div', {className: 'nnk-row'},
+              h('input', {className: 'nnk-input', 'aria-label': '测速码', maxLength: 64, placeholder: '粘贴朋友发来的测速码', value: draft.code || '', autoComplete: 'off',
+                onChange: function (ev) { change('code', ev.target.value); }}),
+              button('加入测速', 'join', !name.trim() || !(draft.code || '').trim()))),
+          draft.error || check.fault ? e('div', 'nnk-err', draft.error || check.fault) : null);
+      }
+
+      function renderNetworkSettings() {
+        var cfg = bridge.cfg && bridge.cfg.network;
+        if (!cfg) return e('div', 'nnk-hint', '请启动已更新联机内核的游戏后配置。');
+        var draft = netDraftState[0], setDraft = netDraftState[1];
+        var disabled = !bridgeOnline || !!cfg.testing || !!draft.pending;
+        function value(key) {
+          return Object.prototype.hasOwnProperty.call(draft, key) ? draft[key] : cfg[key] || '';
+        }
+        function change(key, next) {
+          setDraft(function (prev) { var updated = Object.assign({}, prev, { error: '' }); updated[key] = next; return updated; });
+        }
+        function field(key, title, hint) {
+          return h('label', { style: { display: 'block', marginTop: '8px' } },
+            e('span', 'nnk-label', title),
+            h('input', { className: 'nnk-input', 'aria-label': title, value: value(key), placeholder: hint,
+              type: key === 'credential' ? 'password' : 'text', autoComplete: key === 'credential' ? 'new-password' : 'off',
+              disabled: disabled, onChange: function (ev) { change(key, ev.target.value); } }));
+        }
+        function submit(kind) {
+          var args = { kind: kind };
+          if (kind === 'backup') args.url = value('backup').trim();
+          if (kind === 'save' || kind === 'test') {
+            args.url = value('url').trim(); args.username = value('username').trim(); args.credential = value('credential');
+          }
+          change('pending', true);
+          sendCmd('network_settings', args, true).then(function (result) {
+            setDraft(function (prev) {
+              var next = Object.assign({}, prev, { pending: false, error: result.ok ? '' : result.error || '发送失败' });
+              if (result.ok && (kind === 'save' || kind === 'disable')) delete next.credential;
+              if (result.ok && kind === 'disable') { delete next.url; delete next.username; }
+              return next;
+            });
+          });
+        }
+        function button(kind, title) {
+          return h('button', { type: 'button', className: 'nnk-copy', disabled: disabled, onClick: function () { submit(kind); } }, title);
+        }
+        return h('div', {},
+          e('div', 'nnk-hint', '备用信令可留空。设置后同时连接主备服务器，双方至少有一个相同且可用的地址才能用房号。下次建房或加入时生效。'),
+          field('backup', '备用信令地址', 'wss://服务器地址/mqtt'),
+          button('backup', value('backup') || !cfg.backup ? '保存备用信令' : '移除备用信令'),
+          h('hr', {}),
+          e('strong', '', 'TURN 中继 · ' + (cfg.enabled ? '已启用' : '已关闭')),
+          e('div', 'nnk-hint', '默认关闭。由你提供服务器，仅保存在本机。启用后新连接可使用中继，可能消耗中继流量。已有连接保持不变。'),
+          h('label', { className: 'nnk-row' },
+            h('input', { type: 'checkbox', checked: !!value('enabled'), disabled: disabled,
+              onChange: function (ev) { change('enabled', ev.target.checked); if (!ev.target.checked) change('credential', ''); } }),
+            '使用我的 TURN 中继'),
+          value('enabled') ? h('div', {},
+            field('url', '中继地址', 'turn:服务器地址:3478?transport=udp'),
+            field('username', '中继用户名', '填写服务商提供的用户名'),
+            field('credential', '中继密码', cfg.enabled ? '地址和用户名不变时，留空沿用原密码' : '填写服务商提供的密码'),
+            e('div', 'nnk-hint', '测试只检查能否申请中继地址，不会启用或保存设置。'),
+            h('div', { className: 'nnk-row' }, button('test', cfg.testing ? '正在测试…' : '测试中继'), button('save', '保存并启用中继')))
+            : cfg.enabled || cfg.failed ? button('disable', '关闭并清除中继凭据') : null,
+          !bridgeOnline ? e('div', 'nnk-hint', '内核上线后可配置。') : null,
+          draft.error ? e('div', 'nnk-err', draft.error) : cfg.note ? e('div', cfg.failed ? 'nnk-err' : 'nnk-hint', cfg.note) : null);
+      }
+
+      function saveIdentity(name, avatar) {
+        if (idSaving.current) return;
+        idSaving.current = true;
+        setIdSave({ pending: true });
+        return sendCmd('set_identity', { name: name.trim(), avatar: avatar }, true).then(function (result) {
+          idSaving.current = false;
+          if (!result || !result.ok || !result.savedIdentity) {
+            setIdSave({ error: result && result.error || '工坊未确认保存，请稍后重试。' });
+            return;
+          }
+          // 保存前发出的查询可能还带着旧的昵称和头像。
+          statusRequests.current.applied = statusRequests.current.issued + 1;
+          setStatus(function (last) {
+            return Object.assign({}, last, { savedIdentity: result.savedIdentity,
+              bridge: Object.assign({}, last && last.bridge, { identityPending: true, identityError: '' }) });
+          });
+          idNameState[1](null);
+          idAvatarState[1](null);
+          setIdSave(null);
+        });
+      }
       function renderIdentityCard() {
+        var saved = status.savedIdentity;
+        var cfg = bridge.cfg || {};
+        var idName = idNameState[0] !== null ? idNameState[0] : saved ? saved.name : cfg.onlineName || '';
+        var idAvatar = idAvatarState[0] !== null ? idAvatarState[0] : saved ? saved.avatar : cfg.onlineAvatar || '';
+        var saving = !!(idSave && idSave.pending);
+        var edited = idNameState[0] !== null || idAvatarState[0] !== null;
+        var error = idSave && idSave.error || (!edited && !saving && bridgeOnline && saved && bridge.identityError);
+        var message = saving ? '正在保存到工坊…' : edited ? '修改尚未保存。'
+          : !saved ? '' : !bridgeOnline ? '已保存到工坊，游戏内核连接后自动同步。'
+          : bridge.identityPending || cfg.onlineName !== saved.name || cfg.onlineAvatar !== saved.avatar
+            ? '已保存到工坊，等待游戏内核确认。' : '人物标识已同步到游戏。';
         var avatars = Array.isArray(avatarList) ? avatarList : [];
         var kw = avFilter.trim().toLowerCase();
         var filtered = kw ? avatars.filter(function (a) {
-          return a.name.toLowerCase().indexOf(kw) >= 0 || a.id.toLowerCase().indexOf(kw) >= 0;
+          return a.id === idAvatar || a.name.toLowerCase().indexOf(kw) >= 0 || a.id.toLowerCase().indexOf(kw) >= 0;
         }) : avatars;
         var known = avatars.some(function (a) { return a.id === idAvatar; });
         return h('div', {},
-          e('div', 'nnk-hint', '用户名和头像就是朋友看到的样子。保存后自己立即生效,对方下一局生效。'),
+          e('div', 'nnk-hint', '游戏未启动时也能保存。已在插件房间时，修改会同步到成员列表，无需先载入对局。'),
           h('div', { style: { marginTop: '8px' } },
             e('div', 'nnk-label', '用户名(留空用游戏内设置)'),
-            h('input', { className: 'nnk-input', value: idName, maxLength: 12, placeholder: '例: 大将军', onChange: function (ev) { setIdName(ev.target.value) } })),
+            h('input', { className: 'nnk-input', value: idName, disabled: saving, maxLength: 12, placeholder: '例: 大将军', onChange: function (ev) { setIdSave(null); idNameState[1](ev.target.value) } })),
           h('div', { style: { marginTop: '8px' } },
-            e('div', 'nnk-label', '头像(留「不设置」用游戏内默认)'),
+            e('div', 'nnk-label', '头像(留空用游戏内设置)'),
             avatarList === null
-              ? e('div', 'nnk-hint', '正在扫描游戏目录里的武将…(首次约一两秒)')              : !Array.isArray(avatarList)
-                ? e('div', 'nnk-err', '❌ 头像列表加载失败: ' + avatarList)
+              ? e('div', 'nnk-hint', '正在扫描游戏目录里的武将…')
+              : !Array.isArray(avatarList)
+                ? e('div', 'nnk-err', '头像列表加载失败: ' + avatarList)
                 : avatars.length === 0
-                  ? e('div', 'nnk-hint', '没扫到武将——检查「⚙ 设置」里的游戏目录是否指向游戏本体。')
-                  : h('div', {},
-                    h('input', { className: 'nnk-input', value: avFilter, placeholder: '打字过滤,如: 曹 / 吕 / sp', onChange: function (ev) { setAvFilter(ev.target.value) } }),
-                    h('select', {
-                      className: 'nnk-input', style: { marginTop: '4px' },
-                      value: known || !idAvatar ? idAvatar : '__nnk_keep',
-                      onChange: function (ev) { if (ev.target.value !== '__nnk_keep') setIdAvatar(ev.target.value) }
-                    },
-                      h('option', { key: '', value: '' }, '不设置(用游戏内默认)'),
-                      !known && idAvatar ? h('option', { key: '__nnk_keep', value: '__nnk_keep' }, idAvatar + '(当前,列表里没有)') : null,
-                      filtered.map(function (a) { return h('option', { key: a.id, value: a.id }, a.name || a.id); }))),
-            !known && idAvatar && avatarList !== null && Array.isArray(avatarList) && avatars.length ? e('div', 'nnk-hint', '保存的头像「' + idAvatar + '」不在列表里(扩展可能删了),选别的会覆盖它。') : null),
+                  ? e('div', 'nnk-hint', '没扫到武将，请检查工坊设置里的游戏目录。')
+                  : h('input', { className: 'nnk-input', value: avFilter, placeholder: '打字过滤,如: 曹 / 吕 / sp', onChange: function (ev) { setAvFilter(ev.target.value) } }),
+            h('select', {
+              className: 'nnk-input', style: { marginTop: '4px' }, value: idAvatar, disabled: saving,
+              onChange: function (ev) { setIdSave(null); idAvatarState[1](ev.target.value); }
+            },
+              h('option', { key: '', value: '' }, '不设置(用游戏内设置)'),
+              !known && idAvatar ? h('option', { key: idAvatar, value: idAvatar }, idAvatar + '（当前）') : null,
+              filtered.map(function (a) { return h('option', { key: a.id, value: a.id }, a.name || a.id); })),
+            !known && idAvatar && Array.isArray(avatarList) ? e('div', 'nnk-hint', '当前头像不在列表里，可更换或选择「不设置」。') : null),
           h('div', { className: 'nnk-row', style: { marginTop: '8px' } },
-            h('button', { className: 'nnk-submit', style: { marginTop: '0' }, onClick: function () {
-              setNote(bridgeOnline ? '已发送,游戏内即时生效' : '已保存到本机,内核上线后自动补发');
-              sendCmd('set_identity', { name: idName.trim(), avatar: idAvatar });
-            } }, '💾 保存人物标识')));
+            h('button', { className: 'nnk-submit', style: { marginTop: '0' }, disabled: saving,
+              onClick: function () { return saveIdentity(idName, idAvatar); } }, '💾 保存人物标识')),
+          error || message ? h('div', { className: error ? 'nnk-err' : 'nnk-hint', role: 'status' },
+            error ? (idSave && idSave.error ? error : '已保存到工坊，游戏未同步。' + onlineReason(error, '请核对游戏里的联机设置。')) : message) : null);
       }
 
       function renderTransferLimit() {
@@ -2895,8 +3377,8 @@ window.__ModuleLoader__.load({
         });
         var overview = bridge.role === 'host' && participants.length ? h('div', { className: 'nnk-card', 'data-nnk-transfer-overview': true },
           e('div', null, h('b', { className: 'nnk-ui-text' }, '📦 多人补包总览')),
-          e('div', 'nnk-hint', bridgeOnline ? participants.length + ' 位已连接客机 · 每人的阶段和进度独立显示；历史批次见下方。' : participants.length + ' 位客机的最近记录 · 内核离线，以下为离线前最近状态，不代表实时连接或进度。'),
-          h('div', { className: 'nnk-hint', 'data-nnk-transfer-counts': true }, (bridgeOnline ? '' : '离线前最近记录：') + '传输中 ' + overviewCounts.sending + ' · 待确认 ' + overviewCounts.consent + ' · 待体检或等待处理 ' + overviewCounts.waiting + ' · 已完成 ' + overviewCounts.complete + ' · 结果待确认 ' + overviewCounts.uncertain + ' · 失败 ' + overviewCounts.failed + ' · 已结束 ' + overviewCounts.ended),
+          e('div', 'nnk-hint', bridgeOnline ? participants.length + ' 位已连接客机 · 每人的阶段和进度独立显示；历史批次见下方。' : bridge.health === 'delayed' ? '心跳延迟，显示最近一次传输状态。' : participants.length + ' 位客机的最近记录 · 内核离线，以下为离线前最近状态，不代表实时连接或进度。'),
+          h('div', { className: 'nnk-hint', 'data-nnk-transfer-counts': true }, (bridgeOnline ? '' : bridge.health === 'delayed' ? '最近记录：' : '离线前最近记录：') + '传输中 ' + overviewCounts.sending + ' · 待确认 ' + overviewCounts.consent + ' · 待体检或等待处理 ' + overviewCounts.waiting + ' · 已完成 ' + overviewCounts.complete + ' · 结果待确认 ' + overviewCounts.uncertain + ' · 失败 ' + overviewCounts.failed + ' · 已结束 ' + overviewCounts.ended),
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))', gap: '8px', marginTop: '8px' } }, participants.map(function (peer, index) {
             var q = latestFor(peer.peerId, 'host'), file = q && fileBatches.find(function (f) { return sameBatch(q, f); });
             var label = peerLabel(q || peer, peerLabel(peer, '客机 ' + (index + 1)));
@@ -2904,11 +3386,11 @@ window.__ModuleLoader__.load({
             var value = file && file.acknowledged;
             var progress = total !== null && Number.isSafeInteger(value) && value >= 0 ? Math.min(value, total) : null;
             var percent = progress === null ? null : Math.floor(progress * 1000 / total) / 10;
-            var stage = q ? file ? fileLabels[file.status] || file.status : labels[q.status] || '未知状态' : healthFor(peer);
+            var stage = q ? file ? fileLabels[file.status] || '请核对文件状态' : labels[q.status] || '未知状态' : healthFor(peer);
             var terminal = q && ['declined', 'cancelled', 'expired', 'disconnected', 'failed', 'committed', 'committed_activation_required', 'unknown', 'recovery_required'].indexOf(file ? file.status : q.status) >= 0;
             return h('div', { key: peer.peerId, 'data-nnk-transfer-summary-peer': peer.peerId, style: { border: '1px solid var(--nnk-border, rgba(127,127,127,.3))', borderRadius: '8px', padding: '10px', minWidth: 0 } },
               h('b', { className: 'nnk-break', 'data-nnk-literal': true }, label),
-              e('div', 'nnk-hint', (!bridgeOnline ? '离线前阶段：' : q ? terminal ? '本次结果：' : '当前批次：' : '') + stage),
+              e('div', 'nnk-hint', (!bridgeOnline ? bridge.health === 'delayed' ? '最近阶段：' : '离线前阶段：' : q ? terminal ? '本次结果：' : '当前批次：' : '') + stage),
               progress !== null ? h('div', {}, h('progress', { max: total, value: progress, 'aria-label': label + '已确认接收进度', 'aria-valuetext': '客机已确认接收 ' + percent + '%，' + transferBytes(progress) + ' / ' + transferBytes(total), style: { width: '100%' } }), e('div', 'nnk-hint', '客机已确认接收：' + percent + '% · ' + transferBytes(progress) + ' / ' + transferBytes(total))) : file && ['sending', 'waiting_receiver'].indexOf(file.status) >= 0 ? e('div', 'nnk-hint', '等待客机确认接收状态。') : null,
               percent === 100 && file && file.status === 'sending' ? e('div', 'nnk-hint', '100% 不代表补传完成，等待整批校验、提交及启用结果。') : null,
               q && !file && q.reason ? h('div', { className: 'nnk-hint nnk-break', 'data-nnk-literal': true }, q.reason) : null,
@@ -2937,17 +3419,17 @@ window.__ModuleLoader__.load({
           var ttlSeconds = Number.isSafeInteger(q.ttlMs) && q.ttlMs > 0 && q.ttlMs <= 900000 ? Math.ceil(q.ttlMs / 1000) : null;
           var duration = ttlSeconds === null ? '' : (Math.floor(ttlSeconds / 60) ? Math.floor(ttlSeconds / 60) + ' 分钟' : '') + (ttlSeconds % 60 ? (ttlSeconds >= 60 ? ' ' : '') + ttlSeconds % 60 + ' 秒' : '');
           var deadline = Number.isSafeInteger(q.expires) && q.expires > 0 && q.expires <= 8640000000000000 ? new Date(q.expires).toLocaleTimeString() : '';
-          if (collapsed) return h('div', { className: 'nnk-card', key: key }, h('div', { className: 'nnk-hint', 'data-nnk-literal': true }, peerName + ' · ' + (current ? bridgeOnline ? '当前批次' : '最近批次记录（内核离线）' : '历史批次') + ' · 补传提示已收起，本批处理状态保持。'), h('button', { className: 'nnk-copy', onClick: function () { setBatchUi(Object.assign({}, batchUi, { [key]: false })); } }, '展开补传提示'));
+          if (collapsed) return h('div', { className: 'nnk-card', key: key }, h('div', { className: 'nnk-hint', 'data-nnk-literal': true }, peerName + ' · ' + (current ? bridgeOnline ? '当前批次' : bridge.health === 'delayed' ? '最近批次记录（心跳延迟）' : '最近批次记录（内核离线）' : '历史批次') + ' · 补传提示已收起，本批处理状态保持。'), h('button', { className: 'nnk-copy', onClick: function () { setBatchUi(Object.assign({}, batchUi, { [key]: false })); } }, '展开补传提示'));
           return h('div', { className: 'nnk-card', key: key, 'data-nnk-transfer': true, 'data-nnk-transfer-context': current ? 'current' : 'history' },
             e('div', null, h('b', { className: 'nnk-ui-text' }, '📦 本批扩展补传')),
             h('div', { className: 'nnk-hint', 'data-nnk-literal': true }, (q.role === 'host' ? '接收客机：' : '来源房主：') + peerName + ' · ' + extensions.length + ' 个扩展 · ' + count + ' 个文件 · ' + total + ' 字节'),
-            e('div', 'nnk-hint', current ? bridgeOnline ? '当前批次 / 本次结果' : '最近批次记录（内核离线，不代表实时状态）' : '历史批次（不代表当前处理状态）'),
+            e('div', 'nnk-hint', current ? bridgeOnline ? '当前批次 / 本次结果' : bridge.health === 'delayed' ? '最近批次记录（心跳延迟）' : '最近批次记录（内核离线，不代表实时状态）' : '历史批次（不代表当前处理状态）'),
             extensions.map(function (ext) { return e('div', 'nnk-break', ext.name + '（' + (Array.isArray(ext.files) ? ext.files.length : Number.isSafeInteger(ext.fileCount) ? ext.fileCount : 0) + ' 个文件）'); }),
             !current ? e('div', 'nnk-hint', '历史或旧协议记录，不能授权或恢复到当前会话。') : null,
             choice ? e('div', 'nnk-hint', '扩展包含可执行代码。请确认信任房主后再同意；仅授权所列完整批次，不授权后续请求。') : null,
             current && !finalFile && duration ? e('div', 'nnk-hint', '本批时限：' + duration + '（含确认等待）' + (deadline ? '；截止 ' + deadline : '') + '。到期停止，不自动续期。') : null,
             choice ? e('div', 'nnk-hint', '同意后自动接收、整批校验并更新所列扩展，成功后自动启用；完成后需要完全退出并重启无名杀。') : null,
-            e('div', 'nnk-hint', file ? fileLabels[file.status] || file.status : labels[q.status] || '未知状态'),
+            e('div', 'nnk-hint', file ? fileLabels[file.status] || '请核对文件状态' : labels[q.status] || '未知状态'),
             file && total > 0 && progress !== null ? h('div', {}, h('progress', { max: total, value: progress, 'aria-label': file.role === 'host' ? '本批已确认发送进度' : '本批接收进度', 'aria-valuetext': progressLabel + ' ' + percent + '%，' + transferBytes(progress) + ' / ' + transferBytes(total), style: { width: '100%' } }), e('div', 'nnk-hint', progressLabel + '：' + percent + '% · ' + transferBytes(progress) + ' / ' + transferBytes(total))) : null,
             file && total === 0 && progress !== null ? e('div', 'nnk-hint', progressLabel + '：0 字节 / 0 字节（空批次）') : null,
             progressNote ? e('div', 'nnk-hint', progressNote) : null,
@@ -2972,11 +3454,9 @@ window.__ModuleLoader__.load({
       }
 
       function renderManifestCard(evs, hostFlow, inRoom, showTransferLimit) {
-        var roundState = bridge.state && bridge.state.round;
-        var engineState = bridge.state && bridge.state.keepaliveDiagnostics && bridge.state.keepaliveDiagnostics.engine;
-        var currentScope = bridge.state && bridge.state.manifestScope || engineState && engineState.current && engineState.current.scope || roundState && { sessionId: roundState.partySessionId, roundId: roundState.roundId };
-        var current = onlineManifestCheck(evs, currentScope);
-        var verified = current.verified && bridge.online !== false;
+        var current = onlineManifestCheck(evs, null, bridge.state);
+        var currentScope = current.scope;
+        var verified = current.verified && bridge.online !== false && bridge.health !== 'delayed';
         var diffEv = verified ? current.diff : current.check ? null : current.reference;
         var reason = current.check && current.check.reason;
         var uncheckedText = currentScope && !currentScope.carrierSessionId ? '本局尚未核验' : '本次尚未核验';
@@ -2984,7 +3464,7 @@ window.__ModuleLoader__.load({
         var unavailable = bridge.state && bridge.state.manifestAvailable === false;
         var unavailableReason = bridge.state && bridge.state.manifestUnavailableReason;
         var checking = current.check && current.check.status === 'pending';
-        var recheckBtn = h('button', { className: 'nnk-copy', disabled: bridge.online === false || unavailable || !!checking, title: unavailableReason || (bridge.online === false ? '内核离线' : ''), onClick: function () { sendCmd('manifest_recheck', {}); } }, checking ? '正在体检…' : '重新体检');
+        var recheckBtn = h('button', { className: 'nnk-copy', disabled: bridge.online === false || unavailable || !!checking, title: unavailableReason || (bridge.online === false ? bridge.health === 'delayed' ? '本机心跳延迟' : '内核离线' : ''), onClick: function () { sendCmd('manifest_recheck', {}); } }, checking ? '正在体检…' : '重新体检');
         var availabilityHint = unavailable && unavailableReason ? e('div', 'nnk-hint', unavailableReason) : null;
         var inventorySource = bridge.state && bridge.state.manifestInventorySource;
         var inventoryHint = typeof inventorySource === 'string' && inventorySource ? e('div', 'nnk-hint', inventorySource) : null;
@@ -3010,7 +3490,7 @@ window.__ModuleLoader__.load({
           var finalRow = relevant.find(function (row) { return row.fileCommitted || ['activation_pending', 'committed', 'committed_activation_required', 'unknown', 'recovery_required'].indexOf(row.status) >= 0; });
           var active = relevant.some(function (row) { return ['preparing', 'pending', 'accepting', 'rejecting', 'authorized_paused', 'starting', 'waiting_receiver', 'sending', 'receiving', 'committing'].indexOf(row.status) >= 0; });
           var reason = '';
-          if (bridge.online !== true) reason = '内核离线，请先连接当前插件房间。';
+          if (bridge.online !== true) reason = bridge.health === 'delayed' ? '本机心跳延迟，请稍候。' : '内核离线，请先连接当前插件房间。';
           else if (bridge.role !== 'host' || !validScope) reason = '需要房主在当前插件房间中操作。';
           else if (autoTransferOff) reason = '本机已关闭自动补传，请先开启后再重新传输。';
           else if (playing) reason = '请先返回插件房间并关闭游戏窗口，再重新传输。';
@@ -3045,7 +3525,7 @@ window.__ModuleLoader__.load({
           var qEv = onlinePickEvent(evs, 'ext_quarantined');
           return h('div', { style: { marginTop: '6px' } },
             qEv ? e('div', 'nnk-hint', '本页记录到自动隔离:' + ((qEv.data && qEv.data.ext) || '?') + '(0.3.5 起已不再自动隔离)。') : null,
-            h('button', { className: 'nnk-copy', onClick: function () { setNote('↩️ 清空命令已发送(游戏在线时立即生效)'); sendCmd('clear_quarantine', {}); } }, '↩️ 重置隔离名单(清空历史拉黑,重启游戏生效)'));
+            h('button', { className: 'nnk-copy', onClick: function () { setNote('↩️ 正在请求清空隔离名单，请查看动态。'); sendCmd('clear_quarantine', {}); } }, '↩️ 重置隔离名单(清空历史拉黑,重启游戏生效)'));
         })();
         if (!diffEv || !diffEv.data) {
           return h('div', { className: 'nnk-card', 'data-nnk-manifest': true },
@@ -3112,7 +3592,10 @@ window.__ModuleLoader__.load({
                   h('span', null, name + ' '),
                   submittedNames.indexOf(name) >= 0 ? e('span', 'nnk-hint', submittedHint) : !transferReady ? e('span', 'nnk-hint', '请自行安装或待补传条件就绪') : null);
               }))
-            : verified&&!missPacks.length&&!missCards.length&&!disabled.length&&!changed.length&&!unverified.length&&d.inventoryVerified!==false&&d.exts&&Array.isArray(d.exts.matching) ? e('div', 'nnk-ok', '✅ 已体检的启用扩展内容一致。') : null,
+            : verified && !missPacks.length && !missCards.length && !disabled.length && !changed.length && !unverified.length && d.inventoryVerified !== false && d.exts && Array.isArray(d.exts.matching)
+              ? !d.exts.matching.length ? e('div', 'nnk-hint', '本次没有可对比的启用扩展。')
+                : !extra.length ? e('div', 'nnk-ok', '✅ 已体检的启用扩展内容一致。') : null
+              : null,
           disabled.length ? e('div','nnk-hint',verified ? '已安装但未启用，文件内容一致：'+disabled.join('、')+'。请客人在游戏扩展设置中自行启用并重启，再重新体检；无需下载。' : '参考记录中的未启用扩展：'+disabled.join('、')+'。请重新核对。') : null,
           changed.length ? h('div', { className: 'nnk-err' }, e('div', null, (verified ? submittedChanged ? '补传前记录中的同名扩展内容差异：' : '同名扩展文件内容不同：' : '参考记录中的同名扩展内容差异：')+changed.join('、')), changed.map(function (name) { return e('div', 'nnk-hint', name+'：'+(submittedNames.indexOf(name) >= 0 ? submittedHint : transferHint)); })) : null,
           verified&&(unverified.length || d.inventoryVerified === false) ? e('div','nnk-hint','本次尚未核验：扩展文件摘要未完整读取。') : null,
@@ -3124,7 +3607,7 @@ window.__ModuleLoader__.load({
           manualTransfer,
           missCards.length ? e('div', 'nnk-hint', '缺少的卡牌包(当前不会补传):' + missCards.join('、')) : null,
           missPacks.length ? e('div', 'nnk-hint', '缺少的武将包(当前不会补传):' + missPacks.join('、')) : null,
-          extra.length ? e('div', 'nnk-hint', '对方多出的扩展(不影响联机):' + extra.join('、')) : null,
+          extra.length ? e('div', 'nnk-hint', '客机另有以下扩展，请核对启用情况。' + extra.join('、')) : null,
           !inRoom ? h('label', { style: { display: 'block', marginTop: '8px' } },
             h('input', { type: 'checkbox', checked: !!(bridge.cfg && bridge.cfg.unlockUIExtensions), onChange: function (ev2) { setNote('开关已发送,下次建房重载后生效'); sendCmd('set_config', { key: 'unlockUIExtensions', value: ev2.target.checked }); } }),
             ' 联机时也加载美化类扩展(皮肤/动效,可能不稳,默认只加载武将/卡牌扩展)') : null,
@@ -3149,15 +3632,19 @@ window.__ModuleLoader__.load({
        * 过期),码正文走事件流(invite_ready 带 id+code,不塞进 0.7 秒一轮的心跳)。
        * 注意:这是函数声明——组件体在 return 之后不再执行,var 赋值会变死语句 */
       function inviteRows() {
-        /* 将心跳中的 invites 校验为数组后再 map，避免异常数据中断页面渲染。 */
-        var raw = bridge.state && bridge.state.invites;
+        var raw = bridge && bridge.state && bridge.state.invites;
         var list = Array.isArray(raw) ? raw : [];
-        var codes = {};
-        evs.forEach(function (ev) {
-          if (ev && ev.type === 'invite_ready' && ev.data && ev.data.id) { codes[ev.data.id] = ev.data.code; }
-        });
-        return list.map(function (it) {
-          return { id: it.id, status: it.status, at: it.at, guest: it.guest || '', note: it.note || '', code: codeCache[it.id] || codes[it.id] || '' };
+        return list.filter(Boolean).map(function (it) {
+          var key = it.id + '/' + (it.at || 0);
+          var code = codeCache.current[key] || '';
+          for (var i = evs.length - 1; i >= 0; i--) {
+            var ev = evs[i];
+            if (ev && ev.type === 'invite_ready' && ev.data && ev.data.id === it.id && (!it.at || ev.ts >= it.at)) {
+              code = ev.data.code || '';
+              break;
+            }
+          }
+          return { id: it.id, key: key, status: it.status, at: it.at, guest: it.guest || '', note: it.note || '', code: code };
         });
       }
       function inviteRowById(id) {
@@ -3177,15 +3664,15 @@ window.__ModuleLoader__.load({
       }
       function inviteStatusText(r) {
         if (r.status === 'pending') return '⏳ 等回执码 · ' + inviteAgeText(r.at);
-        if (r.status === 'answering') return '🔗 正在打通直连…(最长 20 秒)';
+        if (r.status === 'answering') return '🔗 正在建立游戏连接…';
         if (r.status === 'used') return '✅ 已使用' + (r.guest ? '—— 客人「' + r.guest + '」' : '');
-        return '⚠️ 已失效' + (r.note ? '(' + r.note + ')' : '');
+        return '⚠️ 已失效' + (r.note ? '（' + onlineReason(r.note, '请重新生成邀请码') + '）' : '');
       }
       /* 每行的回执码输入各记各的(粘错不串行) */
-      function setAnsText(id, text) {
+      function setAnsText(key, text) {
         setAnsTexts(function (prev) {
           var nx = Object.assign({}, prev);
-          nx[id] = text;
+          nx[key] = text;
           return nx;
         });
       }
@@ -3193,7 +3680,7 @@ window.__ModuleLoader__.load({
       /* 邀请码列表(主机侧,房间大厅里那块):一客一张、可同时挂多张。
        * 每行自带「复制码 / 粘回执码 / 作废」——回执码入口常驻,关弹窗不丢 */
       function renderInviteRow(r) {
-        var open = openAns === r.id;
+        var open = openAns === r.key;
         var live = r.status === 'pending' || r.status === 'answering';
         return h('div', { key: r.id, className: 'nnk-inv-row' },
           h('div', { className: 'nnk-inv-head' },
@@ -3208,7 +3695,7 @@ window.__ModuleLoader__.load({
               ? h('button', { className: 'nnk-smallbtn', onClick: function () { setInvPop({ popped: r.id, dismissed: null }) } }, '🔎 再看')
               : null,
             live
-              ? h('button', { className: 'nnk-smallbtn', onClick: function () { setOpenAns(open ? null : r.id) } }, open ? '收起粘贴框' : '📨 粘回执码')
+              ? h('button', { className: 'nnk-smallbtn', onClick: function () { setOpenAns(open ? null : r.key) } }, open ? '收起粘贴框' : '📨 粘回执码')
               : null,
             live
               ? h('button', { className: 'nnk-smallbtn', onClick: function () { sendCmd('invite_refresh', { kind: 'cancel', id: r.id }) } }, '🗑 作废')
@@ -3216,8 +3703,8 @@ window.__ModuleLoader__.load({
           open
             ? h('div', { className: 'nnk-inv-ans' },
               e('div', 'nnk-label', '朋友回发的「回执码」贴到这一行(第 #' + r.id + ' 张码)'),
-              h('textarea', { className: 'nnk-textarea nnk-code', value: ansTexts[r.id] || '', onChange: function (ev) { setAnsText(r.id, ev.target.value) }, placeholder: '粘贴这位朋友的回执码…' }),
-              h('button', { className: 'nnk-copy', onClick: function () { sendCmd('accept_answer', { id: r.id, code: ansTexts[r.id] || '' }) } }, '🔗 连接'))
+              h('textarea', { className: 'nnk-textarea nnk-code', value: ansTexts[r.key] || '', onChange: function (ev) { setAnsText(r.key, ev.target.value) }, placeholder: '粘贴这位朋友的回执码…' }),
+              h('button', { className: 'nnk-copy', onClick: function () { sendCmd('accept_answer', { id: r.id, code: ansTexts[r.key] || '' }) } }, '🔗 连接'))
             : null);
       }
       function renderInviteCard() {
@@ -3246,7 +3733,7 @@ window.__ModuleLoader__.load({
         var sel = isRoomHost ? roomMode : (d.mode || roomMode);
         var cap = (d.mode === sel && d.capacity) ? d.capacity : (caps[sel] || MODE_MAX[sel] || 8);
         var failed = Boolean(onlineRound && (onlineRound.failed === true || onlineRound.phase === 'failed'));
-        var failure = failed && typeof onlineRound.error === 'string' ? onlineRound.error : '';
+        var failure = failed ? onlineReason(onlineRound.error, '') : '';
         var loadFailure = failed && ['loading','awaiting-bind','seating','waiting'].indexOf(onlineRound.failedPhase) >= 0;
         return { data: d, list: list, caps: caps, cap: cap, has: !!ev0, failed: failed, failure: failure, failureTitle: loadFailure ? '载入未完成' : '本局已中断', initialRetry: failed && onlineRound.initialRetryAllowed === true };
       }
@@ -3261,6 +3748,71 @@ window.__ModuleLoader__.load({
       function seatAvatar(name) {
         return h('div', { className: 'nnk-seat-avatar', style: { background: seatColor(name) } }, (name || '?').slice(0, 1));
       }
+      function hasSignalFailure() {
+        var state = bridge.state;
+        return !!(state && state.lobbyOpen && state.roomCodeAvailable === false && (state.signalPaths || state.roomSignaling));
+      }
+
+      function renderNetworkStatus() {
+        var state = bridge.state || {}, paths = state.signalPaths, links = state.peerLinks || [];
+        if (!bridgeOnline || bridge.health === 'delayed' || (!paths && !links.length && !hasSignalFailure())) return null;
+        var line = { online: '正常', checking: '正在验证', delayed: '心跳超时', offline: '连接中断' };
+        var quality = { connected: '正常', interrupted: '连接中断', congested: '发送积压', recovering: '正在恢复座位',
+          checking: '测量中', closed: '已断开', slow: '延迟偏高', unstable: '波动较大' };
+        return h('div', { className: 'nnk-dash-full nnk-card' },
+          e('strong', '', '网络状态'),
+          paths ? e('div', 'nnk-hint', '主信令 · ' + (line[paths.primary] || '正在连接') +
+            (paths.backup ? '　备用信令 · ' + (line[paths.backup] || '正在连接') : '')) : null,
+          hasSignalFailure() ? e('div', 'nnk-hint', '房号暂不可用。已连接的玩家可以继续，等待信令恢复或用邀请码邀请新玩家。') : null,
+          links.map(function (link) {
+            var kind = link.kind === 'relay' ? 'TURN 中继' : link.route === 'ipv6' ? 'IPv6 直连' :
+              link.route === 'adapter' ? '虚拟网卡' : link.kind === 'p2p' ? '打洞直连' :
+              link.kind === 'direct' ? '直连' : '';
+            var samples = [quality[link.state] || '测量中', kind];
+            if (Number.isFinite(link.rtt)) samples.push('往返 ' + link.rtt + ' ms');
+            if (Number.isFinite(link.variation)) samples.push('近期波动 ' + link.variation + ' ms');
+            if (link.timeouts > 0) samples.push('近期探测超时 ' + link.timeouts + ' 次');
+            return h('div', { key: link.peerId, className: 'nnk-row', 'data-nnk-peer-link': true },
+              h('b', { 'data-nnk-literal': true }, link.peerLabel || '对方'), e('span', 'nnk-hint', samples.filter(Boolean).join(' · ')));
+          }));
+      }
+
+      function renderSeatRecovery() {
+        var pending = bridge.state && bridge.state.seatRecoveries;
+        if (!Array.isArray(pending) || !pending.length) return null;
+        return h('div', { className: 'nnk-dash-full nnk-card' },
+          e('strong', '', '正在恢复原座位'),
+          e('div', 'nnk-hint', '请保留游戏窗口和联机助手，不用重新进房。游戏仍在计时，若超时被移出座位，将无法恢复。'),
+          pending.map(function (row) {
+            var host = row.role === 'host', manual = row.mode === 'invite';
+            var seconds = Math.max(0, Math.ceil((row.until - Date.now()) / 1000));
+            var disabled = !bridgeOnline || !seconds;
+            var title = !bridgeOnline ? '等待内核恢复在线' : !seconds ? '等待内核确认结果' :
+              (manual ? '手动恢复' : '正在自动重连') + '，剩余 ' + seconds + ' 秒';
+            return h('div', { key: row.recoveryId },
+              e('div', '', (row.peerLabel || '对方') + ' · ' + title),
+              !manual && !disabled ? h('button', { className: 'nnk-smallbtn', type: 'button', onClick: function () {
+                if (window.confirm('房主和这位客机都要切换到恢复码。将停止本次自动重连，剩余时间不变。确认切换？')) {
+                  sendCmd('manual_seat', { peerId: row.peerId, recoveryId: row.recoveryId });
+                }
+              } }, '改用恢复码') : null,
+              manual && !disabled ? h('div', null,
+                e('div', 'nnk-hint', host ? '将恢复码发给这位客机，再粘贴他返回的回执。' : '粘贴房主发来的恢复码，再将生成的回执发给房主。'),
+                row.code ? h('div', { className: 'nnk-row' },
+                  h('input', { className: 'nnk-input', readOnly: true, value: row.code, 'aria-label': host ? '座位恢复码' : '恢复回执',
+                    onFocus: function (ev) { ev.currentTarget.select() } }),
+                  h('button', { type: 'button', className: 'nnk-copy', onClick: function () { copyText(row.code) } },
+                    host ? '复制座位恢复码' : '复制恢复回执')) : host ? e('div', 'nnk-hint', '正在生成恢复码…') : null,
+                (host ? row.code : !row.code) ? h('form', { className: 'nnk-row', onSubmit: function (ev) {
+                  ev.preventDefault();
+                  var code = ev.currentTarget.elements.namedItem('seatCode').value.trim();
+                  sendCmd('resume_seat', { peerId: row.peerId, recoveryId: row.recoveryId, code: code });
+                } },
+                  h('input', { className: 'nnk-input', type: 'text', autoComplete: 'off', name: 'seatCode', required: true,
+                    maxLength: 100006, placeholder: host ? '粘贴恢复回执' : '粘贴座位恢复码' }),
+                  h('button', { type: 'submit', className: 'nnk-smallbtn' }, host ? '接收恢复回执' : '生成恢复回执')) : null) : null);
+          }));
+      }
       function renderRoomModal() {
         var brief = roomBrief();
         var mData = brief.data;
@@ -3269,6 +3821,19 @@ window.__ModuleLoader__.load({
         /* 成员分席:排队的人不占容量席位,排在成员后面;空位=容量-已占席人数
          * (成员表走心跳透传,list 的形状防护在 roomBrief 里统一做) */
         var mList = brief.list;
+        var progress = isRoomHost && onlineRound && onlineRound.phase === 'waiting' && !brief.failed &&
+          bridge.state && Array.isArray(bridge.state.members) ? bridge.state.members : [];
+        var pendingSeats = progress.filter(function (p) { return p && p.phase === 'paused'; });
+        function seatStatus(mm) {
+          if (brief.failed) return '⚠️ ' + brief.failureTitle;
+          if (mm.entered) return '✅ 已进入';
+          var p = mm.peerId && progress.find(function (row) { return row && row.peerId === mm.peerId; });
+          if (!p) return '⏳ 等待载入';
+          if (p.slow) return '载入较慢';
+          return ({ accepted: '打开游戏中', binding: '连接游戏中', 'awaiting-bind-ready': '等待游戏响应',
+            seating: '正在入座', confirming: '确认座位中', activating: '确认座位中', entered: '✅ 已进入',
+            paused: '载入暂停', releasing: '释放名额中' })[p.phase] || '等待载入';
+        }
         var sName = function (mm) { return (mm && mm.name) || '客人'; };
         var seated = mList.filter(function (mm) { return mm && !mm.queued; });
         var queuedList = mList.filter(function (mm) { return mm && mm.queued; });
@@ -3279,7 +3844,7 @@ window.__ModuleLoader__.load({
           return h('div', { key: 'm' + i, className: 'nnk-seat' + (isHost ? ' nnk-seat-host' : '') },
             seatAvatar(sName(mm)),
             h('div', { className: 'nnk-seat-name', title: sName(mm) }, isHost ? e('span', 'nnk-ui-text', '👑 ') : null, sName(mm)),
-            e('div', 'nnk-seat-state', brief.failed ? '⚠️ ' + brief.failureTitle : mm.entered ? '✅ 已进入' : '⏳ 等待载入'));
+            e('div', 'nnk-seat-state', seatStatus(mm)));
         }).concat(Array.apply(null, Array(empties)).map(function (_, i) {
           return h('div', { key: 'e' + i, className: 'nnk-seat nnk-seat-empty' },
             h('div', { className: 'nnk-seat-avatar nnk-ui-text' }, '🪑'),
@@ -3292,8 +3857,10 @@ window.__ModuleLoader__.load({
             /* 房号牌:大号等宽 + 一键复制 */
             h('div', { className: 'nnk-rm-code' },
               e('span', 'nnk-rm-codelabel', roomCode ? '房号' : '加入方式'),
-              e('span', 'nnk-rm-codeval', roomCode || (bridge.state && bridge.state.lobbyOpen === true && bridge.state.roomCodeAvailable === false ? '通过邀请码加入' : onlineRoom && onlineRoom.complete ? '原连接房间' : '…')),
+              e('span', 'nnk-rm-codeval', roomCode || (bridge.state && bridge.state.lobbyOpen === true && bridge.state.roomCodeAvailable === false ? (hasSignalFailure() ? '房号暂不可用' : '通过邀请码加入') : onlineRoom && onlineRoom.complete ? '原连接房间' : '…')),
               roomCode ? h('button', { className: 'nnk-copy', onClick: function () { copyText(roomCode) } }, '📋 复制') : null),
+            renderNetworkStatus(),
+            renderSeatRecovery(),
             /* 座位网格:成员 → 排队 → 空位;成员表还没到就显示同步中,
              * 不摆一排空位让人误以为房间是空的 */
             brief.has
@@ -3302,6 +3869,17 @@ window.__ModuleLoader__.load({
             brief.failed ? h('div', { className: 'nnk-err', 'data-nnk-round-failure': true },
               e('div', null, brief.failure || brief.failureTitle + '，请查看本次错误记录。'),
               e('div', 'nnk-hint', '先处理本次错误并核对包体检；仍有效的原连接继续保留。' + (onlineNext && onlineNext.retryAvailable ? '本次续局请使用明确重试入口。' : brief.initialRetry ? '旧窗口回收、文件状态确认后，可由房主再次点击载入到游戏。' : '本局不能通过首次载入恢复；没有可用重试入口时，请结束原会话后重新建房。'))) : null,
+            pendingSeats.map(function (p) {
+              var who = mList.find(function (row) { return row && row.peerId === p.peerId; });
+              return h('div', { key: p.peerId, className: 'nnk-hint' },
+                (who && who.name || '客机 ' + p.slot) + ' 载入暂停，其他座位已保留。',
+                p.retryAttempt && onlineRound.operationId ? h('button', {
+                  className: 'nnk-smallbtn', disabled: !bridgeOnline || !!bridge.state.transferBusy,
+                  onClick: function () {
+                    sendCmd('retry_peer', { peerId: p.peerId, operationId: onlineRound.operationId, seatAttempt: p.retryAttempt });
+                  }
+                }, '单独重试载入') : '请该玩家退出房间后重新加入。');
+            }),
             queuedList.length ? h('div', {},
               e('div', 'nnk-label', '排队等待(' + queuedList.length + ' 人)'),
               h('div', { className: 'nnk-rm-queue' }, queuedList.map(function (mm, i) {
@@ -3321,8 +3899,8 @@ window.__ModuleLoader__.load({
                         h('input', { type: 'radio', name: onlineScope + '-room-mode', checked: roomMode === m.id, onChange: function () { setRoomMode(m.id); sendCmd('set_mode', { mode: m.id }); } }),
                         m.name + '(最多 ' + capFor(m.id) + ' 人)');
                     })),
-                  h('button', { className: 'nnk-submit', disabled: brief.failed && !brief.initialRetry || onlineRound && ['playing','settling','settled','returning','preparing','loading','seating'].indexOf(onlineRound.phase) >= 0 || onlineNext && onlineNext.retryAvailable, onClick: function () { sendCmd('restart_room', { mode: roomMode }); setNote('正在按所选模式载入游戏，原连接保持…'); } }, '🚀 载入到游戏(按所选模式)'),
-                  onlineNext && onlineNext.retryAvailable ? h('button', { className: 'nnk-copy', onClick: function () { sendCmd('retry_round', {}); setNote('正在明确重试本次新局载入；原连接保持。'); } }, '明确重试本次载入(一次)') : null,
+                  h('button', { className: 'nnk-submit', disabled: !bridgeOnline || pendingSeats.length > 0 || brief.failed && !brief.initialRetry || onlineRound && ['playing','settling','settled','returning','preparing','loading','seating'].indexOf(onlineRound.phase) >= 0 || onlineNext && onlineNext.retryAvailable, onClick: function () { sendCmd('restart_room', { mode: roomMode }); setNote('正在按所选模式载入游戏，原连接保持…'); } }, '🚀 载入到游戏(按所选模式)'),
+                  onlineNext && onlineNext.retryAvailable ? h('button', { className: 'nnk-copy', disabled: !bridgeOnline, onClick: function () { sendCmd('retry_round', {}); setNote('正在明确重试本次新局载入；原连接保持。'); } }, '明确重试本次载入(一次)') : null,
                   e('div', 'nnk-hint', '结算后点击“返回插件房间”。在这里调整模式，再点“载入到游戏”；客人自动跟随，原连接保持。'),
                   /* 邀请码列表常驻这里:码随时可复制、回执码随时可粘,不依赖弹窗 */
                   roomCode || bridge.state && bridge.state.lobbyOpen === true ? renderInviteCard() : null)
@@ -3337,13 +3915,22 @@ window.__ModuleLoader__.load({
       }
 
       function renderOnlinePanel() {
+        var roomSignalLost = hasSignalFailure();
+        var noCodeText = roomSignalLost ? '房号暂不可用' : '通过邀请码加入';
+        var activityRows = onlineActivityRows(bridge, evs);
         return h('div', { className: 'nnk-dash nnk-online-dashboard' },
         h('div', { className: 'nnk-card nnk-dash-full nnk-online-notice' },
           h('b', { className: 'nnk-ui-text', style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' } }, '⚠️ 联机功能仅适配官方版无名杀(无 UI 美化),第三方套壳尽力而为:'),
           h('a', { href: 'https://github.com/libnoname/noname', target: '_blank', rel: 'noopener', style: { color: 'var(--dsw-alias-brand-primary)', marginLeft: '6px' } }, 'github.com/libnoname/noname'),
           e('div', 'nnk-hint', '建议联机双方尽量使用相同版本的官方无名杀，以减少兼容性问题；不同小版本仍可尝试联机。')),
         h('div', { className: 'nnk-card nnk-dash-full nnk-online-status' },
-          e('div', 'nnk-online-title', h('b', { className: 'nnk-ui-text' }, '🌐 联机助手')),
+          e('div', 'nnk-online-title', h('b', { className: 'nnk-ui-text' }, '🌐 联机助手'),
+            h('button', { className: 'nnk-smallbtn', onClick: exportDiagnostics }, '导出诊断报告')),
+          diagState[0] ? h('div', { className: 'nnk-hint' },
+            '报告仅在本机生成。若没有弹出下载，可复制下方内容。',
+            h('button', { className: 'nnk-smallbtn', onClick: function () { diagState[1](''); } }, '收起报告'),
+            h('textarea', { readOnly: true, rows: 5, style: { width: '100%' }, value: diagState[0], onFocus: function (ev) { ev.target.select(); } })) : null,
+          onlineStatusHint(bridge) ? e('div', 'nnk-hint', onlineStatusHint(bridge)) : null,
           status.batchRecovery && status.batchRecovery.status!=='none'
             ? h('div', {className:'nnk-err'},
                 e('div', null, '补传批次尚未完成恢复，安装和普通扩展写入已暂停。离线恢复不需要连接房主或启动游戏。'),
@@ -3380,30 +3967,34 @@ window.__ModuleLoader__.load({
                       : h('button', { className: 'nnk-smallbtn', disabled: installBusy || !!(status.batchRecovery && status.batchRecovery.status!=='none'), onClick: installKernel }, '🔁 重装内核'),
                   h('button', { className: 'nnk-smallbtn', disabled: installBusy || kernel.state === 'missing' || kernel.state === 'unknown' || !!(status.batchRecovery && status.batchRecovery.status !== 'none'), onClick: bindKernelBridge }, '绑定到此 DSH')),
                 h('div', { className: 'nnk-phaseline' },
-                  bridgeOnline
-                    ? e('span', 'nnk-ok', '🟢 内核在线(游戏运行中)')
-                    : e('span', 'nnk-hint', onlineKernelOfflineHint(kernel, location))),
+                  bridgeLimited
+                    ? e('span', 'nnk-hint', '内核已连接，但房间状态不完整。暂时无法操作，状态恢复后会自动继续。')
+                    : bridgeOnline ? e('span', 'nnk-ok', '🟢 内核在线(游戏运行中)')
+                    : bridge.health === 'delayed' ? null : e('span', 'nnk-hint', onlineKernelOfflineHint(kernel, location, status.bridgePort, status.bridgeError))),
                 (bridge.cfg && Array.isArray(bridge.cfg.virtualIps) && bridge.cfg.virtualIps.length)
-                  ? e('div', 'nnk-ok', '🛰 直连地址已就绪:' + bridge.cfg.virtualIps.join('、') + '(虚拟网卡/公网 IPv6;自动随房号与邀请码带给对方,无需操作。IPv6 直的连不需要打洞——校园网两端都有公网 v6 时最有用)')
+                  ? e('div', 'nnk-ok', '🛰 直连地址已就绪:' + bridge.cfg.virtualIps.join('、') + '（虚拟网卡或公网 IPv6 候选，实际互通情况可在「联机前检测」中确认）')
                   : null,
-                /* 显示当前线路类型：relay 为中继，host 为局域网直连，srflx 与 prflx 为公网打洞。 */
+                /* 兼容只上报单条线路的旧内核。 */
                 (function () {
                   var link = bridge.cfg && bridge.cfg.link;
-                  if (!link || !link.kind) return null;
+                  if (!link || !link.kind || bridge.state && bridge.state.peerLinks && bridge.state.peerLinks.length) return null;
                   /* 内核离线后仍有上一份配置快照。线路只有在线时才视为当前值。 */
                   if (!bridgeOnline) return null;
-                  var kindText = link.kind === 'relay' ? '中继'
-                    : link.kind === 'direct' ? (link.injected ? '虚拟网卡/IPv6 直连地址' : '局域网直连')
-                    : link.kind === 'p2p' ? '公网打洞直连' : link.kind;
+                  var kindText = link.kind === 'relay' ? '中继' : link.route === 'ipv6' ? 'IPv6 直连' :
+                    link.route === 'adapter' ? '虚拟网卡' : link.kind === 'direct' ? '直连'
+                    : link.kind === 'p2p' ? '打洞直连' : '测量中';
                   var rtt = typeof link.rtt === 'number' ? link.rtt : null;
-                  var slow = link.kind === 'relay' || (rtt !== null && rtt > 400);
+                  var slow = rtt !== null && rtt > 400;
                   return e('div', slow ? 'nnk-hint' : 'nnk-ok',
-                    '🔗 当前线路:' + kindText + (rtt !== null ? ' · 往返 ' + rtt + 'ms' : '')
-                    + (slow ? '(中继或延迟偏高——打洞没打穿,走的是虚拟网卡那条线。可试:两台机接同一个热点/路由器;或换国内可达的组网工具(蒲公英等,国内中继);Radmin 显示「中继」时就是走了它境外的服务器)' : ''));
+                    '🔗 当前线路:' + kindText + (rtt !== null ? ' · 往返 ' + rtt + 'ms' : '') + (slow ? ' · 延迟偏高' : ''));
                 })(),
-                phase !== 'idle'
+                bridgeOnline && bridge.health !== 'delayed' && phase !== 'idle'
                   ? e('div', 'nnk-hint', '当前状态:' + phaseText + (roomCode ? '(房号 ' + roomCode + ')' : ''))
                   : null)),
+        roomPopupOpen && roomAvailable ? null : renderNetworkStatus(),
+        roomPopupOpen && roomAvailable ? null : renderSeatRecovery(),
+        status.active && (!kernel || kernel.state !== 'ok')
+          ? renderFoldCard('identity', '👤 人物标识', renderIdentityCard, true) : null,
         status.active && kernel && kernel.state === 'ok'
           ? [
             /* 两栏分别使用纵向 flex 容器，使各自卡片独立紧密排列，不受另一栏展开高度影响。 */
@@ -3414,7 +4005,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'nnk-row' },
                 h('button', { className: 'nnk-submit', style: { marginTop: '0' }, disabled: roomCreateDisabled, onClick: function () { sendCmd('create_room', { mode: roomMode }); setRoomPopupOpen(true) } }, '🏛 创建 P2P 房间'),
                 h('button', { className: 'nnk-copy', style: { marginTop: '0' }, disabled: roomCreateDisabled, onClick: function () { sendCmd('create_room', { mode: roomMode, signaling: 'invite' }); setRoomPopupOpen(true) } }, '邀请码建房'),
-                lobbyOpen && !roomCodeAvailable && isRoomHost
+                lobbyOpen && !roomCodeAvailable && isRoomHost && !roomSignalLost
                   ? h('button', { className: 'nnk-copy', style: { marginTop: '0' }, disabled: !bridgeOnline || !!roomBusy || !!(onlineRound && !onlineRound.failed), title: onlineRound && !onlineRound.failed ? '本次对局会话仍在；如需房号，请结束会话后重新建房。邀请码和原连接仍可用。' : '', onClick: function () { sendCmd('create_room', { mode: roomMode, signaling: 'mqtt' }); } }, '启用房号')
                   : null,
                 /* 邀请码属于当前大厅，一客一张；是否公开房号不影响邀请码与回执操作。 */
@@ -3424,13 +4015,13 @@ window.__ModuleLoader__.load({
                 roomCode && isRoomHost && (phase === 'room_open' || phase === 'mqtt_waiting' || phase === 'hosting')
                   ? h('button', { className: 'nnk-copy', style: { marginTop: '0' }, onClick: function () { sendCmd('invite_refresh') } }, '♻️ 换一个房号')
                   : null),
-              !bridgeOnline ? e('div', 'nnk-hint', '内核离线(先启动游戏)') : null,
+              !bridge.online ? e('div', 'nnk-hint', '收到游戏心跳后即可建房。') : null,
               roomAvailable && isRoomHost && !roomPopupOpen
                 ? h('div', { className: 'nnk-row', style: { marginTop: '8px' } },
                   h('button', { ref: roomOpenerRef, className: 'nnk-copy', style: { marginTop: '0' }, onClick: function () { setRoomPopupOpen(true) } }, (function () {
                     var b = roomBrief();
                     var seatedN = b.list.filter(function (mm) { return mm && !mm.queued; }).length;
-                    return '🏛 插件房间(' + (roomCode ? '房号 ' + roomCode : lobbyOpen && !roomCodeAvailable ? '通过邀请码加入' : '原连接') + ' · ' + seatedN + '/' + b.cap + ' 人)';
+                    return '🏛 插件房间(' + (roomCode ? '房号 ' + roomCode : lobbyOpen && !roomCodeAvailable ? noCodeText : '原连接') + ' · ' + seatedN + '/' + b.cap + ' 人)';
                   })()),
                   h('button', { className: 'nnk-copy nnk-danger', style: { marginTop: '0' }, onClick: function () { leaveRoom(true) } }, '🗑 解散'))
                 : null,
@@ -3442,7 +4033,7 @@ window.__ModuleLoader__.load({
                 var answering = rows.filter(function (r) { return r.status === 'answering'; });
                 if (!pend.length && !answering.length) return null;
                 return h('button', { className: 'nnk-copy', style: { marginTop: '8px' }, onClick: function () {
-                  if (pend.length) setOpenAns(pend[0].id);
+                  if (pend.length) setOpenAns(pend[0].key);
                   setRoomPopupOpen(true);
                 } }, '📨 ' + (pend.length ? pend.length + ' 张邀请码等回执码' + (answering.length ? '(另 ' + answering.length + ' 张在打通)' : '') : answering.length + ' 张邀请码正在打通') + ' → 去粘贴/复制');
               })()),
@@ -3456,7 +4047,7 @@ window.__ModuleLoader__.load({
                   h('button', { ref: roomOpenerRef, className: 'nnk-copy', style: { marginTop: '0' }, onClick: function () { setRoomPopupOpen(true) } }, (function () {
                     var b = roomBrief();
                     var seatedN = b.list.filter(function (mm) { return mm && !mm.queued; }).length;
-                    return '🏛 插件房间(' + (roomCode ? '房号 ' + roomCode : lobbyOpen && !roomCodeAvailable ? '通过邀请码加入' : '原连接') + ' · ' + seatedN + '/' + b.cap + ' 人)';
+                    return '🏛 插件房间(' + (roomCode ? '房号 ' + roomCode : lobbyOpen && !roomCodeAvailable ? noCodeText : '原连接') + ' · ' + seatedN + '/' + b.cap + ' 人)';
                   })()),
                   h('button', { className: 'nnk-copy nnk-danger', style: { marginTop: '0' }, onClick: function () { leaveRoom(false) } }, '🚪 退出'))
                 : null,
@@ -3491,14 +4082,19 @@ window.__ModuleLoader__.load({
                     : null)
                 : h('button', { className: 'nnk-copy', onClick: function () { setShowInviteFallback(true) } }, '📨 收到邀请码?从这里加入…')),
             /* 将主机、加入和配置折叠卡放入同一列，按本列内容高度紧密排列。 */
+            phase === 'idle' && !bridge.state?.lobbyOpen ? renderFoldCard('check', '联机前检测与房主推荐', renderNetworkCheck) : null,
             renderFoldCard('identity', '👤 人物标识', function () { return renderIdentityCard() }),
-            renderFoldCard('signaling', '📡 信令服务器', function () { return renderSignalingCard() })),
+            renderFoldCard('signaling', '📡 信令服务器', function () { return renderSignalingCard() }),
+            renderFoldCard('network', '高级网络设置', renderNetworkSettings)),
             h('div', { key: 'col-info', className: 'nnk-col nnk-online-diagnostics' },
             h('div', { className: 'nnk-card nnk-online-events' },
               e('div', 'nnk-online-title', h('b', { className: 'nnk-ui-text' }, '📡 动态')),
-              h('div', { className: 'nnk-log' }, evs.some(function (ev2) { return ev2 && ev2.type !== 'room_members'; })
-                ? evs.filter(function (ev2) { return ev2 && ev2.type !== 'room_members'; }).slice(-20).reverse().map(function (ev, i) {
-                  return h('div', { key: i, className: 'nnk-break' }, new Date(ev.ts).toLocaleTimeString() + ' · ' + onlineEventText(ev, bridgeOnline ? evs : []));
+              (!bridge.online || bridge.health === 'delayed') && activityRows.length ? e('div', 'nnk-hint', bridge.health === 'delayed' ? '心跳延迟，以下为上次收到的动态。' : '内核离线，以下为历史动态。') : null,
+              h('div', { className: 'nnk-log' }, activityRows.length
+                ? activityRows.map(function (row) {
+                  return h('div', { key: row.key, className: 'nnk-break' }, (row.time ? row.time + ' · ' : '') + row.text,
+                    row.detail ? h('details', { className: 'nnk-hint' }, h('summary', null, '查看错误详情'),
+                      h('span', { 'data-nnk-literal': true }, row.detail)) : null);
                 })
                 : h('div', { className: 'nnk-hint' }, '暂无动态。'))),
             renderBatchProposals(),
@@ -3509,7 +4105,7 @@ window.__ModuleLoader__.load({
                 '1. 两边都装插件、配好目录;本页点「📦 安装内核」→ 游戏扩展菜单给「联机助手」点「启」→ 重载。\n' +
                 '2. 主机:「创建 P2P 房间」使用房号，也可直接「邀请码建房」，无需先连信令服务器。等客人加入并核对包体检，再在大厅选模式点「载入到游戏」；客人在 DSH 本页输入房号或粘贴邀请码。已建房间也可继续生成邀请码，私有大厅可点「启用房号」。结算后点“返回插件房间”，房主可换模式，再点“载入到游戏”，客人自动跟随，原连接保持。\n' +
                 '3. 主机在游戏里点「开始游戏」。禁将/包/人数在等待房间右上角「房间设置」改,点「启」广播全房。'),
-              e('div', 'nnk-hint', '房号通过加密信令交换连接信息，邀请码通过手动复制交换；游戏数据点对点直连。两种入口都进入同一个插件房间。')) }))]
+              e('div', 'nnk-hint', '房号通过加密信令交换连接信息，邀请码由双方手动交换。两种入口都进入同一个插件房间。默认直连，需要中继时可在「高级网络设置」配置自己的 TURN 服务器。')) }))]
           : null,
         note ? h('div', { className: 'nnk-dash-full ' + (note.indexOf('❌') === 0 ? 'nnk-err' : (note.indexOf('✅') === 0 ? 'nnk-ok' : '')) }, note) : null,
         roomPopupOpen && roomAvailable ? renderRoomModal() : null,
@@ -3523,6 +4119,60 @@ window.__ModuleLoader__.load({
           ? renderAnswerModal(answerEv) : null
         );
       }
+    }
+
+    // 教程独立于工坊页签，打开时保留表单、任务反馈和工作台的当前位置。
+    function TutorialEntry(props) {
+      var open = React.useState(false);
+      var last = React.useRef('');
+      var stop = function (ev) { ev.stopPropagation() };
+      return h(React.Fragment, null,
+        h('button', {
+          type: 'button', className: props.className || 'nnk-help-open', title: '使用教程',
+          'aria-label': '使用教程', 'aria-haspopup': 'dialog', onMouseDown: stop, onDoubleClick: stop,
+          onClick: function () { open[1](true) },
+        }, props.children || '📖 使用教程'),
+        open[0] ? h(TutorialWindow, { last: last, close: function () { open[1](false) }, stop: stop }) : null);
+    }
+    function TutorialWindow(props) {
+      var dialog = React.useRef(null);
+      var reader = React.useState(null);
+      var failed = React.useState(false);
+      var attempt = React.useState(0);
+      var retry = attempt[0] ? '?retry=' + attempt[0] : '';
+      React.useLayoutEffect(function () {
+        var el = dialog.current;
+        el.showModal();
+        return function () { el.close() };
+      }, []);
+      React.useEffect(function () {
+        var controller = new AbortController();
+        var signal = controller.signal;
+        Promise.all([
+          import('/noname-kit-api/tutorial/tutorial.js' + retry),
+          fetch('/noname-kit-api/tutorial/index.md', { signal: signal }).then(function (r) {
+            if (!r.ok) throw new Error('无法读取教程');
+            return r.text();
+          }),
+        ]).then(function (parts) {
+          if (signal.aborted) return;
+          var Page = parts[0].createReader(React, parts[1]);
+          reader[1](function () { return Page });
+        }).catch(function () { if (!signal.aborted) failed[1](true) });
+        return function () { controller.abort() };
+      }, [attempt[0]]);
+      return h('dialog', {
+        className: 'nnk-guide', ref: dialog, 'aria-label': '使用教程', title: '',
+        onCancel: function (ev) { ev.preventDefault(); props.close() },
+        onMouseDown: props.stop, onDoubleClick: props.stop, onKeyDown: props.stop,
+        onClick: function (ev) { if (ev.target === dialog.current) props.close() },
+      },
+      h('link', { key: retry, rel: 'stylesheet', href: '/noname-kit-api/tutorial/tutorial.css' + retry, onError: function () { failed[1](true) } }),
+      reader[0] && !failed[0] ? h(reader[0], { last: props.last, close: props.close }) :
+        h('div', { className: 'nnk-guide-loading' },
+          h('span', { role: 'status' }, failed[0] ? '教程加载失败，请检查插件是否安装完整。' : '正在打开使用教程…'),
+          failed[0] ? h('button', { type: 'button', className: 'nnk-smallbtn', onClick: function () { reader[1](null); failed[1](false); attempt[1](attempt[0] + 1) } }, '重试') : null,
+          h('button', { type: 'button', className: 'nnk-smallbtn', onClick: props.close }, '关闭教程')));
     }
 
     // ── 工坊页(五个子页签:任务 / 任务列表 / 历史 / 联机 / 设置) ───
@@ -3566,6 +4216,7 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'nnk-wrap' },
           h('div', { className: 'nnk-appearancebar' },
             h('span', { className: 'nnk-identity nnk-modern-only nnk-brand-label' }, h(WorkshopIcon, { size: 24 }), 'NONAME-KIT'),
+            props.followCurrentSession ? null : h(TutorialEntry),
             typeof projectSession === 'function' && projectSession(props) ? h('button', { className:'nnk-smallbtn', onClick:function () { openProject(props) } }, '项目工作台') : null,
             h(AppearanceSwitch)),
           h(WorkshopTabs, { active: active, setActive: setActive, id: viewId }),
@@ -3930,12 +4581,21 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ taskId: task.id, skill: skill || '', issue: issue }),
         }).then(function (r) { return r.json() }).then(function (fb) {
           if (!fb.ok) throw new Error(fb.error || '记录失败');
+          var specs = (task.cardSkills || task.skills || []).filter(function (s) {
+            return s.textMode && (!skill || task.type === 'card' || s.name === skill);
+          }).map(function (s) {
+            return [s.name + (s.skillId ? ' (' + s.skillId + ')' : ''),
+              s.textMode === 'exact' ? '局内技能文本（逐字保留）：' + JSON.stringify(s.desc) : '保留已确认的局内技能文本。',
+              s.implementationNote ? '注释（只供实现，不显示在局内）：' + JSON.stringify(s.implementationNote) : ''
+            ].filter(Boolean).join('\n');
+          });
           var text = [
             '【无名杀工坊·问题反馈】',
             '任务ID: ' + task.id,
             '目标扩展文件夹: ' + task.folder,
             task.mechanic ? '自定义机制: ' + task.mechanic.id + '（' + task.mechanic.kind + '）。核对机制定义及其相关调用方，参考 references/custom-mechanic.md。' : '',
             skill ? '问题技能: ' + skill : '',
+            specs.length ? specs.join('\n') + '\n修复时带上本任务的 taskId，原文与本轮要求冲突先问我。' : '',
             '当前轮次: 第 ' + fb.task.rounds + ' 轮',
             '── 问题描述/游戏内表现/报错 ──',
             issue,
@@ -4134,7 +4794,13 @@ window.__ModuleLoader__.load({
                 !isDoneSection && s.status !== 'confirmed' ? h('button', { className: 'nnk-smallbtn', onClick: function () { confirmSkill(task, s.name) } }, '✅ 确认无误') : null,
                 !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: task.id, fbFor: fbTarget && fbTarget.skill === s.name ? null : { id: task.id, skill: s.name }, issue: '', msg: '' }) } }, '🔁 反馈') : null
               ),
-              s.desc ? h('div', { className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true }, s.desc) : null,
+              !s.textMode && s.desc ? h('div', { className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true }, s.desc) : null,
+              (task.cardSkills || (s.textMode ? [s] : [])).map(function (row) {
+                return h('div', { key: row.skillId || row.name, className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true },
+                  task.cardSkills ? h('b', {}, row.name + '\n') : null,
+                  row.textMode === 'exact' ? '局内技能文本：' + row.desc : row.textMode === 'keep' ? '保留原有局内文本' : '局内文本由 AI 拟写后确认',
+                  row.implementationNote ? h('div', { 'data-nnk-literal': true }, '注释（仅供实现）：' + row.implementationNote) : null);
+              }),
               s.feedbacks && s.feedbacks.length ? s.feedbacks.map(function (f, j) {
                 return e('div', 'nnk-fbrow', '第' + (j + 1) + '轮: ' + (f.issue || '').slice(0, 80));
               }) : null
@@ -4380,7 +5046,8 @@ window.__ModuleLoader__.load({
           setPos(d);
           try { localStorage.setItem('dsh-noname-kit.workshopPanelPos', JSON.stringify(d)) } catch (e) {}
         }, title: '拖动移动 · 双击复位' },
-        h('span', { className: 'nnk-panel-title nnk-brand-label' }, h(WorkshopIcon), '无名杀工坊'),
+          h('span', { className: 'nnk-panel-title nnk-brand-label' }, h(WorkshopIcon), '无名杀工坊'),
+          h(TutorialEntry),
           h('button', { className: 'nnk-panel-close', onClick: function () { workshopBus.set(false) } }, '✕')
         ),
         h('div', { className: 'nnk-panel-body' },
@@ -4451,7 +5118,7 @@ window.__ModuleLoader__.load({
         import('/noname-kit-api/project-ui.js').then(function (view) {
           if (!current) return;
           var Page = view.createProjectUI(React, {
-            WorkshopIcon: WorkshopIcon, AppearanceScope: AppearanceScope,
+            WorkshopIcon: WorkshopIcon, AppearanceScope: AppearanceScope, TutorialEntry: TutorialEntry,
             NewTaskForm: NewTaskForm, TaskListContent: TaskListContent,
             SettingsPanel: SettingsPanel, HistoryPanel: HistoryPanel, OnlinePanel: OnlinePanel
           });

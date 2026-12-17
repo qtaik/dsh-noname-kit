@@ -58,6 +58,63 @@ await test('Private host invite receipt remains editable and submits only the se
   assert.deepEqual(panel.commands.at(-1), { action: 'accept_answer', args: { id: 7, code: 'NNK1.answer' } });
   assert.equal(panel.text().includes('INNER2'), false);
 });
+await test('An incomplete heartbeat pauses room operations without a false offline warning', async () => {
+  const panel = await mount(status({ phase: 'error', bridgeLimited: true }, '', true, [{ type: 'info', ts: Date.now(), data: { message: 'last' } }]));
+  assert.match(panel.text(), /房间状态不完整/);
+  assert.doesNotMatch(panel.text(), /内核离线|收到游戏心跳后即可建房/);
+  assert.equal(await panel.click('邀请码建房'), false);
+  assert.equal(await panel.click('🚪 加入房间'), false);
+  assert.equal(panel.commands.length, 0);
+  await panel.update(status());
+  assert.equal(await panel.click('邀请码建房'), true);
+});
+await test('A restarted host can reuse a row number without copying the previous invitation', async () => {
+  const at = Date.now();
+  const view = (time, events) => status({ phase: 'invite_ready', lobbyOpen: true, roomCodeAvailable: false,
+    invites: [{ id: 1, at: time, status: 'pending' }] }, 'host', true, [members('identity'), ...events]);
+  const previous = { type: 'invite_ready', ts: at, data: { id: 1, code: 'NNK1.previous' } };
+  const current = { type: 'invite_ready', ts: at + 1000, data: { id: 1, code: 'NNK1.current' } };
+  const panel = await mount(view(at, [previous]));
+  await panel.click('📋 复制邀请码');
+  assert.equal(panel.copied.at(-1), 'NNK1.previous');
+  await panel.change(n => n.props.placeholder === '粘贴这位朋友的回执码…', 'NNK1.previousReply');
+  await panel.update(view(at, []));
+  await panel.click('📋 复制邀请码');
+  assert.equal(panel.copied.at(-1), 'NNK1.previous');
+  await panel.update(view(current.ts, [previous]));
+  assert.equal(panel.all().some(n => n.props.value === 'NNK1.previous'), false);
+  await panel.update(view(current.ts, [previous, current]));
+  await panel.click('📋 复制邀请码');
+  assert.equal(panel.copied.at(-1), 'NNK1.current');
+  assert.equal(panel.all().some(n => n.props.value === 'NNK1.previousReply'), false);
+});
+await test('Viewing an older invitation survives the next poll until a genuinely new one arrives', async () => {
+  const at = Date.now();
+  const view = count => {
+    const invites = Array.from({length: count}, (_, i) => ({ id: i + 1, at, status: 'pending' }));
+    return status({ phase: 'invite_ready', lobbyOpen: true, roomCodeAvailable: false, invites }, 'host', true,
+      [members('identity'), ...invites.map(row => ({ type: 'invite_ready', ts: at, data: { id: row.id, code: 'NNK1.' + row.id } }))]);
+  };
+  const panel = await mount(view(2));
+  await panel.openRoom();
+  await panel.click('🔎 再看');
+  await panel.update(view(2));
+  await panel.click('📋 复制邀请码');
+  assert.equal(panel.copied.at(-1), 'NNK1.1');
+  await panel.update(view(3));
+  await panel.click('📋 复制邀请码');
+  assert.equal(panel.copied.at(-1), 'NNK1.3');
+});
+await test('Joining again never displays the answer from a cancelled attempt', async () => {
+  const answer = { type: 'answer_ready', ts: Date.now(), data: { answerId: 'old', code: 'NNK1.old' } };
+  const panel = await mount(status({ phase: 'answer_ready', answerId: 'old' }, 'guest', true, [answer]));
+  await panel.click('📋 复制回执码');
+  assert.equal(panel.copied.at(-1), 'NNK1.old');
+  for (const answerId of [null, 'next']) {
+    await panel.update(status({ phase: 'joining', answerId }, 'guest', true, [answer]));
+    assert.equal(panel.all().some(n => n.props.value === 'NNK1.old'), false);
+  }
+});
 await test('Private guest opens the lobby, sees no false room number and can leave', async () => {
   const panel = await mount(status({ phase: 'lobby_waiting', lobbyOpen: true, roomCodeAvailable: false, roomCode: 'INNER3' }, 'guest', true, [members('identity')]));
   await panel.openRoom();

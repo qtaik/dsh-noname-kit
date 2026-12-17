@@ -1,5 +1,5 @@
 import {normalizeSignalingUrl,saveSignalingUrl} from './signaling-config.js';
-import {saveConfigValue} from './transfer-limit-config.js';
+import {saveConfigValue,savePlayerIdentity} from './transfer-limit-config.js';
 // Operations run in the captured, real official document, never a carrier env.
 export function createEngineOperationPort(nnk,{isCurrent,scope=null,onEvent=()=>{},timeoutMs=10000}={}) {
   if (!nnk?.env || typeof isCurrent!=='function') throw Error('A current official environment and lease guard are required');
@@ -92,7 +92,23 @@ export function createEngineOperationPort(nnk,{isCurrent,scope=null,onEvent=()=>
     if(action==='set_identity'||action==='identity.set'){
       if(!compat?.applyIdentity||!compat.hasCharacter)throw Error('Current identity compatibility module unavailable');
       const name=String(args.name||'').slice(0,12),avatar=String(args.avatar||'').slice(0,24);
-      if(avatar&&!compat.hasCharacter(avatar))throw Error('头像武将「'+avatar+'」本机没有(扩展未装或未启用)');
+      if(!env.lib.db){
+        const saved=await savePlayerIdentity({
+          profile:{...profile(),configStorage:{prefix:env.lib.configprefix,useDB:false}},name,avatar,
+          hasCharacter:id=>compat.hasCharacter(id),isCurrent:()=>{guard(op);return true;},timeoutMs
+        });
+        guard(op);
+        for(const [key,value] of saved.entries){
+          if(key.endsWith('_mode_config_connect')){
+            const modes=env.lib.config.mode_config??={};
+            (modes.connect??={})[key.slice(0,-'_mode_config_connect'.length)]=value;
+          }else env.lib.config[key]=value;
+        }
+        const applied=profile();
+        await emit('identity_applied',{...applied.identity,avatarLabel:env.lib.translate?.[applied.identity.avatar]||applied.identity.avatar,profile:applied},op);
+        return {requested:{name,avatar},applied:applied.identity,persistence:saved.persistence,profile:applied};
+      }
+      if(avatar&&avatar!==env.lib.config.connect_avatar&&!compat.hasCharacter(avatar))throw Error('头像武将「'+avatar+'」本机没有(扩展未装或未启用)');
       const persistence=[];
       persistence.push(await saveVerified(op,'nnk_onlineName',name));guard(op);
       persistence.push(await saveVerified(op,'nnk_onlineAvatar',avatar));guard(op);

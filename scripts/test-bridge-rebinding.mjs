@@ -81,6 +81,21 @@ export async function runBridgeSerializationChecks(){
    results.push({name:'Pending POSTs serialize ticks and retain events for the next heartbeat',ok:true});
   }finally{f.stop();}
  }
+ {
+  const f=fixture();try{
+   await f.init();await f.idle();
+   const data={id:1,code:'original'};
+   f.bridge.emit('invite_ready',data);f.setPostMode('fail');await f.tick();
+   const original=f.posted.at(-1).body.events[0];
+   assert.equal(original.data.code,'original');
+   data.code='changed';f.bridge.emit('info',{message:'next'});
+   f.setPostMode('ok');await f.tick();
+   const retry=f.posted.at(-1).body.events;
+   assert.deepEqual(retry[0],original);assert.equal(retry[1].data.message,'next');
+   await f.tick();assert.deepEqual(f.posted.at(-1).body.events,[]);
+   results.push({name:'Failed heartbeats retry the original event and stop after acknowledgment',ok:true});
+  }finally{f.stop();}
+ }
  return results;
 }
 

@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import testPaths from './fixtures/test-paths.cjs'
 import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import * as tasks from '../src/tasks.js'
 import * as history from '../src/history.js'
 import { withJsonFileLock } from '../src/store.js'
@@ -261,6 +263,28 @@ if (workerMode) {
     const current = await tasks.getTask(home, taskId)
     assert.equal(current.displayName, '修复触发')
     assert.equal(current.feedbacks.at(-1).issue, '触发两次')
+  })
+  if (process.platform === 'win32') await test('a transient Windows lock-open error retries, persistent denial never enters the operation', async () => {
+    const file = join(root, 'lock-race.json')
+    const original = fsPromises.open
+    const denied = Object.assign(new Error('lock temporarily unavailable'), { code: 'EPERM' })
+    let attempts = 0, calls = 0, persistent = false
+    try {
+      fsPromises.open = async (name, flags, ...args) => {
+        if (name === file + '.lock' && flags === 'wx' && (++attempts === 1 || persistent)) throw denied
+        return original(name, flags, ...args)
+      }
+      syncBuiltinESMExports()
+      await withJsonFileLock(file, () => calls++)
+      assert.equal(attempts, 2)
+      persistent = true
+      await assert.rejects(withJsonFileLock(file, () => calls++, { timeoutMs: 250 }), e => e === denied)
+      assert.equal(calls, 1)
+    } finally {
+      fsPromises.open = original
+      syncBuiltinESMExports()
+    }
+    assert.equal(await withJsonFileLock(file, () => 'ready'), 'ready')
   })
   await test('operation errors release locks and existing foreign locks time out', async () => {
     const file = join(root, 'lock-state.json')

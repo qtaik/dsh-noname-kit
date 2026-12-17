@@ -8,7 +8,8 @@ import { workshopHandler } from './fixtures/workshop-handler.mjs'
 import { createServer, request as httpRequest } from 'node:http'
 import testPaths from './fixtures/test-paths.cjs'
 import batchFiles from '../online-kernel/lib/batch-files.cjs'
-import { bindKernelBridge, bridgeBaseUrl, kernelRuntimeStatus, kernelStatus } from '../src/online.js'
+import { createHeartbeatListener } from '../src/heartbeat.js'
+import { bindKernelBridge, bridgeBaseUrl, createBridgeSession, kernelRuntimeStatus, kernelStatus } from '../src/online.js'
 
 const home = fs.mkdtempSync(testPaths.tempPrefix('bridge-binding-'))
 const baseUrl = 'http://127.0.0.1:34567/noname-kit-api', currentToken = 'fixture-current-private-token'
@@ -200,13 +201,20 @@ await test('valid port boundaries and fallback listener remain bounded', () => {
   assert.throws(() => bridgeBaseUrl({ hostHeader: 'localhost' }))
 })
 
-function actualHandler(k, { webCtx = { webServer: { port: 34567 } }, onBind = () => {}, onInstall = () => {} } = {}) {
+function actualHandler(k, {
+  webCtx = { webServer: { port: 34567 } }, onBind = () => {}, onInstall = () => {},
+  heartbeat = { ensure: async () => 44567 }, bridge = createBridgeSession({ token: currentToken }), rememberBridgePort = () => {},
+} = {}) {
   return workshopHandler({
     active: true, nonameDir: k.root, bridgeToken: currentToken, bridgeBaseUrl, webCtx,
     bindKernelBridge: args => { onBind(); return bindKernelBridge(args) },
-    installKernel: () => { onInstall(); return { ok: true, target: 'isolated-installation-stub' } },
-    bridge: { snapshot: () => ({}), poll: () => ({ commands: [] }) },
-    kernelStatus: () => ({ state: 'ok' }), kernelRuntimeStatus: () => 'offline', bundledKernelVersion: () => 'fixture',
+    installKernel: args => {
+      onInstall()
+      assert.equal(args.baseUrl, 'http://127.0.0.1:44567/noname-kit-api')
+      assert.equal(args.token, currentToken)
+      return { ok: true, target: 'isolated-installation-stub' }
+    },
+    heartbeat, bridge, rememberBridgePort, kernelStatus, kernelRuntimeStatus, bundledKernelVersion: () => 'fixture',
     batchStatus: () => ({ status: 'none' }), readSettingsFile: () => ({})
   })
 }
@@ -216,10 +224,10 @@ async function request(k, { method = 'POST', url = '/noname-kit-api/online/bridg
   await handler({ url, method, headers: { host, ...(origin === null ? {} : { origin }), ...(ctype === null ? {} : { 'content-type': ctype }) }, socket: { remoteAddress: remote, localPort }, async *[Symbol.asyncIterator]() { yield Buffer.from(body) } }, { writeHead: s => { status = s }, end: data => { value = JSON.parse(data) } })
   return { status, value, calls, installations }
 }
-await test('actual HTTP bind uses server port and token, ignoring supplied destinations and credentials', async () => {
+await test('actual HTTP bind uses the heartbeat port and token, ignoring supplied destinations and credentials', async () => {
   const k = fixture(), result = await request(k, { body: JSON.stringify({ baseUrl: 'https://evil.invalid', token: 'attacker' }) })
   assert.equal(result.status, 200); assert.equal(result.calls, 1); assert.equal(result.installations, 0)
-  assert.deepEqual(result.value, { ok: true, bridgeBinding: { baseUrl, changed: true } })
+  assert.deepEqual(result.value, { ok: true, bridgeBinding: { baseUrl: 'http://127.0.0.1:44567/noname-kit-api', changed: true } })
   assert.equal(JSON.parse(fs.readFileSync(k.config, 'utf8')).token, currentToken)
 })
 await test('GET leaves corrupt configuration untouched; only explicit POST backs it up and repairs it', async () => {
@@ -253,9 +261,11 @@ await test('installation uses the same verified destination without invoking bin
   const result = await request(fixture(), { url: '/noname-kit-api/online/kernel/install' })
   assert.equal(result.status, 200); assert.equal(result.calls, 0); assert.equal(result.installations, 1)
 })
-await test('real loopback HTTP socket binds its actual ephemeral port and rejects a forged Host port', async () => {
+await test('real loopback binding reports its separate listener, delivers a command and rejects a forged workshop Host', async () => {
   const k = fixture(), webCtx = { webServer: { port: 0 } }
-  const handler = actualHandler(k, { webCtx })
+  const bridge = createBridgeSession({ token: currentToken }), heartbeat = createHeartbeatListener(bridge)
+  const remembered = []
+  const handler = actualHandler(k, { webCtx, heartbeat, bridge, rememberBridgePort: port => remembered.push(port) })
   const server = createServer((req, res) => { handler(req, res).catch(error => { res.statusCode = 500; res.end(JSON.stringify({ error: String(error) })) }) })
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
   const port = server.address().port; webCtx.webServer.port = port
@@ -268,13 +278,128 @@ await test('real loopback HTTP socket binds its actual ephemeral port and reject
   try {
     const result = await send({ origin: `http://127.0.0.1:${port}` })
     assert.equal(result.status, 200)
-    assert.deepEqual(result.value.bridgeBinding, { baseUrl: `http://127.0.0.1:${port}/noname-kit-api`, changed: true })
+    const bridgePort = await heartbeat.ensure()
+    assert.notEqual(bridgePort, port)
+    assert.deepEqual(remembered, [bridgePort])
+    const url = `http://127.0.0.1:${bridgePort}/noname-kit-api`
+    assert.deepEqual(result.value.bridgeBinding, { baseUrl: url, changed: true })
+    const status = async () => (await fetch(`http://127.0.0.1:${port}/noname-kit-api/online/status`)).json()
+    const offline = await status()
+    assert.equal(offline.bridgePort, bridgePort)
+    assert.equal(offline.kernel.boundApi, url)
+    assert.equal(offline.kernel.tokenMatches, true)
+    assert.equal(offline.bridge.online, false)
+    assert.equal(JSON.stringify(offline).includes(currentToken), false)
     const saved = fs.readFileSync(k.config)
+    bridge.pushCommand('manifest_recheck', {})
+    const response = await fetch(url + '/online/bridge', {
+      method: 'POST', headers: { origin: 'http://localhost:8089', 'content-type': 'application/json' },
+      body: JSON.stringify({ token: JSON.parse(saved).token, kernel: { stage: 'ready' } }),
+    })
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('access-control-allow-origin'), 'http://localhost:8089')
+    assert.equal((await response.json()).commands[0].action, 'manifest_recheck')
+    assert.equal((await status()).bridge.online, true)
+    assert.equal((await send({})).value.bridgeBinding.changed, false)
     assert.equal((await send({ host: '127.0.0.1:' + (port === 65535 ? port - 1 : port + 1) })).status, 400)
     assert.deepEqual(fs.readFileSync(k.config), saved)
-  } finally { await new Promise(resolve => server.close(resolve)) }
+  } finally { heartbeat.close(); await new Promise(resolve => server.close(resolve)) }
 })
-const report = { at: new Date().toISOString(), passed, failed, kind: 'production-binding-files-and-actual-http-handler', realFiles: true, realNetwork: true, realNetworkScope: 'one isolated loopback HTTP server; no game or P2P', formalInstallChanged: false, fixtureRoot: home, tests: results }
+await test('only the game heartbeat is reachable on the extra port and preflight does not count as a heartbeat', async () => {
+  const bridge = createBridgeSession({ token: currentToken }), listener = createHeartbeatListener(bridge)
+  bridge.pushCommand('manifest_recheck', {})
+  try {
+    const port = await listener.ensure()
+    const url = 'http://127.0.0.1:' + port + '/noname-kit-api/online/bridge'
+    const origin = 'http://127.0.0.1:8089'
+    const options = await fetch(url, { method: 'OPTIONS', headers: {
+      origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type',
+    } })
+    assert.equal(options.status, 204)
+    assert.equal(options.headers.get('access-control-allow-origin'), origin)
+    assert.equal(options.headers.get('access-control-allow-methods'), 'POST')
+    assert.equal(options.headers.get('access-control-allow-headers'), 'Content-Type')
+    assert.equal(options.headers.get('access-control-allow-credentials'), null)
+    const headers = { origin, 'content-type': 'application/json' }
+    const body = JSON.stringify({ token: currentToken })
+    for (const path of ['/online/status', '/online/command', '/online/bridge/bind', '/online/kernel/install', '/settings']) {
+      const target = 'http://127.0.0.1:' + port + '/noname-kit-api' + path
+      assert.equal((await fetch(target, { method: 'POST', headers, body })).status, 404)
+      assert.equal((await fetch(target)).status, 404)
+    }
+    for (const [overrides, expected] of [
+      [{ headers: { ...headers, origin: 'https://external.invalid' } }, 403],
+      [{ headers: { ...headers, origin: 'null' } }, 403],
+      [{ headers: { ...headers, origin: 'http://localhost.example' } }, 403],
+      [{ headers: { ...headers, origin: 'http://127.0.0.1:8089/path' } }, 403],
+      [{ headers: { ...headers, 'content-type': 'text/plain' } }, 415],
+      [{ body: 'not-json' }, 400], [{ body: '{}' }, 403], [{ body: '{"token":"wrong"}' }, 403],
+      [{ body: 'x'.repeat(1048577) }, 413],
+    ]) {
+      const result = await fetch(url, { method: 'POST', headers, body, ...overrides })
+      assert.equal(result.status, expected)
+      if (overrides.headers?.origin !== origin && overrides.headers) assert.equal(result.headers.get('access-control-allow-origin'), null)
+    }
+    const spoofed = await new Promise((resolve, reject) => {
+      const req = httpRequest(url, { method: 'POST', headers: { ...headers, host: 'external.invalid:' + port } }, res => {
+        res.resume()
+        resolve(res.statusCode)
+      })
+      req.on('error', reject)
+      req.end(body)
+    })
+    assert.equal(spoofed, 403)
+    assert.equal(bridge.snapshot().online, false)
+    assert.equal(bridge.snapshot().pending, 1)
+    const native = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
+    assert.equal(native.status, 200)
+    assert.equal(native.headers.get('access-control-allow-origin'), null)
+    assert.equal((await native.json()).commands.length, 1)
+    assert.equal(bridge.snapshot().online, true)
+  } finally { listener.close() }
+})
+await test('concurrent initialization, occupied ports, reuse after restart and disposal', async () => {
+  const bridge = createBridgeSession({ token: currentToken })
+  const first = createHeartbeatListener(bridge)
+  let other, restored
+  try {
+    const ports = await Promise.all(Array.from({ length: 8 }, () => first.ensure()))
+    const [port] = ports
+    assert.equal(new Set(ports).size, 1)
+    other = createHeartbeatListener(bridge, port)
+    const otherPort = await other.ensure()
+    assert.notEqual(otherPort, port)
+    assert.equal(await first.ensure(), port)
+    first.close()
+    await assert.rejects(first.ensure(), /已关闭/)
+    restored = createHeartbeatListener(bridge, port)
+    restored.restore()
+    assert.equal(await restored.ensure(), port)
+    assert.equal(await other.ensure(), otherPort)
+  } finally { first.close(); other?.close(); restored?.close() }
+})
+await test('a listener failure is reported without modifying the installed binding', async () => {
+  const k = fixture(), before = fs.readFileSync(k.config)
+  const heartbeat = { ensure: async () => { throw Object.assign(new Error('injected failure'), { code: 'EACCES' }) } }
+  const handler = actualHandler(k, { heartbeat })
+  async function invoke(method, route) {
+    let status, value
+    await handler({ url: '/noname-kit-api/online/' + route, method, headers: { host: '127.0.0.1:34567', 'content-type': 'application/json' },
+      socket: { remoteAddress: '127.0.0.1', localPort: 34567 }, async *[Symbol.asyncIterator]() { yield Buffer.from('{}') },
+    }, { writeHead: s => status = s, end: body => value = JSON.parse(body) })
+    return { status, value }
+  }
+  const status = await invoke('GET', 'status')
+  assert.equal(status.value.bridgePort, null)
+  assert.match(status.value.bridgeError, /EACCES/)
+  for (const route of ['bridge/bind', 'kernel/install']) {
+    const res = await invoke('POST', route)
+    assert.equal(res.status, 503)
+    assert.match(res.value.error, /EACCES/)
+    assert.deepEqual(fs.readFileSync(k.config), before)
+  }
+})
+const report = { at: new Date().toISOString(), passed, failed, kind: 'production-binding-files-and-actual-http-handler', realFiles: true, realNetwork: true, realNetworkScope: 'isolated loopback workshop and game heartbeat servers; no game or P2P', formalInstallChanged: false, fixtureRoot: home, tests: results }
 fs.writeFileSync(testPaths.outputPath('bridge-binding-results.json'), JSON.stringify(report, null, 2))
 if (!failed) fs.rmSync(testPaths.assertTestPath(home), { recursive: true })
 else process.exitCode = 1

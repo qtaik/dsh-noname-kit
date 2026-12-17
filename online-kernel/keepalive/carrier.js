@@ -1,4 +1,6 @@
 import {CarrierRuntime} from './carrier-runtime.js';
+import {localNetwork} from './network-settings.js';
+import {createNetworkCheck} from './network-check.js';
 const path=require('node:path'),fs=require('node:fs'),ipc=require('electron').ipcRenderer;
 // The original node initializer sets game __dirname only in index documents.
 // A pure carrier first loads the already-installed primary service, which then
@@ -15,6 +17,8 @@ nnk.modules.config={defaults:structuredClone(profile.config),get:key=>profile.co
 await new Promise(resolve=>{const script=document.createElement('script');script.src='../lib/mqtt.min.js';script.onload=script.onerror=resolve;document.head.appendChild(script);});
 if(!window.mqtt&&typeof module==='object'&&typeof module.exports?.connect==='function')window.mqtt=module.exports;
 for(const name of ['rtc','signaling','host','guest','bridge'])await import('../src/'+name+'.js');
+nnk.modules.network=await localNetwork(profile.configStorage?.prefix);
+nnk.modules.networkCheck=createNetworkCheck(nnk);
 const display=(text,error=false)=>{document.getElementById(error?'notice':'status').textContent=text;};
 const runtime=new CarrierRuntime({nnk,native,ipc,profile,onDisplay:display});nnk.keepaliveRuntime=runtime;
 nnk.state.bootStage='ready';

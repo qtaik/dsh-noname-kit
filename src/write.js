@@ -7,7 +7,7 @@ import { join, resolve, basename, relative, sep, dirname, parse, posix } from 'n
 import { validateFileCode, syntaxCheck, collectDefinedIds, localModuleImports, entryLayoutHint } from './validate.js'
 import { inspectMechanics, listMechanics, hasMechanicCandidates } from './mechanics.js'
 import { checkChangedCards } from './card-checks.js'
-import { changedRuleFacts } from './rule-review.js'
+import { changedRuleFacts, checkSkillTexts } from './rule-review.js'
 import { normalizeEntryFile } from './entry-file.js'
 import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, BLOCK_KINDS, bodyBlocks } from './blocks.js'
 
@@ -399,6 +399,12 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
         for (const message of [catalog.error, ...(catalog.warnings || [])].filter(Boolean)) verdict.warnings.push({ message })
       }
     }
+  }
+
+  if (args.skillTexts?.length) {
+    const wording = checkSkillTexts(oldCode, finalCode, entryPath.rel, args.skillTexts)
+    verdict.warnings.push(...wording.warnings)
+    if (wording.errors.length) return { ...verdict, ok: false, wrote: false, errors: wording.errors }
   }
 
   // Advisory only: inspect the fully assembled edit, not the task kind. Run before

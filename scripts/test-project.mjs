@@ -6,7 +6,7 @@ import { readProject, readHeroSource, readProjectImage, readProjectSource } from
 import { indexProject, projectKeys } from '../src/project-ui.js'
 import * as acorn from 'acorn'
 import { heroDocument, sourceRows, sourceColors, findSource } from '../src/project-source.js'
-import { listEntries } from '../src/write.js'
+import { listEntries, listEntrySkills, readExtension } from '../src/write.js'
 
 const game=testPaths.assertTestPath(await mkdtemp(testPaths.tempPrefix('project-')))
 async function put(folder,file,body) {
@@ -350,6 +350,98 @@ await check('武将源码只带本人的声明、技能、翻译和引用定义�
   assert.ok(other.warnings.some(w=>w.includes('external')))
   assert.doesNotMatch(heroDocument(other).code,/wave|听澜/)
 })
+await check('加载扩展时跨文件注册武将包，图鉴、编辑目标、技能和源码指向同一份定义',async()=>{
+  const folder='夜航'
+  await put(folder,'extension.js',`import {init as precontent} from './hooks.js'
+    export default function(){return {name:'夜航',precontent,package:{character:{character:{}}}}}`)
+  await put(folder,'hooks.js',`import {install} from './main/start.js'
+    export async function init(config){install(config)}`)
+  await put(folder,'main/start.js',`import {game} from '../../../noname.js'
+    import {build as deck} from '../data/roster.js'
+    export function install(config){
+      game.import('character',deck)
+      if(config.extra)game.import('character',deck)
+    }`)
+  const source=`throw Error('不要执行扩展')
+    export const build=function(){
+      var roster={name:'南岛',character:{
+        pilot:['female','wu','3/4',['sail']],
+        guide:{sex:'male',group:'wei',hp:4,skills:[]}
+      },skill:{sail:{}},translate:{pilot:'领航',guide:'向导',sail:'扬帆',sail_info:'移动'}}
+      if(online)delete roster.character.guide
+      return roster
+    }`
+  const path=await put(folder,'data/roster.js',source)
+  await put(folder,'image/character/pilot.jpg','photo')
+  const view=await readProject(game,folder)
+  const heroes=indexProject(view).lists.character
+  assert.deepEqual(heroes.map(h=>[h.name,h.faction,h.hp,h.ambiguous]),[['领航','吴','3/4',false],['向导','魏',4,false]])
+  assert.equal(heroes[0].picture,'image/character/pilot.jpg')
+  assert.equal(view.coverage.runtimeEvaluated,false)
+  const doc=heroDocument(await inspectHero(folder,view,heroes[0]))
+  assert.deepEqual(doc.groups.map(g=>g.id),['pilot','sail'])
+  assert.match(doc.code,/扬帆/)
+  assert.doesNotMatch(doc.code,/guide|向导|delete/)
+  const choices=await listEntries(game,folder,'character')
+  assert.deepEqual(choices.entries.map(e=>[e.name,e.file]),[['领航','data/roster.js'],['向导','data/roster.js']])
+  assert.deepEqual((await listEntrySkills(game,folder,'pilot')).skills,[{id:'sail',name:'扬帆'}])
+  const blocks=await readExtension(game,folder,{listBlocks:true,query:'character:pilot'})
+  assert.equal(blocks.blocks.blocks.length,1)
+  assert.equal(blocks.blocks.blocks[0].readOnly,true)
+  assert.equal(await readFile(path,'utf8'),source)
+})
+await check('只追踪扩展加载时的直接调用，跳过伪接口、遮蔽绑定、死分支和未调用函数',async()=>{
+  const folder='注册边界'
+  await put(folder,'extension.js',`import {install} from './other.js'
+    game.import('extension',function(lib,game){
+      function shadow(game){game.import('character',()=>({character:{wrong1:['male','wu',3,[]]}}))}
+      function unused(){game.import('character',()=>({character:{wrong2:['male','wu',3,[]]}}))}
+      function loop(){loop()}
+      return {name:'注册边界',content(){
+        install(); shadow({}); loop()
+        if(false)unused()
+        if(false)game.import('character',()=>({character:{wrong3:['male','wu',3,[]]}}))
+        game.import('character',()=>({character:{real:['male','wu',3,[]]}}))
+      }}
+    })`)
+  await put(folder,'other.js',`import {game} from './noname.js'
+    export function install(){game.import('character',()=>({character:{wrong4:['male','wu',3,[]]}}))}`)
+  assert.deepEqual((await listEntries(game,folder,'character')).entries.map(e=>e.id),['real'])
+})
+await check('武将详情按静态常量关联技能，加载时补充的势力名只作回退，外部立绘不借用同名图',async()=>{
+  const folder='归帆'
+  await put(folder,'extension.js',`import {lib} from '../../noname.js'
+    import {show} from './labels.js'
+    export default {precontent(){
+      show()
+      lib.translate.wind = lib.translate.wind || '旧名'
+      lib.translate.bad = lib.translate.other || '误'
+      lib.translate.sea = lib.translate.sea || '海'
+      if(false)lib.translate.sea = lib.translate.sea || '错'
+    }}`)
+  await put(folder,'labels.js',`import {lib} from './fake.js'
+    export function show(){lib.translate.sea = lib.translate.sea || '伪'}`)
+  await put(folder,'data.js',`const KEY='wave'
+    let changed='stale';changed=choose()
+    const skills={[KEY]:{audio:false},[changed]:{},[unknown()]:{}}
+    const translate={wind:'风',wave:'弄潮',wave_info:'乘风'}
+    const characters={
+      boat:['female','sea',4,[KEY],['img:extension/归帆/image/other.jpg']],
+      cloud:['male','wind',3,[],['img:https://example.invalid/photo.jpg']],
+      tower:{sex:'male',group:'bad',hp:5,skills:[],img:'image/mode/story/character/other.jpg'}
+    }`)
+  for(const id of ['other','boat','cloud','tower']) await put(folder,'image/'+id+'.jpg','photo')
+  const data=await readProject(game,folder), view=indexProject(data)
+  assert.deepEqual(view.lists.character.map(h=>[h.faction,h.art,h.picture]),[
+    ['海','ready','image/other.jpg'],['风','unknown',''],['bad','unknown',''],
+  ])
+  assert.deepEqual(view.lists.skill.map(s=>s.id),['wave'])
+  const doc=heroDocument(await inspectHero(folder,data,view.lists.character[0]))
+  assert.match(doc.code,/\[KEY\]:\{audio:false\}/)
+  assert.match(doc.code,/弄潮/)
+  const result=await readExtension(game,folder,{listBlocks:true,query:'skill:wave'})
+  assert.equal(result.blocks.blocks[0].readOnly,true)
+})
 await check('跨文件收集授予、分组和子技能，循环引用不重复，保留 UTF-8 字节位置与原行号',async()=>{
   const folder='Segments'
   await put(folder,'extension.js',`export default {name:'Segments',package:{character:{character:{one:['male','wu',3,['base']],two:['male','wu',3,['omit']]}}}}`)
@@ -451,5 +543,103 @@ await check('大立绘按图片上限读取原始字节，源码和超大文件�
     await truncate(file,0)
     await truncate(source,0)
   }
+})
+await check('加载函数复用参数名时只取初始化后的武将和卡牌注册，保留实际文件位置',async()=>{
+  const folder='海陆'
+  await put(folder,'extension.js',`import {game,lib} from '../../noname.js'
+    export default function(){return {precontent:function(options){
+      if(!options.enable)return
+      if(options.enable){
+        var cardsToLoad={name:'pieces',card:{pearl:{type:'basic'}},translate:{pearl:'珍珠'}}
+        var options={name:'mariners',character:{pilot:['male','tide',4,['sail']]},
+          skill:{sail:{forced:true}},translate:{pilot:'领航员',sail:'远航'},
+          initGroup(){lib.group.add('tide');lib.translate.tide='潮';lib.translate.tide2='潮汐'}}
+        options.initGroup()
+        game.import('character',function(){return options})
+        game.import('card',()=>cardsToLoad)
+        if(false)game.import('card',()=>({card:{trap:{type:'basic'}}}))
+      }
+    }}}`)
+  await put(folder,'character/pilot.jpg',png)
+  const data=await readProject(game,folder), view=indexProject(data)
+  assert.deepEqual(view.lists.character.map(h=>[h.name,h.faction,h.picture]),[['领航员','潮汐','character/pilot.jpg']])
+  assert.deepEqual(view.lists.card.map(c=>c.name),['珍珠'])
+  assert.deepEqual((await listEntries(game,folder,'card')).entries.map(c=>c.id),['pearl'])
+  assert.match(heroDocument(await inspectHero(folder,data,view.lists.character[0])).code,/sail:\{forced:true\}/)
+  const blocks=await readExtension(game,folder,{listBlocks:true,query:'card:pearl'})
+  assert.equal(blocks.blocks.blocks[0].readOnly,true)
+})
+await check('已确认的表按顶层合并，循环立绘按当前键、切片和唯一目录匹配，跳过伪调用',async()=>{
+  const folder='旅途'
+  await put(folder,'extension.js',`export default {name:"旅途"}`)
+  await put(folder,'card/card.js',`const card={}
+    const gear={bell:{type:'equip',content(){card=cards[0]}}}
+    Object.assign(card,gear)
+    if(false)Object.assign(card,{fake:{type:'trick'}})
+    function later(){ Object.assign(card,{later:{type:'basic'}}) }
+    const other={}
+    Object.assign(other,{unused:{type:'basic'}})
+    export default card`)
+  await put(folder,'extra.js',`import card from "./card/card.js"
+    const Object={assign(){}}
+    Object.assign(card,{shadow:{type:'trick'}})`)
+  await put(folder,'character.js',[
+    "import {lib} from 'noname'",
+    "const characters={pilot:{sex:'male',skills:[],hp:3}}",
+    'for(const key in characters){characters[key].img=`extension/旅途/image/character/${lib.config.style}/${key}.jpg`}',
+    "const more={old_pilot:{sex:'male',skills:[],trashBin:[]},old_moon:{sex:'female',skills:[],trashBin:[]}}",
+    "for(let i in more){const name='draw_'+i.slice('old_'.length)",
+    '  more[i].trashBin.push(`ext:旅途/image/character/${lib.config.style}/${name}.jpg`)}',
+    "const unsafe={trap:{sex:'female',skills:[]}}",
+    "for(let id in unsafe){unsafe[id].img=getImage(id)}",
+    "Object.assign(characters,more,unsafe)",
+    "export default characters"
+  ].join('\n'))
+  await put(folder,'translate.js',`const translate={};Object.assign(translate,{bell:"铃",old_pilot:"舵手"});export default translate`)
+  for(const file of ['full/pilot.jpg','full/draw_pilot.jpg','full/draw_moon.jpg','half/draw_moon.jpg']) await put(folder,'image/character/'+file,png)
+  await put(folder,'image/trap.jpg',png)
+  const data=await readProject(game,folder), view=indexProject(data)
+  assert.deepEqual(view.lists.character.map(r=>[r.name,r.art,r.picture]),[
+    ['pilot','ready','image/character/full/pilot.jpg'],['舵手','ready','image/character/full/draw_pilot.jpg'],
+    ['old_moon','unknown',''],['trap','unknown','']])
+  assert.deepEqual(view.lists.card.map(c=>c.name),['铃'])
+  assert.deepEqual((await listEntries(game,folder,'card')).entries.map(c=>c.id),['bell'])
+  assert.equal((await listEntries(game,folder,'character')).entries.length,4)
+})
+await check('循环导入武将包时关联翻译、转发的势力和 assets 图片，保留冲突与外部引用',async()=>{
+  const folder='星光'
+  await put(folder,'extension.js',`import {game} from 'noname'
+    import {bundle} from './pack.js'
+    const packs={bundle}
+    for(const k in packs){const p=packs[k];game.import("character",()=>p)}
+    const wrong={xx:{character:{bogus:['male','wu',4,[]]}}}
+    for(const k in packs){game.import('character',()=>wrong[k])}`)
+  await put(folder,'bridge.js',`import {game} from 'noname'
+    export const helper={addGroup(id,short,name,options){game.addGroup(id,short,name,options)}}
+    export const unused={addGroup(id,short,name){game.addGroup(id,name,short)}}`)
+  await put(folder,'pack.js',`import {helper,unused} from './bridge.js'
+    helper.addGroup('star','星','星海',{color:'#2456cc'})
+    unused.addGroup('star','错','误')
+    export const bundle={name:'stars',character:{
+      sun:{sex:'female',group:'star',skills:['rise'],img:'light.jpg'},
+      moon:{sex:'male',skills:[],img:'image/character/someone.jpg'},
+      rock:{sex:'male',skills:[],img:'https://example.invalid/rock.jpg'},
+      dup:['male','wu',4,[]],dup:['female','shu',3,[]]},
+      skill:{rise:{}},card:{fire:{type:"basic",image:true}},translate:{sun:'曙光',rise:'升起'}}`)
+  for(const path of ['assets/character/light.jpg','assets/card/fire.png','assets/character/rock.jpg','assets/character/moon.jpg']) await put(folder,path,png)
+  const data=await readProject(game,folder), view=indexProject(data)
+  const [sun,moon,rock,one,two]=view.lists.character
+  assert.equal(view.lists.character.length,5)
+  assert.deepEqual([sun.name,sun.faction,sun.picture],['曙光','星海','assets/character/light.jpg'])
+  assert.equal(view.skills.get('rise').name,'升起')
+  assert.equal(view.lists.card[0].picture,'assets/card/fire.png')
+  assert.equal(moon.art,'unknown')
+  assert.equal(rock.art,'unknown')
+  assert.ok(one.ambiguous&&two.ambiguous)
+  assert.equal((await listEntrySkills(game,folder,'dup')).ok,false)
+  assert.equal((await readProjectImage(game,folder,sun.picture)).type,'image/png')
+  await assert.rejects(readProjectImage(game,folder,'assets/../image/other.png'),/无效/)
+  assert.deepEqual((await listEntrySkills(game,folder,'sun')).skills,[{id:'rise',name:'升起'}])
+  assert.equal(data.coverage.runtimeEvaluated,false)
 })
 console.log(passed+' project checks passed')

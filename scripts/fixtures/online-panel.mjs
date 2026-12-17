@@ -25,7 +25,7 @@ const members = mode => ({ type: 'room_members', ts: Date.now(), data: {
   mode, nextMode: mode, capacity: mode === 'single' ? 2 : 8,
   list: [{ name: 'Host', role: 'host' }, { name: 'Guest', role: 'guest' }],
 } });
-async function mount(initial) {
+async function mount(initial, avatars = []) {
   let current = initial, cursor = 0, dirty = false, tree;
   let now = Date.now();
   class FixtureDate extends Date { static now() { return now; } }
@@ -49,7 +49,7 @@ async function mount(initial) {
   };
   const fetch = async (url, options) => {
     if (url.endsWith('/online/status')) return { ok: true, json: async () => current };
-    if (url.endsWith('/online/avatars')) return { ok: true, status: 200, json: async () => ({ ok: true, avatars: [] }) };
+    if (url.endsWith('/online/avatars')) return { ok: true, status: 200, json: async () => ({ ok: true, avatars }) };
     if (url.endsWith('/online/command')) { commands.push(JSON.parse(options.body)); return { ok: commandReply.ok, json: async () => commandReply }; }
     throw Error('Unexpected UI fixture request: ' + url);
   };
@@ -79,6 +79,7 @@ async function mount(initial) {
     async change(predicate, value) { const node = all().find(predicate); assert.ok(node, 'Editable field exists'); node.props.onChange({ target: { value } }); await flush(); },
     async update(next) { current = next; intervals.forEach(fn => fn()); await flush(); },
     async advance(ms) { now += ms; dirty = true; await flush(); },
+    async openIdentity() { const fold = all().find(node => node.props.role === 'button' && text(node).includes('人物标识')); assert.ok(fold); fold.props.onClick(); await flush(); },
     async openSignaling() { const fold = all().find(node => node.props.role === 'button' && text(node).includes('信令服务器')); assert.ok(fold); fold.props.onClick(); await flush(); },
     reply(next) { commandReply = next; },
     async openRoom() { const opener = all().find(node => node.tag === 'button' && text(node).startsWith('🏛 插件房间(')); assert.ok(opener, 'Room opener exists without requiring a public code'); opener.props.onClick(); await flush(); },

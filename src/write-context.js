@@ -6,18 +6,24 @@ export function resolveWriteContext({ args, task, active, platform = process.pla
   const applicableTask = args.taskId && sameFolder && task.status !== 'done' ? task : null
   const resolvedArgs = applicableTask?.writeMode ? { ...args, writeMode: applicableTask.writeMode } : args
   const layout = applicableTask?.packageLayout ?? applicableTask?.characterLayout
+  const rows = applicableTask?.cardSkills || applicableTask?.skills
+  // 只把可比对的文本传给写入工具，避免将注释和任务反馈带入源码处理。
+  const skillTexts = Array.isArray(rows) ? rows
+    .filter(s => s?.textMode === 'exact' || s?.textMode === 'keep')
+    .map(({ name, skillId, textMode, desc }) => ({ name, skillId, textMode, desc })) : []
+  const checkedArgs = skillTexts.length ? { ...resolvedArgs, skillTexts } : resolvedArgs
   const generationOnly = applicableTask?.generationOnly === true || !active
   // Missing, completed or unrelated task IDs do not turn a standalone draft into an existing-task edit.
   const blocked = generationOnly && (resolvedArgs.writeMode !== 'manual' || (applicableTask && !applicableTask.generationOnly))
   return {
     args: layout === 'split' ? {
-      ...resolvedArgs,
+      ...checkedArgs,
       splitPackage: {
         type: applicableTask.type || 'character',
         mechanicId: applicableTask.mechanic?.id,
         includePile: applicableTask.pile?.join === true,
       },
-    } : resolvedArgs,
+    } : checkedArgs,
     generationOnly,
     error: blocked ? '请在工坊「设置」配置有效的游戏目录后再编辑已有扩展或自动写入。' : null,
   }

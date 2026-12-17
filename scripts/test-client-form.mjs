@@ -484,6 +484,10 @@ try {
   const skillName = findAll(n => n.type === 'input' && String(n.props.placeholder).startsWith('技能名'))[0]
   skillName.props.onChange({ target: { value: '远航' } })
   await flush()
+  const exact = '  结束阶段，你可以摸一张牌。\n「引号」与 "标点"  '
+  const privateNote = '仅作实现参考，选牌时可取消。'
+  await change('局内技能文本', exact)
+  await change('注释', privateNote)
   await toggle('创建新势力', true)
   ok(findAll(n => ['factionName', 'factionImage'].includes(n.props['data-nnk-field'])).length === 2 && fieldByLabel('新势力名称') && fieldByLabel('势力图片路径'), '勾选势力后显示名称和图片字段')
   ok(checkbox('创建新势力').props['aria-expanded'] === true, '势力展开状态提供给辅助技术')
@@ -530,6 +534,10 @@ try {
   await pick('动态立绘视频路径', 'video', ['D:\\素材 文件\\动态 立绘.MP4'])
   const createdOptions = await submitTask('options-new')
   assert.deepEqual(createdOptions.body.skills[0].audios, audioPaths)
+  const firstSkill = createdOptions.body.skills[0]
+  ok(firstSkill.desc === exact && firstSkill.textMode === 'exact' && firstSkill.implementationNote === privateNote, '登记分别保存逐字原文与注释，含换行和首尾空格')
+  ok(createdOptions.message.includes('局内技能文本（逐字保留）：' + JSON.stringify(exact)) &&
+    createdOptions.message.includes('注释（只供实现）：' + JSON.stringify(privateNote)), '新建包的派单分列原文与注释')
   assert.deepEqual(createdOptions.body.dieAudios, ['D:\\音频 乙\\阵亡.mp3'])
   ok(audioPaths.every(path => createdOptions.message.includes(path)), '选中的多段技能配音保留文件名标点和顺序，任务和消息使用完整路径')
   assert.deepEqual(createdOptions.body.newFaction, { name: '星海势力', image: 'D:\\素材 文件\\星海 图.png', color: '#7A12BC' })
@@ -596,6 +604,8 @@ try {
   clickRadio('类型card')
   await flush()
   ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘'), '切到卡牌后隐藏武将专用选项')
+  ok(fieldByLabel('卡牌效果').props.value === '' && !findAll(n => n.type === 'label' && textOf(n).startsWith('注释')).length, '切换卡牌时不使用武将技能的原文或注释')
+  await change('卡牌效果', '摸两张牌。')
   await change('扩展作者', '卡牌作者')
   await change('扩展简介', '卡牌包介绍')
   await change('扩展版本', ' ')
@@ -605,6 +615,7 @@ try {
   ok(layout('split').props.checked && newCard.body.packageLayout === 'split' && ['card/card.js','card/index.js','card/translate.js','card/skill.js'].every(s=>newCard.message.includes(s)) && !newCard.message.includes('character/'), '切换卡牌沿用包结构，按卡牌任务分文件')
   ok(!newCard.message.includes('card/list.js'), '不加入牌堆无需生成空牌堆文件')
   assert.deepEqual(newCard.body.packageMeta, cardMeta)
+  ok(newCard.body.skills[0].desc === '摸两张牌。' && !newCard.message.includes(privateNote) && !newCard.message.includes('局内技能文本'), '新卡牌不携带隐藏的技能要求')
   ok(newCard.message.includes(JSON.stringify(cardMeta, null, 2)), '卡牌新包下发元数据且版本留空使用默认值')
   clickRadio('类型mode')
   await flush()
@@ -654,6 +665,7 @@ try {
   ok(existingCreate.body.writeMode === 'manual' && existingCreate.message.includes('手动复制(只生成源码，不写入扩展源码)') && existingCreate.message.includes('素材复制遵守用户已授权范围'), '手动模式保留源码手动与素材授权语义')
 
   ok(existingCreate.body.newFaction.color === '#7A12BC' && existingCreate.message.includes('势力颜色: #7A12BC'), '已有扩展新增武将保留选中的颜色')
+  ok(existingCreate.body.skills[0].desc === exact && existingCreate.message.includes(JSON.stringify(privateNote)), '已有包新增武将保留该技能两栏')
   await toggle('自定义势力颜色', false)
   const resetColor = await submitTask('options-reset-color')
   ok(!factionColor() && !('color' in resetColor.body.newFaction) && resetColor.message.includes('势力颜色: 使用引擎默认样式'), '取消自定义即可恢复默认配色')
@@ -713,12 +725,14 @@ try {
   assert.ok(sameNameSkill, '已有同名技能显示在候选列表中')
   sameNameSkill.props.onChange()
   await flush()
-  const note = findAll(n => n.type === 'input' && String(n.props.placeholder).startsWith('要改成什么'))[0]
-  assert.ok(note, '已选技能可填写修改内容')
-  note.props.onChange({ target: { value: '此技能每轮限一次' } })
-  await flush()
+  await change('注释', '此技能每轮限一次')
   const collision = await submitTask('options-video-name-collision')
-  ok(collision.body.skills.some(s => s.name === '视频动态立绘' && s.desc === '此技能每轮限一次') && collision.body.skills.some(s => s.name === '视频动态立绘 2' && s.desc.includes('e-existing')), '视频需求节点避开已有同名技能')
+  ok(collision.body.skills.some(s => s.name === '视频动态立绘' && s.implementationNote === '此技能每轮限一次') && collision.body.skills.some(s => s.name === '视频动态立绘 2' && s.desc.includes('e-existing')), '视频需求节点避开已有同名技能')
+  ok(collision.body.skills[0].textMode === 'keep' && !collision.body.skills[0].desc && collision.message.includes('保留现有原文'), '只填注释时保留已有局内文本')
+  await change('局内技能文本', exact)
+  const changedText = await submitTask('replace-text')
+  ok(changedText.body.skills[0].skillId === 'skill-video-name' && changedText.body.skills[0].desc === exact &&
+    changedText.message.includes(JSON.stringify(exact)) && changedText.message.includes('此技能每轮限一次'), '编辑时按内部 ID 发送指定原文和注释')
   ok(new Set(collision.body.skills.map(s => s.name)).size === collision.body.skills.length && collision.message.includes('- 视频动态立绘 2'), '节点名称唯一且随消息下发给 AI')
   clickRadio('类型card')
   await flush()
@@ -877,6 +891,7 @@ try {
   await toggle('接力（共用规则 · cs_relay）', true)
   ok(!textOf(tree).includes('A 包机制') && !textOf(tree).includes('轮首补给'), '包切换时不会显示迟到的机制清单，全局规则不出现在技能选择里')
   const referenced = await submitTask('mechanic-references')
+  ok(referenced.body.skills[0].textMode === 'draft' && referenced.message.includes('请在确认清单中拟写'), '新增技能没有指定文本时先拟写后确认')
   ok(referenced.body.skills[0].mechanicIds.join(',') === 'cs_reserve,cs_relay' && referenced.message.includes('mechanics/reserve.js:5') && referenced.message.includes('cs_relay'), '同一技能可引用两类机制，派单含定义位置')
 
   clickRadio('类型mechanic')

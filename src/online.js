@@ -4,6 +4,7 @@
  * 备份放在游戏根目录的 nnk-kernel-backups/，避免被当作扩展加载。
  * 目录哈希忽略每次安装生成的 nnk-bridge.json。
  */
+import { createCommandDelivery, persistentCommand, DELIVERY_WINDOW } from './bridge-delivery.js'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +16,7 @@ export const KERNEL_MANIFEST = '.nnk-kernel.json'
 const COMMAND_TTL_MS = 60_000
 /** 已下发不等于已应用；持续未获 cfg 确认时每分钟补发，头像拒收从错误到达起冷却。 */
 const SYNC_RETRY_MS = 60_000
-const ONLINE_WINDOW_MS = 3000
+const DELAY_MS = 3000
 /* 页面重载期间，房间状态保留到宽限期结束。 */
 const ROOM_STATE_GRACE_MS = 30_000
 
@@ -49,6 +50,7 @@ export function bundledKernelBuild() {
 
 /** 已安装文件不代表运行代码更新；核对当前运行标识及实际协议能力。 */
 export function kernelRuntimeStatus(kernel, bridge) {
+  if (bridge?.health === 'delayed') return 'delayed'
   if (!bridge?.online) return 'offline'
   if (kernel?.state !== 'ok' || bridge.kernelVersion !== bundledKernelVersion()
     || bridge.kernelBuild !== bundledKernelBuild() || (bridge.transferPaused !== true && bridge.transferProtocol !== 'nnk-transfer/2')) return 'restart_required'
@@ -187,6 +189,11 @@ function batchEventBinding(event) {
 
 // Progress replaces the last observation of the same phase; outcomes and phase changes remain in history.
 function appendBridgeEvent(events, event) {
+  // 房间成员是完整快照。多人入座时同一秒会刷新多次，只保留最后一份，给体检和错误留出空间。
+  if (event?.type === 'room_members' || event?.type === 'cancelled' && event.data?.scope === 'session') {
+    const previous = events.findLastIndex(item => item?.type === 'room_members')
+    if (previous >= 0) events.splice(previous, 1)
+  }
   const binding = batchEventBinding(event)
   if (binding) {
     for (let index = events.length - 1; index >= 0; index--) {
@@ -198,6 +205,26 @@ function appendBridgeEvent(events, event) {
     }
   }
   events.push(event)
+}
+
+// 邀请处于待应答状态时，即使工坊尚未打开，也要能从有限的动态窗口取回原码。
+function bridgeEventWindow(events, state, limit) {
+  if (events.length <= limit) return events.slice()
+  const rows = Array.isArray(state?.invites) ? state.invites.slice(-12) : []
+  const pinned = new Set()
+  for (const row of rows) {
+    if (row?.status !== 'pending') continue
+    const offer = events.findLastIndex(ev => ev?.type === 'invite_ready' && ev.data?.id === row.id
+      && (!row.at || ev.ts >= row.at))
+    if (offer >= 0) pinned.add(offer)
+  }
+  if (state?.answerId) {
+    const answer = events.findLastIndex(ev => ev?.type === 'answer_ready' && ev.data?.answerId === state.answerId)
+    if (answer >= 0) pinned.add(answer)
+  }
+  if (!pinned.size) return events.slice(-limit)
+  for (let i = events.length - 1; i >= 0 && pinned.size < limit; i--) pinned.add(i)
+  return events.filter((_, index) => pinned.has(index))
 }
 
 /**
@@ -223,15 +250,24 @@ export function createBridgeSession({ token, syncSource }) {
     nextCmdId: 1,
   }
   // 每项分别跟踪宿主排队、已下发待确认；只有 cfg 追平才算应用。
+  const delivery = createCommandDelivery()
   const syncing = new Map()
   const identityErrors = new Set()
+  const recentEvents = new Set()
   function clearSync(field) {
     const attempt = syncing.get(field)
     if (attempt) session.commands = session.commands.filter(cmd => cmd !== attempt.command)
     syncing.delete(field)
   }
+  function enqueue(action, args) {
+    const cmd = { id: session.nextCmdId++, action, args: args || {}, createdAt: Date.now() }
+    if (!delivery.track(cmd)) session.commands.push(cmd)
+    return cmd
+  }
   function reconcile(field, key, matches, action, args, now) {
     let attempt = syncing.get(field)
+    // 用户在大厅主动重存同一身份时，仍需送达一次，以便重试成员列表同步。
+    if (attempt?.manual && attempt.key === key && session.commands.includes(attempt.command)) return
     if (matches || !key) { clearSync(field); return }
     if (attempt && attempt.key !== key) { clearSync(field); attempt = null }
     if (attempt) {
@@ -239,12 +275,21 @@ export function createBridgeSession({ token, syncSource }) {
       if (attempt.deliveredAt !== null && now < attempt.retryAt) return
       clearSync(field)
     }
-    const command = api.pushCommand(action, args)
+    const command = enqueue(action, args)
     syncing.set(field, { key, command, deliveredAt: null, retryAt: null, rejected: false })
   }
+  let identityClient = null
   const api = {
     /** 内核每次轮询调用:收事件、刷新在线状态、吐出到期命令。 */
     poll(payload) {
+      const stale = !!session.lastSeen && Date.now() - session.lastSeen >= DELIVERY_WINDOW
+      delivery.receive(payload, stale)
+      const client = payload?.delivery?.client
+      if (typeof client === 'string' && client !== identityClient) {
+        // 原窗口的未确认写入不能让新窗口等满重试周期。
+        if (syncing.get('identity')?.deliveredAt != null) clearSync('identity')
+        identityClient = client
+      }
       session.lastSeen = Date.now()
       session.kernelVersion = payload?.kernel?.version ?? session.kernelVersion
       // 不粘滞:换成旧内核/缺字段时立即撤销补传暂停已生效判定。
@@ -260,16 +305,27 @@ export function createBridgeSession({ token, syncSource }) {
       session.cfg = payload?.cfg ?? session.cfg
       const now = Date.now()
       // 先淘汰过期命令，再核对同步状态，容量恢复的这一拍即可重建补发。
-      session.commands = session.commands.filter(cmd => now - cmd.createdAt <= COMMAND_TTL_MS)
+      session.commands = session.commands.filter(cmd => persistentCommand(cmd.action, cmd.args)
+        ? now - cmd.createdAt <= COMMAND_TTL_MS : !stale && now - cmd.createdAt < DELIVERY_WINDOW)
+      const identified = typeof client === 'string' && /^[a-zA-Z0-9-]{8,80}$/.test(client)
       for (const ev of payload?.events || []) {
+        // 心跳应答在途中丢失时，内核会重送同一批动态。窗口重开后序号从头开始。
+        if (identified && Number.isSafeInteger(ev?.seq) && Number.isSafeInteger(ev.ts)) {
+          const id = client + '/' + ev.seq + '/' + ev.ts
+          if (recentEvents.has(id)) continue
+          recentEvents.add(id)
+          if (recentEvents.size > 512) recentEvents.delete(recentEvents.values().next().value)
+        }
         // 内核 emit 将错误放在 data；兼容顶层 message，但不靠第二次错误触发重试。
         const message = ev?.data?.message ?? ev?.message
-        if (ev?.type === 'error' && typeof message === 'string' && message.includes('头像武将')) {
+        if (ev?.type === 'error' && typeof message === 'string' && (ev.data?.cmd === 'set_identity' || message.includes('头像武将'))) {
           const eventKey = JSON.stringify([ev.seq, ev.ts, message])
           const attempt = syncing.get('identity')
           if (!identityErrors.has(eventKey) && attempt?.deliveredAt != null && !attempt.rejected
+            && (ev.data?.commandId == null || ev.data.commandId === attempt.command.id)
             && (!Number.isFinite(ev.ts) || ev.ts >= attempt.deliveredAt)) {
             attempt.rejected = true
+            attempt.error = message.split('  @')[0].slice(0, 180)
             attempt.retryAt = now + SYNC_RETRY_MS
           }
           identityErrors.add(eventKey)
@@ -277,7 +333,7 @@ export function createBridgeSession({ token, syncSource }) {
         }
         appendBridgeEvent(session.events, ev)
       }
-      if (session.events.length > 200) session.events.splice(0, session.events.length - 200)
+      if (session.events.length > 200) session.events = bridgeEventWindow(session.events, session.state, 200)
       let want = null
       try { want = typeof syncSource === 'function' ? syncSource() : null } catch { want = null }
       if (want && payload?.cfg) {
@@ -290,9 +346,9 @@ export function createBridgeSession({ token, syncSource }) {
         reconcile('mqttUrl', url, String(payload.cfg.mqttUrl || '') === url,
           'set_config', { key: 'mqttUrl', value: url }, now)
       }
-      const due = []
       const requestedCapacity = payload?.commandCapacity
       const capacity = requestedCapacity === undefined ? Infinity : Number.isSafeInteger(requestedCapacity) && requestedCapacity >= 0 && requestedCapacity <= 64 ? requestedCapacity : 0
+      const due = delivery.collect(now, capacity)
       session.commands = session.commands.filter((cmd) => {
         if (now - cmd.createdAt > COMMAND_TTL_MS) return false
         if (due.length >= capacity) return true
@@ -306,18 +362,34 @@ export function createBridgeSession({ token, syncSource }) {
       })
       return { commands: due }
     },
+    dispatchIssue(action, args) {
+      if (persistentCommand(action, args)) return null
+      if (!session.lastSeen || Date.now() - session.lastSeen >= DELAY_MS) return '本机游戏心跳尚未恢复，请连接后再操作。'
+      if (session.state?.bridgeLimited) return '无法完整获取本机联机状态，请等状态恢复后再试。'
+      return delivery.issue(action, args)
+    },
     /** 工坊下发命令;返回带 id 的命令对象。 */
     pushCommand(action, args) {
-      const cmd = { id: session.nextCmdId++, action, args: args || {}, createdAt: Date.now() }
-      session.commands.push(cmd)
+      const cmd = enqueue(action, args)
+      if (action === 'set_identity') {
+        // 手动保存与自动补发共用一个位置，离线多次编辑只下发最后一次。
+        clearSync('identity')
+        const key = JSON.stringify([cmd.args.name, cmd.args.avatar])
+        syncing.set('identity', { key, command: cmd, manual: true, deliveredAt: null, retryAt: null })
+      }
       return cmd
     },
     /** 工坊轮询的快照。 */
     snapshot() {
       const now = Date.now()
+      const age = session.lastSeen ? Math.max(0, now - session.lastSeen) : null
+      const health = age == null || age >= DELIVERY_WINDOW ? 'offline' : age >= DELAY_MS ? 'delayed' : 'healthy'
+      const receipts = delivery.snapshot()
       const stateFresh = Boolean(session.lastSeen) && now - session.lastSeen < ROOM_STATE_GRACE_MS
       return {
-        online: Boolean(session.lastSeen) && now - session.lastSeen < ONLINE_WINDOW_MS,
+        online: health === 'healthy',
+        health, heartbeatAgeMs: age,
+        delivery: receipts,
         lastSeen: session.lastSeen || null,
         kernelVersion: session.kernelVersion,
         kernelBuild: session.kernelBuild,
@@ -328,8 +400,10 @@ export function createBridgeSession({ token, syncSource }) {
         role: stateFresh ? session.role : '',
         state: stateFresh ? session.state : null,
         cfg: session.cfg,
-        events: session.events.slice(-50),
-        pending: session.commands.length,
+        identityPending: syncing.has('identity'),
+        identityError: syncing.get('identity')?.error || '',
+        events: bridgeEventWindow(session.events, stateFresh ? session.state : null, 50),
+        pending: session.commands.length + receipts.pending,
       }
     },
     token,

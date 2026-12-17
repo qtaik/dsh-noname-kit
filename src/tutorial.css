@@ -1,0 +1,70 @@
+dialog.nnk-guide {
+  --ng-ink:var(--dsw-alias-label-primary, CanvasText);
+  --ng-muted:var(--dsw-alias-label-secondary, light-dark(#596574,#b4bdca));
+  --ng-edge:var(--dsw-alias-border-l2, light-dark(#dee3ea,#3b4049));
+  --ng-paper:var(--dsw-alias-bg-layer-1, Canvas);
+  --ng-field:var(--dsw-alias-bg-layer-2, light-dark(#f6f7fa,#25272b));
+  --ng-blue:light-dark(#1d589b,#96c3ff);
+  --ng-active:light-dark(#e4effe,#213956);
+  overflow:hidden; isolation:isolate;
+}
+.nnk-guide *, .nnk-guide *::before { box-sizing:border-box; min-width:0 }
+.nnk-guide :is(button,input) { font:inherit; border:0; color:inherit; background:transparent; border-radius:6px; margin:0; cursor:pointer; padding:5px 10px }
+.nnk-guide button:not(:disabled):hover { color:var(--ng-blue); background:var(--ng-active) }
+.nnk-guide button:disabled { cursor:default; opacity:.42 }
+.nnk-guide :is(button,a,article):focus-visible { outline:2px solid var(--ng-blue); outline-offset:-2px }
+.ng-reader { height:100%; display:grid; grid-template:54px 1fr 52px / 242px minmax(0,1fr); color:var(--ng-ink); text-align:left; letter-spacing:normal }
+.ng-reader :is(nav,article,.ng-topics) { min-height:0; overscroll-behavior:contain; scrollbar-width:thin }
+.ng-reader header, .ng-reader footer { display:flex; align-items:center; gap:12px; padding:0 18px }
+.ng-reader header { grid-column:1/-1; border-bottom:1px solid var(--ng-edge) }
+.ng-reader header h1 { font-family:inherit; font-size:17px; line-height:1.5; font-weight:600; margin:0; color:inherit }
+.ng-reader .ng-label { color:var(--ng-muted); letter-spacing:.08em; font-size:12px }
+.ng-reader .ng-close { margin-left:auto; padding:0; width:32px; height:32px; font:24px/1 Arial,sans-serif; color:var(--ng-muted) }
+.ng-reader nav { display:flex; flex-direction:column; grid-row:2/4; background:color-mix(in srgb,var(--ng-field) 64%,var(--ng-paper)); border-right:1px solid var(--ng-edge) }
+.ng-reader nav label { display:flex; align-items:center; padding:0 10px; gap:7px; margin:15px 13px 7px; border-radius:7px; border:1px solid var(--ng-edge); background:var(--ng-paper); color:var(--ng-muted) }
+.ng-reader nav label:focus-within { border-color:var(--ng-blue); box-shadow:0 0 0 1px var(--ng-blue) }
+.ng-reader nav input[type=search]:focus-visible { outline:none; box-shadow:none }
+.ng-reader nav input { padding:6px 0; width:100%; outline:none; cursor:text; color:var(--ng-ink); font-size:13px }
+.ng-reader nav input::placeholder { color:var(--ng-muted) }
+.ng-topics { overflow:auto; padding:0 9px 12px 12px; scroll-padding-block:15px }
+.ng-topics h2 { font-size:12px; font-weight:600; color:var(--ng-muted); margin:16px 9px 4px }
+.ng-topics p { color:var(--ng-muted); font-size:13px; padding:0 8px }
+.ng-topics button { width:100%; text-align:left; font-size:13px; padding:6px 9px; margin:1px 0 }
+.ng-topics button[aria-current] { color:var(--ng-blue); background:var(--ng-active); font-weight:600 }
+.ng-reader article { overflow:auto; color:var(--ng-ink); scroll-padding:16px; background:var(--ng-paper) }
+.ng-reader .ng-page { padding:26px clamp(20px,3.6vw,42px); max-width:780px; margin:auto; font-size:15px; line-height:1.8; overflow-wrap:anywhere }
+.ng-reader .ng-group { color:var(--ng-blue); font-size:13px; font-weight:600; margin-bottom:4px }
+.ng-reader article h2 { font-size:24px; font-weight:650; line-height:1.45; margin:0 0 18px; color:inherit }
+.ng-reader article h3 { font-size:18px; font-weight:600; margin:22px 0 12px; color:inherit }
+.ng-reader article :is(p,aside,.ng-example) { margin:0 0 14px; white-space:normal }
+.ng-reader article :is(a,.ng-jump) { cursor:pointer; color:var(--ng-blue); text-decoration:underline; text-underline-offset:3px; padding:0 }
+.ng-reader article aside { border-left:3px solid light-dark(#daa239,#edbc58); padding:9px 13px; color:light-dark(#6f4814,#ffdf9c); background:light-dark(#fff7dc,#403622); border-radius:0 6px 6px 0; font-size:14px }
+.ng-example { display:flex; gap:12px; align-items:flex-start; border:1px solid var(--ng-edge); background:var(--ng-field); border-radius:8px; padding:12px 14px }
+.ng-example code { flex:1; white-space:pre-wrap; user-select:text; font:14px/1.7 Consolas,"Microsoft YaHei UI",monospace; color:inherit; background:none; padding:0 }
+.ng-example button { flex:none; background:var(--ng-paper); color:var(--ng-blue); border:1px solid var(--ng-edge); padding:2px 9px; font-size:12px }
+.ng-reader button.ng-picture { cursor:zoom-in; display:block; padding:0; margin:16px auto 21px; border:1px solid var(--ng-edge); max-width:100%; border-radius:8px; overflow:hidden }
+.ng-reader button.ng-picture:hover { border-color:var(--ng-blue) }
+.ng-picture img { display:block; max-width:100%; max-height:min(480px,58vh); width:auto; height:auto; margin:auto }
+.ng-reader footer { border-top:1px solid var(--ng-edge); justify-content:space-between; color:var(--ng-muted); font-size:13px }
+.ng-reader footer button:not(:disabled) { color:var(--ng-blue) }
+.ng-reader .ng-menu { display:none; color:var(--ng-blue) }
+dialog.ng-zoom { inset:0; margin:auto; width:96vw; height:94vh; padding:0; border:1px solid var(--ng-edge); border-radius:12px; overflow:hidden; background:var(--ng-paper); color:var(--ng-ink); font:inherit }
+dialog.ng-zoom::backdrop { background:#090d16ad }
+.ng-zoom header { height:48px }
+.ng-zoom header span { margin-right:auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ng-zoom header button { margin:0; flex:none }
+.ng-canvas { display:flex; width:100%; height:calc(100% - 48px); overflow:auto; overscroll-behavior:contain; background:var(--ng-field) }
+.ng-canvas button { margin:auto; flex:none; cursor:zoom-in; padding:0 }
+.ng-canvas img { display:block; max-width:calc(96vw - 32px); max-height:calc(94vh - 80px) }
+.ng-canvas[data-full] button { cursor:zoom-out }
+.ng-canvas[data-full] img { max-width:none; max-height:none }
+@media(max-width:720px) {
+  .ng-reader { grid-template:48px 1fr 46px / minmax(0,1fr) }
+  .ng-reader header, .ng-reader footer { padding:0 10px; gap:6px }
+  .ng-reader .ng-menu { display:block }
+  .ng-reader .ng-label, .ng-reader:not([data-index]) nav, .ng-reader[data-index] :is(article,footer) { display:none }
+  .ng-reader .ng-page { padding:17px 18px; font-size:14px }
+  .ng-reader article h2 { font-size:21px }
+  .ng-topics button { font-size:14px; padding:9px }
+  .ng-example { flex-direction:column }
+}

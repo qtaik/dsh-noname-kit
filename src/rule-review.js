@@ -1,5 +1,52 @@
 import { sourceStructure } from './module-parser.js'
 
+function skillDescriptions(model) {
+  const byId = new Map()
+  for (const row of model?.tables || []) {
+    if (row.kind !== 'translate' || !row.id.endsWith('_info')) continue
+    const id = row.id.slice(0, -5)
+    // 同一个 ID 有多个来源时不猜测哪一条生效。
+    byId.set(id, byId.has(id) ? null : row)
+  }
+  return byId
+}
+
+// 只检查本次组装改到的翻译。已有技能按内部 ID 对应，新技能只认唯一的显示名。
+export function checkSkillTexts(before, after, file, specs) {
+  const errors = [], warnings = []
+  if (!specs?.length || before === after) return { errors, warnings }
+  const prior = before ? sourceStructure(before, { file }) : null
+  const current = sourceStructure(after, { file })
+  const oldInfo = skillDescriptions(prior), newInfo = skillDescriptions(current)
+  const ids = new Set([...oldInfo.keys(), ...newInfo.keys()])
+  const names = new Map()
+  for (const id of ids) {
+    const label = current.displayNames.get(id) ?? prior?.displayNames.get(id)
+    if (!label) continue
+    const key = label.normalize('NFKC').trim()
+    if (!names.has(key)) names.set(key, [])
+    names.get(key).push(id)
+  }
+  const changed = id => oldInfo.get(id)?.text !== newInfo.get(id)?.text || oldInfo.get(id) === null || newInfo.get(id) === null
+  for (const spec of specs) {
+    const matches = spec.skillId ? [spec.skillId] : names.get(spec.name)
+    if (!matches?.some(changed)) continue
+    const id = matches[0], old = oldInfo.get(id), next = newInfo.get(id)
+    const original = spec.textMode === 'keep' ? old?.literalValue : spec.desc
+    if (matches.length !== 1 || old === null || next === null || typeof original !== 'string' ||
+        (next && typeof next.literalValue !== 'string')) {
+      warnings.push({ message: '「' + spec.name + '」的局内文本无法唯一静态核对，请检查实际生效的翻译和动态描述，勿带入实现注释。' })
+      continue
+    }
+    if (next?.literalValue !== original) {
+      errors.push({ message: '「' + spec.name + '」的 ' + id + '_info 与' +
+        (spec.textMode === 'keep' ? '原有局内文本' : '表单指定的局内原文') +
+        '不一致。请逐字保留原文、标点、空格和换行，注释只供实现。' })
+    }
+  }
+  return { errors, warnings }
+}
+
 // These are literal declarations for comparison with the user's rules.
 // Dynamic conditions, modifiers and inherited defaults still require source review.
 const fields = new Set([

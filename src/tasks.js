@@ -3,6 +3,7 @@
  * 技能状态依次为 open、written、confirmed，提交反馈后回到 open。
  */
 import { readJsonSafe, writeJsonAtomic, withJsonFileLock } from './store.js'
+import { isEntryId } from './entry-id.js'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -71,10 +72,26 @@ function isImageFile(value) {
   return typeof value === 'string' && /^image\/[\w\u4e00-\u9fff-]+\.(jpg|jpeg|png|gif|webp)$/i.test(value)
 }
 
+// 旧任务的 desc 可能是口语需求或改动说明，只有新版表单明确指定的原文参与逐字校验。
+function skillTextSpec(item) {
+  if (!item?.textMode) return null
+  const desc = typeof item.desc === 'string' && item.desc.trim() ? item.desc : ''
+  const skillId = isEntryId(item.skillId) ? item.skillId : ''
+  return {
+    name: normalizeSkillName(item.name),
+    desc,
+    textMode: desc ? 'exact' : skillId ? 'keep' : 'draft',
+    implementationNote: typeof item.implementationNote === 'string' ? item.implementationNote.trim() : '',
+    ...(skillId ? { skillId } : {}),
+  }
+}
+
 function newSkill(item) {
   return {
-    name: normalizeSkillName(item && item.name),
-    desc: String((item && item.desc) || '').slice(0, 2000),
+    ...(skillTextSpec(item) || {
+      name: normalizeSkillName(item && item.name),
+      desc: String((item && item.desc) || '').slice(0, 2000),
+    }),
     audios: cleanAudioPaths(item && item.audios),
     audioFiles: [],
     status: 'open',
@@ -180,12 +197,15 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
     }
     // 模式任务可预填规则，其他规则可在回传实现结果时登记。
     const taskType = type === 'card' ? 'card' : type === 'mode' ? 'mode' : type === 'mechanic' ? 'mechanic' : 'character'
+    // 卡牌只占一个验收节点，附属技能仍须分别保留原文和实现注释。
+    const cardRows = taskType === 'card' && Array.isArray(skills) ? skills : []
+    const cardSkills = cardRows.map(skillTextSpec).filter(Boolean)
     const skillList = taskType === 'mechanic'
       ? [newSkill({ name: title.trim(), desc: mechanism.mechanic.description })]
       : taskType === 'mode'
       ? (Array.isArray(skills) && skills.length ? skills.map(newSkill) : [])
       : taskType === 'card'
-      ? [newSkill({ name: title || (Array.isArray(skills) && skills[0] && skills[0].name) || '新卡牌', desc: descriptionOf(skills) })]
+      ? [newSkill({ name: title || cardRows[0]?.name || '新卡牌', desc: descriptionOf(cardRows.filter(s => !s?.textMode)) })]
       : ((Array.isArray(skills) && skills.length ? skills : [{ name: title || '新技能', desc: '' }]).map(newSkill))
     const namesError = skillNameError(skillList)
     if (namesError) return { ok: false, error: namesError }
@@ -244,6 +264,7 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
       dieAudios: taskType === 'mechanic' ? [] : cleanAudioPaths(dieAudios),
       dieAudioFiles: [],
       skills: skillList,
+      ...(cardSkills.length ? { cardSkills } : {}),
       dynamicSkills: taskType === 'mode',
       modeBrief: taskType === 'mode' ? String(modeBrief || '').slice(0, 300) : '',
       modeNum: taskType === 'mode' ? String(modeNum || '').slice(0, 10) : '',

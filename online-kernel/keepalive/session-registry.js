@@ -53,9 +53,10 @@ export class SessionRegistry {
     !proof.hostSeats.every(id=>typeof id==='string'&&id)||!proof.guestSeats.every(id=>typeof id==='string'&&id)||
     new Set(proof.hostSeats).size!==proof.hostSeats.length||!proof.hostSeats.includes(proof.hostClientId)||
     JSON.stringify([...proof.hostSeats].sort())!==JSON.stringify([...proof.guestSeats].sort()))throw Error('Both current native init and matching actual seats are required');
+  if(!r.entered)r.owner.seatRecovery?.arm(proof,r.lease);
   r.entered=true;r.wasEverEntered=true;return this._view(r);
  }
- retireEnrollment(id,value){const r=this.records.get(id);if(!r||!matches(r.lease,value))return false;r.entered=false;r.lease=null;return true;}
+ retireEnrollment(id,value){const r=this.records.get(id);if(!r||!matches(r.lease,value))return false;r.entered=false;r.lease=null;r.owner.seatRecovery?.retire();return true;}
  setIdentity(id,actualOwner,identity){const r=this.records.get(id);if(!r||r.owner!==actualOwner)throw Error('Identity source must be the registered actual Owner');
   r.identity={name:String(identity?.name||'').slice(0,12),avatar:String(identity?.avatar||'').slice(0,24)};return this._view(r);}
  transportStopped(actualOwner,reason){const id=this.byOwner.get(actualOwner),r=id&&this.records.get(id);if(!r||r.owner!==actualOwner)return false;

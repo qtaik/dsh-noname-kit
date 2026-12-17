@@ -8,7 +8,7 @@
 	}
 	window.__nnkLoaded = true;
 	if (!window.__nnk__) {
-		window.__nnk__ = { version: "0.3.99", build: "keepalive-1.10.8", modules: {}, env: null, state: {} };
+		window.__nnk__ = { version: "0.3.100", build: "keepalive-bridge-v2", modules: {}, env: null, state: {} };
 	}
 
 	game.import("extension", function(lib, game, ui, get, ai, _status) {
@@ -128,6 +128,16 @@
 				try { nnk.modules.freeCharacterChoice?.dispose(); } catch (cleanupError) { console.error("[联机助手] 选将设置清理失败", cleanupError); }
 				console.error("[联机助手] 自由选将设置不可用", choiceError);
 			}
+		}
+		if (lease.info.role === "ordinary") {
+			try {
+				var network = await import(location.origin + "/extension/" + encodeURIComponent("联机助手") + "/keepalive/network-settings.js");
+				nnk.modules.network = await network.localNetwork(lib.configprefix);
+			} catch { console.warn("[联机助手] 自定义网络配置未加载，继续使用默认直连"); }
+			try {
+				var check = await import(location.origin + "/extension/" + encodeURIComponent("联机助手") + "/keepalive/network-check.js");
+				nnk.modules.networkCheck = check.createNetworkCheck(nnk);
+			} catch { console.warn("[联机助手] 联机前检测不可用"); }
 		}
 		nnk.state.bootStage = "ready";
 		if (!lease.isCurrent()) return;

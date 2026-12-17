@@ -42,7 +42,7 @@ function mount(service, panel = false, extra = {}) {
       }
     },
   }
-  const parts = ['h', 'e', 'readCurrentSessionId', 'prepareTaskDispatch', 'prepareNewTaskDispatch', 'WorkshopView', 'WorkshopPanelWindow'].map(extractFunction).join('\n')
+  const parts = ['h', 'e', 'readCurrentSessionId', 'prepareTaskDispatch', 'prepareNewTaskDispatch', 'TutorialEntry', 'WorkshopView', 'WorkshopPanelWindow'].map(extractFunction).join('\n')
   const components = new Function('React', 'fetch', 'console', `
     var healthBus = { refresh: function () { return Promise.resolve({ preset: { state: 'ok' } }) } };
     var workshopBus = { open: true, sub: function () { return function () {} }, set: function () {} };

@@ -6,7 +6,7 @@
 
 	var DEFAULTS = {
 		/* 打洞用的 STUN 服务器(国内可达 + 国外兜底) */
-		stunServers: ["stun:stun.miwifi.com:3478", "stun:stun.l.google.com:19302"],
+		stunServers: ["stun:stun.miwifi.com:3478", "stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"],
 		/* 虚拟网卡直连的手动补充列表(Radmin/ZeroTier 等通常自动识别;
 		 * 认不出的组网工具或自定义直连地址填这里,如 ["26.1.2.3"]) */
 		virtualIps: [],

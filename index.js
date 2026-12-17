@@ -6,6 +6,8 @@ import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
+import { networkRequest } from './online-kernel/keepalive/network-settings.js'
+import { networkCheckRequest } from './online-kernel/keepalive/network-check.js'
 import { normalizeSignalingUrl } from './online-kernel/keepalive/signaling-config.js'
 import { lstatSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -17,7 +19,7 @@ import { referenceSnapshot, searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
-import { readProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
+import { readProject, simulateProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
 import { assertNoLinkPath, writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
 import { listMechanics } from './src/mechanics.js'
@@ -29,6 +31,7 @@ import { copyAudios } from './src/audio.js'
 import { createMediaDelivery, mediaToolResult } from './src/media-delivery.js'
 import { createTask, validateTaskMechanics, listTasks, skillFeedback, markSkillsWritten, setSkillStatus, setTaskImage, setSkillAudioFiles, setDieAudioFiles, withTaskMediaLock, completeById, deleteTask, reopenTask, renameTask, getTask } from './src/tasks.js'
 import { bundledPresetDir, hostHasDeclarativePreset, installPreset, presetDirOf, presetStatus } from './src/preset.js'
+import { createHeartbeatListener } from './src/heartbeat.js'
 import { bundledKernelVersion, createBridgeSession, installKernel, bindKernelBridge, bridgeBaseUrl, kernelStatus, kernelRuntimeStatus } from './src/online.js'
 import { cachedUpdate, checkForUpdate, detectInstall, installHint } from './src/update.js'
 import { bashGuardReason, powershellGuardReason, patchGuardReason, guardMessage, pathHitsProtected } from './src/guard.js'
@@ -441,7 +444,7 @@ export function apply(ctx, config) {
       infoJson: { type: 'string', description: 'Companion info.json content, parsed before any source write. This does not enable arbitrary JSON file writes.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
       writeMode: { type: 'string', enum: ['auto', 'manual'], description: 'auto=write; manual=return code only. A matching unfinished task for this folder keeps its workshop-registered mode (user form choice); a missing or unrelated task does not override this parameter.' },
-      taskId: { type: 'string', description: 'Optional task association. Pass the task ID on every file. A matching unfinished task for this folder supplies its write mode, generation-only policy and package layout. New split-package modules receive safe block markers on first write. Submit modules before extension.js. A missing or unrelated task never changes the requested folder or write mode.' },
+      taskId: { type: 'string', description: 'Pass the task ID on every file. A matching unfinished task for this folder supplies its write mode, generation-only policy, package layout and exact skill text for static translation checks. Keep implementation notes out of player-facing text. New split-package modules receive safe block markers on first write. Submit modules before extension.js. A missing or unrelated task never changes the requested folder or write mode.' },
       blocks: { type: 'array', description: 'Block-assembly mode: submit complete new blocks for the IDs you change; everything else is kept from the old file by the tool.', items: { type: 'object', additionalProperties: false, properties: {
         id: { type: 'string', required: true, description: 'Bare ID without the kind prefix. For mode:cs_night pass kind=mode and id=cs_night.' },
         kind: { type: 'string', enum: ['skill', 'card', 'character', 'translate', 'mechanic', 'mode'], required: true, description: 'Block type.' },
@@ -740,10 +743,20 @@ export function apply(ctx, config) {
   // 工坊 HTTP 接口：状态、配置、历史和回滚
   // 可选注入:只有组合了 webServer 的部署(web UI)才挂路由;
   // headless 等无网页面部署里跳过,不阻塞启动。
-  ctx.inject(['webServer'], (webCtx) => webCtx.webServer.register({
-    kind: 'prefix',
-    path: '/noname-kit-api',
-    handler: async (req, res) => {
+  ctx.inject(['webServer'], (webCtx) => {
+    const heartbeat = createHeartbeatListener(bridge, readSettingsFile().onlineBridgePort)
+    function rememberBridgePort(port) {
+      try {
+        const next = readSettingsFile()
+        if (next.onlineBridgeToken === bridgeToken && next.onlineBridgePort !== port) {
+          next.onlineBridgePort = port
+          writeJsonAtomicSync(settingsPath, next)
+        }
+      } catch (error) {
+        console.warn('[noname-kit] 无法保存心跳端口，下次启动可能需要重新绑定:', error.message)
+      }
+    }
+    const unregister = webCtx.webServer.register({ kind: 'prefix', path: '/noname-kit-api', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://x')
       function json(status, body) {
         const bodyText = JSON.stringify(body)
@@ -821,6 +834,44 @@ export function apply(ctx, config) {
           try {
             const result = await pickPath(kind, AbortSignal.any([closed.signal, AbortSignal.timeout(300_000)]))
             if (!res.destroyed) return json(result.ok ? 200 : 400, result)
+          } finally {
+            res.off('close', cancel)
+          }
+          return
+        }
+        // 教程随插件安装，首次配置游戏目录前也能读。这里只提供阅读器和内置图文。
+        if (req.method === 'GET' && url.pathname.startsWith('/noname-kit-api/tutorial/')) {
+          if (req.headers['sec-fetch-site'] === 'cross-site') return json(403, { error: '请从本机工坊打开教程。' })
+          const file = url.pathname.slice('/noname-kit-api/tutorial/'.length)
+          const type = file === 'tutorial.js' ? 'text/javascript; charset=utf-8'
+            : file === 'tutorial.css' ? 'text/css; charset=utf-8'
+              : file === 'index.md' ? 'text/markdown; charset=utf-8'
+                : /^[a-z][a-z0-9-]*\.webp$/.test(file) ? 'image/webp' : null
+          if (!type) return json(404, { error: '没有这份教程资源。' })
+          const base = file === 'tutorial.js' || file === 'tutorial.css' ? './src/' : './docs/tutorial/'
+          let bytes
+          try { bytes = readFileSync(new URL(base + file, import.meta.url)) }
+          catch { return json(404, { error: '教程文件缺失，请检查插件安装。' }) }
+          res.writeHead(200, {
+            'content-type': type, 'x-content-type-options': 'nosniff',
+            'cache-control': 'no-store', 'cross-origin-resource-policy': 'same-origin',
+          })
+          return res.end(bytes)
+        }
+        if (req.method === 'POST' && url.pathname === '/noname-kit-api/project/simulate') {
+          if (!active) return json(503, { error: '请先配置游戏目录。' })
+          if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') return json(403, { error: '请从本机工作台启动模拟。' })
+          if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { error: '请选择有效的模拟选项。' })
+          const body = await readBody()
+          if (res.destroyed) return
+          const closed = new AbortController()
+          const cancel = () => closed.abort()
+          res.once('close', cancel)
+          try {
+            const project = await simulateProject(nonameDir, body.folder, body, closed.signal)
+            if (!res.destroyed) return json(200, project)
+          } catch (error) {
+            if (!res.destroyed) return json(400, { error: error.message })
           } finally {
             res.off('close', cancel)
           }
@@ -1104,17 +1155,30 @@ export function apply(ctx, config) {
           // 区分「从没保存过」与「保存过但本实例是保存前启动的(需重启或重存)」。
           let kernel = null
           let kernelError = null
+          let bridgePort = null
+          let bridgeError = null
           if (active) {
             try { kernel = kernelStatus({ nonameDir, token: bridgeToken }) } catch (error) { kernel = { state: 'unknown' }; kernelError = error.message }
           }
+          if (kernel && ['ok', 'stale'].includes(kernel.state)) {
+            try { bridgePort = await heartbeat.ensure() }
+            catch (error) { bridgeError = '本机心跳服务启动失败：' + (error.code || error.message) }
+          }
+          const snapshot = bridge.snapshot()
+          const settings = readSettingsFile()
+          const identity = settings.onlineIdentity
           return json(200, {
             active,
             kernel,
             kernelError,
+            bridgePort,
+            bridgeError,
             kernelVersion: bundledKernelVersion(),
-            runtimeStatus: kernelRuntimeStatus(kernel, bridge.snapshot()),
-            savedDir: readSettingsFile().nonameDir || '',
-            bridge: bridge.snapshot(),
+            runtimeStatus: kernelRuntimeStatus(kernel, snapshot),
+            savedDir: settings.nonameDir || '',
+            savedIdentity: typeof identity?.name === 'string' && typeof identity.avatar === 'string'
+              ? { name: identity.name, avatar: identity.avatar } : null,
+            bridge: snapshot,
             batchRecovery: active ? batchStatus(nonameDir) : {status:'none'},
           })
         }
@@ -1130,19 +1194,25 @@ export function apply(ctx, config) {
           const result=recoverBatch(nonameDir)
           return json(['busy','recovery_required'].includes(result.status) ? 409 : 200, result)
         }
-        // Bridge binding and installation share the same verified local destination.
         if (req.method === 'POST' && ['/noname-kit-api/online/kernel/install', '/noname-kit-api/online/bridge/bind'].includes(url.pathname)) {
-          let baseUrl
-          try { baseUrl = bridgeBaseUrl({ hostHeader: req.headers.host, localPort: req.socket?.localPort, serverPort: webCtx.webServer?.port }) }
+          // 先核实请求确实发往本机工坊。游戏连接的端口只取自独立监听器。
+          const targetDir = nonameDir
+          try { bridgeBaseUrl({ hostHeader: req.headers.host, localPort: req.socket?.localPort, serverPort: webCtx.webServer?.port }) }
           catch (error) { return json(400, { ok: false, error: error.message }) }
-          if (url.pathname === '/noname-kit-api/online/bridge/bind') {
+          const binding = url.pathname === '/noname-kit-api/online/bridge/bind'
+          if (binding) {
             if (String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase() !== 'application/json') return json(415, { ok: false, error: '请求必须是 application/json' })
             try { await readBody() }
             catch (error) { return json(error.statusCode || 400, { ok: false, error: '绑定请求必须是有效的 JSON' }) }
-            const result = bindKernelBridge({ nonameDir, baseUrl, token: bridgeToken })
-            return json(result.ok ? 200 : 400, result)
           }
-          const result = installKernel({ nonameDir, baseUrl, token: bridgeToken })
+          let port
+          try { port = await heartbeat.ensure() }
+          catch (error) { return json(503, { ok: false, error: '本机心跳服务启动失败：' + (error.code || error.message) }) }
+          if (!active || targetDir !== nonameDir) return json(409, { ok: false, error: '游戏目录已切换，请核对目录后重试。' })
+          const baseUrl = bridgeBaseUrl({ hostHeader: '127.0.0.1', localPort: port })
+          const result = (binding ? bindKernelBridge : installKernel)({ nonameDir, baseUrl, token: bridgeToken })
+          if (result.ok) rememberBridgePort(port)
+          if (binding) return json(result.ok ? 200 : 400, result)
           if (result.ok) {
             console.log(`[noname-kit] 联机内核已安装到 ${result.target}(重启游戏生效)${result.backup ? `,旧版备份到 ${result.backup}` : ''}`)
           }
@@ -1170,8 +1240,33 @@ export function apply(ctx, config) {
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/online/command') {
           const body = await readBody()
-          const actions = new Set(['create_room', 'join_room', 'invite_refresh', 'accept_answer', 'join_invite', 'transfer_pack', 'batch_decision', 'batch_cancel', 'batch_reload', 'batch_retry', 'batch_request', 'manifest_recheck', 'clear_quarantine', 'set_config', 'set_identity', 'restart_room', 'set_mode', 'cancel'])
+          const actions = new Set(['create_room', 'join_room', 'invite_refresh', 'accept_answer', 'join_invite', 'transfer_pack', 'batch_decision', 'batch_cancel', 'batch_reload', 'batch_retry', 'batch_request', 'manifest_recheck', 'clear_quarantine', 'set_config', 'set_identity', 'restart_room', 'retry_round', 'retry_peer', 'resume_seat', 'manual_seat', 'network_settings', 'network_check', 'set_mode', 'cancel'])
           if (!actions.has(body.action)) return json(400, { ok: false, error: `未知命令: ${body.action}` })
+          if (body.action === 'network_check') {
+            const current = bridge.snapshot()
+            if (!current.online || !current.cfg?.networkCheck || !current.delivery?.supported) return json(409, { ok: false, error: '请先启动支持联机前检测的内核' })
+            try { body.args = networkCheckRequest(body.args) }
+            catch (error) { return json(400, { ok: false, error: error.message }) }
+            if (body.args.kind !== 'stop' && (current.state?.phase !== 'idle' || current.state.lobbyOpen)) return json(409, { ok: false, error: '请在建房或加入房间前检测' })
+          }
+          if (body.action === 'network_settings') {
+            const current = bridge.snapshot()
+            if (!current.online || !current.cfg?.network || !current.delivery?.supported) return json(409, { ok: false, error: '请先启动支持网络设置的联机内核' })
+            try { body.args = networkRequest(body.args) }
+            catch (error) { return json(400, { ok: false, error: error.message }) }
+          }
+          if (body.action === 'resume_seat' || body.action === 'manual_seat') {
+            const a = body.args, manual = body.action === 'manual_seat'
+            if (!a || Object.keys(a).length !== (manual ? 2 : 3) || !['peerId', 'recoveryId'].every(k => typeof a[k] === 'string' && a[k].length > 0 && a[k].length <= 160) ||
+              (!manual && (typeof a.code !== 'string' || !/^NNKR1\.[A-Za-z0-9_-]{40,100000}$/.test(a.code)))) return json(400, { ok: false, error: '请选择原玩家并粘贴完整的座位恢复码或回执' })
+            const pending = bridge.snapshot().state?.seatRecoveries
+            if (!Array.isArray(pending) || !pending.some(r => r.mode === (manual ? 'room' : 'invite') && r.peerId === a.peerId && r.recoveryId === a.recoveryId && r.until > Date.now())) return json(409, { ok: false, error: '原座位恢复请求已失效，请刷新房间' })
+          }
+          if (body.action === 'retry_peer') {
+            const a = body.args
+            if (!a || Object.keys(a).length !== 3 || !['peerId', 'operationId', 'seatAttempt'].every(k => typeof a[k] === 'string' && a[k].length > 0 && a[k].length <= 160)) return json(400, { ok: false, error: '请从当前房间选择需要重试的玩家' })
+          }
+          if (body.action === 'retry_round' && body.args != null && (typeof body.args !== 'object' || Array.isArray(body.args) || Object.keys(body.args).length)) return json(400, { ok: false, error: '无效的载入重试参数' })
           if (body.action === 'batch_request') {
             const a = body.args, s = a && a.scope
             const exact = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && Object.keys(value).every(key => keys.includes(key))
@@ -1209,18 +1304,27 @@ export function apply(ctx, config) {
             body.args = { key: 'mqttUrl', value: signalingUrl, ...(requestId ? { requestId } : {}) }
           }
           if (body.action === 'set_identity') {
-            // 人物标识:名字截 12 字(引擎同款)、头像武将 id 截 24,内核还会做存在性校验
-            const name = String(body.args?.name || '').trim().slice(0, 12)
-            const avatar = String(body.args?.avatar || '').trim().slice(0, 24)
+            const args = body.args
+            if (typeof args?.name !== 'string' || typeof args.avatar !== 'string') return json(400, { ok: false, error: '请提供联机昵称和头像，使用游戏内设置时可留空。' })
+            const name = args.name.trim(), avatar = args.avatar.trim()
+            if (name.length > 12 || avatar.length > 24 || /[\x00-\x1f\x7f]/.test(name + avatar)) {
+              return json(400, { ok: false, error: '昵称最多 12 个字符，头像武将 ID 最多 24 个字符，不能含控制字符。' })
+            }
+            // 先验证工坊文件，再更新心跳同步目标。保存失败时保留原设置和待发命令。
+            try {
+              const next = readSettingsFile()
+              next.onlineIdentity = { name, avatar }
+              writeJsonAtomicSync(settingsPath, next)
+              const actual = readSettingsFile().onlineIdentity
+              if (actual?.name !== name || actual.avatar !== avatar) throw Error('读回不一致')
+            } catch (error) { return json(500, { ok: false, error: '人物标识未能保存到工坊：' + error.message }) }
             savedIdentity = { name, avatar }
-            const next = readSettingsFile()
-            next.onlineIdentity = savedIdentity
-            try { writeJsonAtomicSync(settingsPath, next) } catch { /* 写不进只影响跨目录补发 */ }
-            console.log(`[noname-kit] 联机人物标识已保存: ${name || '(空)'} / ${avatar || '(空)'}`)
-            body.args = { name, avatar }
+            body.args = savedIdentity
           }
+          const issue = bridge.dispatchIssue?.(body.action, body.args)
+          if (issue) return json(409, { ok: false, error: issue })
           const cmd = bridge.pushCommand(body.action, body.args)
-          return json(200, { ok: true, id: cmd.id })
+          return json(200, { ok: true, id: cmd.id, ...(body.action === 'set_identity' ? { savedIdentity } : {}) })
         }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/extension') {
           const folder = url.searchParams.get('folder') || ''
@@ -1300,6 +1404,11 @@ export function apply(ctx, config) {
       } catch (error) {
         return json(error && error.statusCode ? error.statusCode : 500, { error: error.message })
       }
+    } })
+    if (active) heartbeat.restore()
+    return () => {
+      heartbeat.close()
+      return unregister()
     }
-  }))
+  })
 }

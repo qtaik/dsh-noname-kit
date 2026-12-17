@@ -1,6 +1,8 @@
 /* The persistent renderer owns all native RTC objects.
  * Engine documents receive scalar scopes and message ports only. No game/lib,
  * socket facade, document or port is retained by this transport module. */
+import { SeatRecovery } from './seat-recovery.js';
+
 const PROTOCOL = "keepalive/1";
 const MAX_FRAME_BYTES = 1048576;
 const MAX_DIAGNOSTICS = 160;
@@ -33,7 +35,7 @@ function sameScope(left, right) {
 function frameBytes(raw) { return new TextEncoder().encode(raw).byteLength; }
 
 export class TransportOwner {
-  constructor({ role, offerer = role === "host", contextFromOffer = false, sessionId, peerId, remotePeerId, rtc, iceConfig, onGame = noOperation,
+  constructor({ role, offerer = role === "host", contextFromOffer = false, sessionId, peerId, remotePeerId, rtc, iceConfig, seatRecovery, onGame = noOperation,
     onControl = noOperation, validateControl = null, onControlFailure = noOperation, onStopped = noOperation, onEvent = noOperation }) {
     if (role !== "host" && role !== "guest") throw new TypeError("role must be host or guest");
     if (typeof offerer !== "boolean") throw new TypeError("offerer must be a boolean");
@@ -68,6 +70,7 @@ export class TransportOwner {
     this._controller = new AbortController();
     this._waiters = new Set();
     this._diagnostics = [];
+    this.openedChannel = false;
     this._helloSent = false;
     this._helloReceived = false;
     this._gameSendSeq = 0;
@@ -86,26 +89,15 @@ export class TransportOwner {
       controlsReceived: 0, rejected: 0, attaches: 0, detaches: 0, stopEvents: 0, reconnectAttempts: 0 };
     const NativePc = rtc.RTCPeerConnection || globalThis.RTCPeerConnection;
     if (typeof NativePc !== "function") throw new Error("RTCPeerConnection is unavailable");
-    const config = iceConfig === undefined ? (typeof rtc.pcConfig === "function" ? rtc.pcConfig() : { iceServers: [] })
-      : (Array.isArray(iceConfig) ? { iceServers: iceConfig } : iceConfig);
-    this.pc = new NativePc(config);
-    this._counts.pcConstructions++;
-    this.pc.onconnectionstatechange = () => {
-      if (this.stopped) return;
-      this._event("pc-state", { state: this.pc.connectionState });
-      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") {
-        this.stopTransport(`transport-${this.pc.connectionState}`);
-      }
+    this._newPc = () => {
+      const config = iceConfig === undefined ? (typeof rtc.pcConfig === "function" ? rtc.pcConfig() : { iceServers: [] })
+        : (Array.isArray(iceConfig) ? { iceServers: iceConfig } : iceConfig);
+      const pc = new NativePc(config);
+      this._counts.pcConstructions++;
+      return pc;
     };
-    this.pc.ondatachannel = event => {
-      if (this.stopped) { try { event.channel.close(); } catch {} return; }
-      if (this.offerer) {
-        try { event.channel.close(); } catch {}
-        this.stopTransport("unexpected-remote-datachannel");
-        return;
-      }
-      this._adoptChannel(event.channel);
-    };
+    if (seatRecovery) this.seatRecovery = new SeatRecovery(this, seatRecovery);
+    this._watchPc(this._newPc(), !offerer);
     this._event("pc-created", { role, offerer });
     if (offerer) {
       try {
@@ -155,6 +147,38 @@ export class TransportOwner {
     this._contextBound=true;this._event('initial-context-bound',{sessionId:this.sessionId,source:'exact-exchanged-offer-sdp; correlation, not authentication'});
   }
 
+  _watchPc(pc, acceptChannels) {
+    this.pc = pc;
+    pc.onconnectionstatechange = () => {
+      if (this.stopped || this.pc !== pc) return;
+      this._event("pc-state", { state: pc.connectionState });
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") this._lost("transport-" + pc.connectionState);
+    };
+    pc.ondatachannel = event => {
+      if (this.stopped || this.pc !== pc || this.seatRecovery?.active) { try { event.channel.close(); } catch {} return; }
+      if (!acceptChannels) {
+        try { event.channel.close(); } catch {}
+        this.stopTransport("unexpected-remote-datachannel");
+        return;
+      }
+      this._adoptChannel(event.channel);
+    };
+  }
+
+  _lost(reason) {
+    if (this.stopped || this.seatRecovery?.begin()) return;
+    this.stopTransport(reason);
+  }
+
+  _replaceChannels({pc, link, ping}) {
+    this._watchPc(pc, false);
+    this.link = this.ping = null;
+    this._lastTrafficAt = Date.now();
+    this._adoptChannel(link);
+    this._adoptChannel(ping);
+    this._event("seat-restored", { roundId: this._scope.roundId });
+  }
+
   _adoptChannel(channel) {
     const field = channel?.label === "nnk-link" ? "link" : channel?.label === "nnk-ping" ? "ping" : null;
     if (!field || this[field]) {
@@ -164,17 +188,21 @@ export class TransportOwner {
     }
     this[field] = channel;
     this._event("dc-adopted", { label: channel.label });
-    channel.onerror = () => { if (!this.stopped) this.stopTransport(`${channel.label}-error`); };
-    channel.onclose = () => { if (!this.stopped) this.stopTransport(`${channel.label}-closed`); };
+    channel.onerror = () => { if (this[field] === channel) this._lost(channel.label + "-error"); };
+    channel.onclose = () => { if (this[field] === channel) this._lost(channel.label + "-closed"); };
     if (field === "link") channel.onmessage = event => this._receive(channel, event.data);
     channel.onopen = () => {
       if (this.stopped || this[field] !== channel) return;
+      this.openedChannel = true;
       this._event("dc-open", { label: channel.label });
       if (field === "link") this._sendHello();
       else if (!this._pingOwner) {
         this._counts.pingStarts++;
-        this._pingOwner = this._rtc.startPing(channel, () => this.stopTransport("heartbeat-dead"),
-          () => this._lastTrafficAt, () => this.pc.connectionState);
+        const pc = this.pc;
+        this._rtc.trackPc?.(pc);
+        this._pingOwner = this._rtc.startPing(channel, () => { if (this.ping === channel) this._lost("heartbeat-dead"); },
+          () => this._lastTrafficAt, () => pc.connectionState, ms => this._rtc.recordRtt?.(pc, ms),
+          () => this.seatRecovery?.mode === 'room' && this.seatRecovery.eligible());
       }
       this._tryReady();
     };
@@ -185,10 +213,19 @@ export class TransportOwner {
 
   _transmit(frame) {
     this._assertLive();
-    if (this.link?.readyState !== "open") throw new Error("nnk-link is not open");
-    const raw = JSON.stringify(frame);
-    if (frameBytes(raw) > MAX_FRAME_BYTES) throw new RangeError("Transport frame exceeds 1 MiB");
-    this.link.send(raw);
+    const recovery = this.seatRecovery;
+    const track = recovery?.enabled && this._scope && frame.type !== "hello";
+    if (track) frame.resumeSeq = recovery.tx + 1;
+    const raw = JSON.stringify(frame), bytes = frameBytes(raw);
+    if (bytes > MAX_FRAME_BYTES) throw new RangeError("Transport frame exceeds 1 MiB");
+    if (track) recovery.record(raw, bytes);
+    if (track && recovery.active) return;
+    try {
+      if (this.link?.readyState !== "open") throw new Error("nnk-link is not open");
+      this.link.send(raw);
+    } catch (error) {
+      if (!track || !recovery.begin()) throw error;
+    }
   }
 
   _sendHello() {
@@ -196,7 +233,7 @@ export class TransportOwner {
     try {
       if(!this._contextBound)throw Error('Initial connection context is not committed');
       this._transmit({ ...this._base("control"), seq: ++this._controlSendSeq, type: "hello",
-        data: { capabilities: [PROTOCOL], role: this.role } });
+        data: { capabilities: [PROTOCOL], role: this.role, ...this.seatRecovery?.hello() } });
       this._helloSent = true;
       this._counts.controlsSent++;
     } catch (error) {
@@ -215,7 +252,7 @@ export class TransportOwner {
   }
 
   _receive(channel, raw) {
-    if (this.stopped || channel !== this.link) { this._reject("unowned-channel"); return; }
+    if (this.stopped || channel !== this.link || this.seatRecovery?.active) { this._reject("unowned-channel"); return; }
     this._lastTrafficAt = Date.now();
     if (typeof raw !== "string" || frameBytes(raw) > MAX_FRAME_BYTES) { this._reject("invalid-size-or-type"); return; }
     let frame;
@@ -229,6 +266,7 @@ export class TransportOwner {
     // can only be checked against that binding; they cannot change its identity.
     if (frame.sessionId !== this.sessionId || frame.sourcePeer !== this.remotePeerId) { this._reject("wrong-peer-or-session", frame); return; }
     if (!Number.isSafeInteger(frame.seq) || frame.seq < 1) { this._reject("invalid-sequence", frame); return; }
+    if (this.seatRecovery?.receive(frame)) return;
     if (frame.kind === "control") {
       if (typeof frame.type !== "string" || !/^[a-z][a-zA-Z0-9_-]{0,63}$/.test(frame.type) || !frame.data
         || typeof frame.data !== "object" || Array.isArray(frame.data)) { this._reject("invalid-control", frame); return; }
@@ -241,6 +279,7 @@ export class TransportOwner {
           this.stopTransport("keepalive-not-supported");
           return;
         }
+        this.seatRecovery?.acceptHello(frame.data);
         this._helloReceived = true;
         this._controlReceiveSeq = frame.seq;
         this._counts.controlsReceived++;
@@ -333,6 +372,7 @@ export class TransportOwner {
     if (!sameScope(this._scope, retired)) { this._event("stale-detach-rejected", { roundId: retired.roundId, generation: retired.documentGeneration }); return false; }
     this._scope = null;
     this._remoteDocumentGeneration = null;
+    this.seatRecovery?.retire();
     this._counts.detaches++;
     this._event("engine-detached", { roundId: retired.roundId, generation: retired.documentGeneration, reason: String(reason).slice(0, 160) });
     return true;
@@ -375,7 +415,7 @@ export class TransportOwner {
     });
   }
 
-  async createOffer() {
+  async createOffer({trickle = false} = {}) {
     this._assertLive();
     if (!this.offerer || this._signalingPhase !== "new") throw new Error("Only the initial offerer offer is allowed");
     this._signalingPhase = "creating-offer";
@@ -383,7 +423,8 @@ export class TransportOwner {
     try {
       const offer = await this.pc.createOffer(); this._assertLive();
       await this.pc.setLocalDescription(offer); this._assertLive(); this._counts.localDescriptions++;
-      await this._rtc.waitGather(this.pc, this._controller.signal); this._assertLive();
+      if (!trickle) await this._rtc.waitGather(this.pc, this._controller.signal);
+      this._assertLive();
       const code=this._rtc.encodeCode("offer", this.pc.localDescription, this._rtc.directHosts?.(this.pc) || []);
       await this._bindInitialContext(this._rtc.decodeCode(code));this._assertLive();
       this._signalingPhase = "offered";
@@ -391,7 +432,7 @@ export class TransportOwner {
     } catch (error) { this.stopTransport("initial-offer-failed"); throw error; }
   }
 
-  async acceptOffer(code) {
+  async acceptOffer(code, {trickle = false} = {}) {
     this._assertLive();
     if (this.offerer || this._signalingPhase !== "new") throw new Error("Only the initial answerer answer is allowed");
     this._signalingPhase = "answering";
@@ -404,7 +445,8 @@ export class TransportOwner {
       this._rtc.addInjected?.(this.pc, offer.hosts);
       const answer = await this.pc.createAnswer(); this._assertLive();
       await this.pc.setLocalDescription(answer); this._assertLive(); this._counts.localDescriptions++;
-      await this._rtc.waitGather(this.pc, this._controller.signal); this._assertLive();
+      if (!trickle) await this._rtc.waitGather(this.pc, this._controller.signal);
+      this._assertLive();
       this._signalingPhase = "answered";
       return this._rtc.encodeCode("answer", this.pc.localDescription, this._rtc.directHosts?.(this.pc) || []);
     } catch (error) { this.stopTransport("initial-answer-failed"); throw error; }
@@ -427,7 +469,7 @@ export class TransportOwner {
 
   snapshot() {
     return { role: this.role, offerer: this.offerer, sessionId: this.sessionId, peerId: this.peerId, remotePeerId: this.remotePeerId,
-      ready: this.ready, stopped: this.stopped, stopReason: this.stopReason,
+      ready: this.ready, recovering: !!this.seatRecovery?.active, stopped: this.stopped, stopReason: this.stopReason,
       contextFromOffer:this._contextFromOffer,initialContextBound:this._contextBound,
       roundId: this._scope?.roundId ?? null, documentGeneration: this._scope?.documentGeneration ?? null,
       remoteDocumentGeneration: this._remoteDocumentGeneration,
@@ -438,13 +480,19 @@ export class TransportOwner {
       ...this._counts };
   }
 
-  stopTransport(reason = "explicit-stop") {
-    if (this.stopped) return false;
-    this.stopped = true;
-    this.ready = false;
-    this.stopReason = String(reason).slice(0, 160);
-    if (this._scope) this.detachEngineBinding(this._scope, this.stopReason);
-    this._controller.abort();
+  linkQuality() {
+    if (this.stopped || this.seatRecovery?.active) return { state: this.stopped ? 'closed' : 'recovering' };
+    const path = this._rtc.currentLink?.(this.pc);
+    const queued = this.link?.bufferedAmount || 0;
+    const state = this.pc.connectionState === 'disconnected' ? 'interrupted' :
+      queued >= 512 * 1024 ? 'congested' : !path ? 'checking' :
+      path.timeouts >= 2 || path.variation > 250 ? 'unstable' : path.rtt > 400 ? 'slow' :
+      path.rtt == null ? 'checking' : 'connected';
+    return { ...path, state };
+  }
+
+  _closeChannels() {
+    this._rtc.stopTracking?.(this.pc);
     if (this._pingOwner) {
       try { this._pingOwner.stop(); } catch (error) { this._event("ping-stop-failed", { message: error.message }); }
       this._pingOwner = null;
@@ -456,6 +504,17 @@ export class TransportOwner {
     }
     this.pc.onconnectionstatechange = this.pc.ondatachannel = null;
     try { if (this.pc.connectionState !== "closed") this.pc.close(); } catch (error) { this._event("pc-close-failed", { message: error.message }); }
+  }
+
+  stopTransport(reason = "explicit-stop") {
+    if (this.stopped) return false;
+    this.stopped = true;
+    this.ready = false;
+    this.stopReason = String(reason).slice(0, 160);
+    this.seatRecovery?.dispose();
+    if (this._scope) this.detachEngineBinding(this._scope, this.stopReason);
+    this._controller.abort();
+    this._closeChannels();
     for (const waiter of this._waiters) { clearTimeout(waiter.timer); waiter.reject(new Error(`Transport stopped: ${this.stopReason}`)); }
     this._waiters.clear();
     this._counts.stopEvents++;

@@ -24,6 +24,28 @@ test('cancelled Host offer cannot set local SDP or emit code into rebuilt lobby'
 test('late old Host answer completion cannot touch fresh invitation or retry',async()=>{
  const f=fixture(),d=deferred();let answer;try{const l=f.lobby();await l.createInternetRoom('single');f.plans.push({remoteGate:d});await l.refreshInvite('invite');const row=l.invites[0],old=row.attempt,g=f.connector(),join=await g.joinInvite({code:old.offerText});answer=l.acceptAnswer(row.id,join.answerText).catch(e=>e);await until(()=>f.pcs[0].remotes===1);await l.cancelAll();await l.createInternetRoom('single');await l.refreshInvite('invite');const fresh=f.owners.at(-1);d.resolve();await answer;await drain();f.timers.fire(45000);assert.equal(fresh.stopped,false);assert.equal(f.pcs[0].closed,1);assert.equal(fresh.snapshot().negotiations,1);await l.cancelAll();}finally{d.resolve();await f.close();await answer;}
 });
+test('Release removes only a waiting pre-admission reservation and cannot remove an admitted Client',async()=>{
+ const f=fixture();try{
+  const k=f.endpoint({capacity:2});
+  assert.equal((await k.command('prepare-host',{mode:'single'})).ok,true);
+  for(const peerId of ['pending','replacement']){
+   assert.equal((await k.command('reserve-start-peer',{peerId})).value.reserved,true);
+   assert.equal((await k.command('approve-peer',{peerId})).ok,true);
+   if(peerId==='pending'){
+    assert.equal((await k.command('release-start-peer',{peerId})).value.released,true);
+    assert.deepEqual(k.ep.snapshot().approvedPeers,[]);
+    assert.deepEqual(k.ep.snapshot().startRoster,[]);
+    assert.equal((await k.command('admit',{peerId})).ok,false);
+   }
+  }
+  const peerId='replacement';
+  assert.equal((await k.command('admit',{peerId})).ok,true);
+  const client=k.env.lib.node.clients[0];
+  assert.equal((await k.command('release-start-peer',{peerId})).ok,false);
+  assert.deepEqual(k.ep.snapshot().startRoster,[peerId]);
+  assert.equal(k.env.lib.node.clients[0],client);
+ }finally{await f.close();}
+});
 test('next selected mode does not change current endpoint actual capacity',async()=>{
  const f=fixture();try{const k=f.endpoint({capacity:2});assert.equal((await k.command('prepare-host',{mode:'single'})).ok,true);const l=f.lobby({coordinator:{lobbySnapshot:()=>({mode:k.ep.snapshot().mode,capacity:k.ep.snapshot().capacity,hostEntered:true})}});l.role='host';l.lobby={open:true,code:'ABC234',controller:new AbortController(),attempts:new Set()};l.setRoomMode('identity');const data=l.bridge.events.findLast(e=>e.type==='room_members').data;assert.equal(data.mode,'single');assert.equal(data.nextMode,'identity');assert.equal(data.capacity,2);}finally{await f.close();}
 });

@@ -180,7 +180,7 @@ async function fixture(role, {identity = false, nativeFailure = null, mode = 'id
       let source;
       if (relative === 'keepalive/engine-endpoint.js') source = 'export async function attachEngine(){ records.endpoint++; }';
       else {
-        if (!/^(?:src\/[a-z-]+|keepalive\/(?:entry|free-character-(?:choice|options|identity|guozhan|versus|single|doudizhu|picker|picker-mark)))\.js$/.test(relative)) throw Error('Unexpected startup module: ' + relative);
+        if (!/^(?:src\/[a-z-]+|keepalive\/(?:entry|engine-operation-port|signaling-config|transfer-limit-config|free-character-(?:choice|options|identity|guozhan|versus|single|doudizhu|picker|picker-mark)))\.js$/.test(relative)) throw Error('Unexpected startup module: ' + relative);
         source = fs.readFileSync(path.join(sourceRoot, 'online-kernel', relative), 'utf8');
       }
       records.imports.push(relative);
@@ -326,8 +326,11 @@ await test('Ordinary identity sync preserves native gameplay and the accepted ca
     for (const key of identityKeys) { delete before[key]; delete after[key]; }
     assert.deepEqual(after, before);
     assert.ok(f.records.configWrites.every(row => identityKeys.has(row.key)));
+    c.lib.character = {fixture_hero: {sex:'male'}};
+    c.lib.characterPack = {pack: {fixture_hero: {}, extension_avatar: {}, disabled: null}};
     await f.tick();
     await c.__nnk__.keepaliveEntry.beginCarrier({action: 'create_room', args: {mode: 'identity'}});
+    assert.deepEqual(f.records.transitionProfile.avatarIds, ['fixture_hero', 'extension_avatar']);
     assert.deepEqual(f.records.nativeActions, ['beginCarrier']);
     assert.deepEqual(f.records.transitionProfile.identity, {connectNickname: 'WorkshopName', connectAvatar: 'fixture_hero'});
     assert.equal(f.records.transitionProfile.config.onlineName, 'WorkshopName');
@@ -335,6 +338,35 @@ await test('Ordinary identity sync preserves native gameplay and the accepted ca
     assert.equal(f.records.assignments.length, 1);
     assert.equal(c.__nnk__.modules.bridge.snapshot().stopped, true);
     assert.equal(f.records.endpoint, 0);
+  });
+});
+await test('Mode selection accepts imported heroes and enabled package declarations without running content', async () => {
+  await withFixture('ordinary', {}, async f => {
+    const c=f.context,compat=c.__nnk__.modules.compat;
+    c.lib.character={}; c.lib.characterPack={};
+    c.lib.imported={character:{broken:{get character(){throw Error('bad extension table');}},standard:{character:{caocao:[],liubei:{}}}}};
+    const ext=(id,hero,nopack=false)=>[id,()=>assert.fail('must not execute content'),{},false,{nopack,character:{character:{[hero]:{}}}}];
+    c.lib.extensions=[ext('ExistingContent','enabled_hero'),ext('DisabledFactory','disabled_hero'),ext('ExistingUI','nopack_hero',true)];
+    assert.equal(compat.hasCharacter('caocao'),true);
+    assert.equal(compat.hasCharacter('enabled_hero'),true);
+    for(const id of ['disabled_hero','nopack_hero','missing','toString'])assert.equal(compat.hasCharacter(id),false);
+    c.lib.db={};
+    const reports=[];
+    c.fetch=async(_url,options)=>{
+      if(options.method!=='POST')return {ok:true,json:async()=>({baseUrl:'http://127.0.0.1:3000/noname-kit-api',token:'local-test'})};
+      reports.push(JSON.parse(options.body));
+      return {ok:true,json:async()=>({commands:reports.length===1?[{id:1,action:'set_identity',args:{name:'新名字',avatar:'enabled_hero'}}]:[]})};
+    };
+    await f.tick();
+    await f.tick();
+    assert.equal(c.lib.config.connect_nickname,'新名字',JSON.stringify(f.records.logs));
+    assert.equal(c.database.get('connect_avatar_mode_config_connect'),'enabled_hero');
+    assert.equal(reports.at(-1).cfg.onlineAvatar,'enabled_hero');
+    assert.ok(reports.some(q=>q.events.some(event=>event.type==='identity_applied')));
+    await c.__nnk__.keepaliveEntry.beginCarrier({action:'create_room',args:{mode:'identity'}});
+    assert.deepEqual(f.records.transitionProfile.identity,{connectNickname:'新名字',connectAvatar:'enabled_hero'});
+    assert.deepEqual(f.records.transitionProfile.avatarIds,['caocao','liubei','enabled_hero']);
+    assert.equal(f.records.endpoint,0);
   });
 });
 await test('Fresh engine production boot retains its existing compatibility installation and endpoint path', async () => {

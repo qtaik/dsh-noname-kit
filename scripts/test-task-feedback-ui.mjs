@@ -157,7 +157,9 @@ try {
     '若该角色没有手牌，则本次选择取消，不消耗发动次数。',
   ].join('\n')
   await createTask(home, { id: uiId, folder: '当前包', image: 'test.png', skills: [
-    { name: '其他已确认' }, { name: '问题技能', desc: description }, { name: '另一个已确认' },
+    { name: '其他已确认', textMode: 'exact', desc: '不能随其他技能反馈的原文', implementationNote: '仅属于其他技能' },
+    { name: '问题技能', desc: description, textMode: 'exact', implementationNote: '只在有手牌时开放选人' },
+    { name: '另一个已确认', desc: '旧版任务说明' },
   ] })
   for (const skill of ['其他已确认', '另一个已确认']) await setSkillStatus(home, { taskId: uiId, skill, status: 'confirmed' })
   await markSkillsWritten(home, { taskId: uiId, skills: ['问题技能'] })
@@ -287,6 +289,7 @@ try {
     return found[0]
   }
   check(textOf(skillRow('问题技能')).includes(description), '展开后完整显示超过 100 字的多行技能描述')
+  check(textOf(skillRow('问题技能')).includes('注释（仅供实现）：只在有手牌时开放选人') && textOf(skillRow('另一个已确认')).includes('旧版任务说明'), '注释单列，旧版说明保持原样')
   function confirmed(name) {
     const row = skillRow(name)
     return nodes(row, node => classHas(node, 'nnk-status-done') && textOf(node) === '✅已确认').length === 1
@@ -314,6 +317,8 @@ try {
     '切换到开发预设后草稿可提交，反馈登记期间切换前台会话仍只发送给原会话')
   const prompt = prompts[0].content.map(item => item.text || '').join('\n')
   check(prompt.includes('任务ID: ' + uiId) && prompt.includes('目标扩展文件夹: 当前包') && prompt.includes('问题技能: 问题技能') && prompt.includes(issue), '当前会话实际收到的 prompt 保留反馈上下文')
+  check(prompt.includes(JSON.stringify(description)) && prompt.includes('注释（只供实现，不显示在局内）') && prompt.includes('只在有手牌时开放选人') &&
+    !prompt.includes('仅属于其他技能') && !prompt.includes('不能随其他技能反馈的原文'), '单技能反馈仅带回本技能的原文和实现注释')
   check(prompt.includes('skills 只填本轮实际修复的任务技能名称') && prompt.includes('不要照抄整个任务清单')
     && prompt.includes('同时列入 skills 和 retestSkills') && prompt.includes('未修改的已确认技能不得列入 retestSkills'), '反馈 prompt 明确仅回传本轮修复及精确重测规则')
   const saved = await getTask(home, uiId)

@@ -220,7 +220,13 @@ export function createEngineEndpoint(nnk,{native,info,port,isCurrent,documentTok
   function releaseStartPeer(peerId){
     guard();if(role!=='host'||typeof peerId!=='string'||!peerId||peerId.length>160)throw Error('Invalid current Host start reservation release');
     const peer=peers.get(peerId);
-    if(peer&&(peer.admitted||peer.startConfirmed||peer.facade||!env._status.waitingForPlayer))throw Error('An actual approved or admitted game participant cannot be released from the start roster');
+    if(!env._status.waitingForPlayer||!startGuard||!startButton||env.ui.connectStartButton!==startButton||startButton.clicked===true||
+      peer&&(peer.admitted||peer.startConfirmed||peer.facade||peer.pendingOfficialHandlers))throw Error('An active game participant cannot be released from the start roster');
+    if(peer&&startRoster.has(peerId)){
+      const errors=[];disposePeer(peer,errors);
+      if(errors.length)throw Error('Could not retire pending peer');
+      peers.delete(peerId);
+    }
     const released=startRoster.delete(peerId);reportStatus('native-start-peer-reservation-released',{peerId});return {peerId,released};
   }
   const proofKeys=['hostClientId','guestOnlineID','hostClientInited','guestInited','ordered','seated','hostSeats','guestSeats','hostDocumentGeneration','guestDocumentGeneration','roundId'];

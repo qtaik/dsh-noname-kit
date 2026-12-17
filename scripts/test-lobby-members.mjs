@@ -98,6 +98,52 @@ cases.push(['validated Host view rejects malformed capacity/recipient metadata a
   const legacy={...base,capacity:null};delete legacy.caps;delete legacy.nextMode;delete legacy.targetPeerId;assert.equal(c.validate(owner,{type:'lobby-state',data:legacy}),true);await c.control(owner,{type:'lobby-state',data:legacy});assert.equal(latest(f.guest).capacity,8);
  }finally{await f.close();}
 }]);
+for(const size of [4,8])cases.push([size+' players can update names and avatars in the lobby before any game document exists',async()=>{
+ const original=Object.getOwnPropertyDescriptor(globalThis,'localStorage'),data=new Map(),profiles={};
+ const labels=['Host','Guest',...Array.from({length:size-2},(_,i)=>'Peer'+i)];
+ for(const name of labels){
+  profiles[name]={configStorage:{prefix:name+'_',useDB:false},avatarIds:['caocao','liubei'],identity:{connectNickname:name,connectAvatar:'caocao'},config:{onlineName:name,onlineAvatar:'caocao'}};
+  data.set(name+'_config',JSON.stringify({connect_nickname:name,connect_avatar:'caocao',theme:'preserve'}));
+ }
+ Object.defineProperty(globalThis,'localStorage',{configurable:true,value:{getItem:key=>data.get(key),setItem:(key,value)=>data.set(key,value)}});
+ let room;
+ try{
+  room=await connected('identity',profiles);
+  const players=[room.host,room.guest];
+  for(const name of labels.slice(2))players.push(await room.join(name));
+  const owners=players.map(({runtime:r})=>r.sessions.snapshot().map(record=>r.sessions.getOwner(record.peerId)));
+  const identities=labels.map((_,i)=>({name:'玩家'+(i+1),avatar:'liubei'}));
+  await Promise.all(players.map(({runtime:r},i)=>r.dispatch({action:'set_identity',args:identities[i]})));
+  await drain();
+  for(const [i,player] of players.entries()){
+   const r=player.runtime,stored=JSON.parse(data.get(labels[i]+'_config'));
+   assert.equal(r.engines.current,null);
+   assert.equal(r.coordinator.round,null);
+   assert.deepEqual(latest(player).list.map(({name,avatar})=>({name,avatar})),identities);
+   assert.equal(stored.theme,'preserve');
+   assert.equal(stored.nnk_onlineName,identities[i].name);
+   assert.equal(stored.connect_nickname_mode_config_connect,identities[i].name);
+   assert.equal(stored.connect_avatar,'liubei');
+   assert.equal(stored.nnk_avatarStamped,'liubei');
+   if(i)assert.equal(r.coordinator.identityAcknowledged,1);
+   assert.equal(r.profileOperations.size,0);
+   for(const owner of owners[i]){
+    assert.ok(r.sessions.peerForActualOwner(owner));
+    assert.equal(owner.snapshot().negotiations,1);
+    assert.equal(owner.snapshot().reconnectAttempts,0);
+   }
+  }
+  const before=data.get('Guest_config');
+  await assert.rejects(room.guest.runtime.dispatch({action:'set_identity',args:{name:'未提交',avatar:'missing'}}),/头像武将/);
+  assert.equal(data.get('Guest_config'),before);
+  await drain();
+  assert.deepEqual(latest(room.host).list.map(({name,avatar})=>({name,avatar})),identities);
+  assert.equal(room.guest.runtime.coordinator.identityAcknowledged,1);
+ }finally{
+  if(original)Object.defineProperty(globalThis,'localStorage',original);else delete globalThis.localStorage;
+  await room?.close();
+ }
+}]);
 cases.push(['changed Host identity reaches both shared member lists and its current transport identity',async()=>{
  const f=await connected('single');try{f.host.runtime.confirmProfile({config:{...f.host.runtime.profile.config,onlineName:'Updated Host',onlineAvatar:'liubei'}});f.host.runtime.lobby.onSessionChanged();await drain();assert.equal(latest(f.host).list[0].name,'Updated Host');assert.equal(latest(f.guest).list[0].name,'Updated Host');assert.equal(latest(f.guest).list[0].avatar,'liubei');assert.equal(f.guest.runtime.sessions.get(f.guest.runtime.coordinator.guestPeer).identity.name,'Updated Host');assert.equal(f.host.runtime.engines.current,null);
  }finally{await f.close();}
@@ -262,5 +308,73 @@ cases.push(['complete OnlinePanel only offers public invitations while open, inc
   ui.click(t=>t==='收起(连接继续保持,可随时再打开)');assert.equal(roomButtons(ui.tree).length,1);ui.click(t=>/^🏛 插件房间\(/.test(t));
  }
  ui.draw(active);assert.equal(nodes(roomModals(ui.tree)[0]).filter(n=>n.props.className==='nnk-inv-box').length,1,'a newly available public lobby may show invitations again');assert.equal(ui.commands.length,1);
+}]);
+// Use real carrier dispatch, membership and failure handling. The native window
+// boundary supplies the handshake and current seats observed on each side.
+for(const size of [4,8])cases.push([size+' seats: one guest times out, retries, then leaves before admission',async()=>{
+ const room=await connected('identity'),host=room.host.runtime,players=[host,room.guest.runtime];
+ try{
+  while(players.length<size)players.push((await room.join('P'+players.length)).runtime);
+  const last=players.at(-1),released=[],admitted=new Set(),reserved=new Set();
+  const peers=host.sessions.snapshot().map(r=>r.peerId),target=peers.at(-1);
+  const owners=peers.slice(0,-1).map(p=>host.sessions.getOwner(p));
+  const oldReady=[],lastSend=last.sessions.sendControl.bind(last.sessions);
+  last.sessions.sendControl=(peer,type,data)=>{
+   if(type==='document-ready'){oldReady.push([peer,type,data]);return;}
+   return lastSend(peer,type,data);
+  };
+  function install(runtime){
+   const manager=runtime.engines;let opens=0;
+   manager.create=async r=>{
+    const scope={sessionId:r.partySessionId,roundId:r.roundId,documentGeneration:++opens,bindingId:crypto.randomUUID(),bindingNonce:crypto.randomUUID(),expectedOrigin:'http://fixture'};
+    const status={waiting:runtime===host,capacity:size,seats:[{playerid:'1'}],clients:[],peerProofs:[],environmentProofReady:true};
+    return manager.current={scope,status,lease:r,windowId:opens,pending:new Map(),closed:false,port:null};
+   };
+   manager.wait=async(b,cond)=>assert.ok(cond());
+   manager.command=async(cmd,{peerId},b)=>{
+    assert.equal(b,manager.current);
+    if(cmd==='reserve-start-peer'){reserved.add(peerId);return {reserved:true};}
+    if(cmd==='release-start-peer'){assert.ok(!admitted.has(peerId));released.push(peerId);return {released:reserved.delete(peerId),peerId};}
+    if(cmd==='admit'){assert.ok(reserved.has(peerId));admitted.add(peerId);}
+    if(cmd==='confirm-seat')return {confirmed:true,peerId};
+    if(cmd==='activate-seat')return {activated:true,peerId};
+   };
+   manager.retire=async()=>{manager.current=null;return {confirmation:{confirmed:true}};};
+  }
+  players.forEach(install);
+  await host.restartRoom('identity');
+  await until(()=>oldReady.length===1&&admitted.size===size-2,'initial documents');
+  const h=host.engines.current;
+  const seats=Array.from({length:size-1},(_,i)=>({playerid:String(i+1)}));
+  h.status.seats=seats;
+  for(let i=1;i<size-1;i++){
+   const guest=players[i],peerId=peers[i-1],b=guest.engines.current;
+   h.status.clients.push({peerId,id:String(i+1),inited:true});
+   h.status.peerProofs.push({peerId,handshakeOrderInvalid:false,handshakeOrder:'out:opened,in:init,out:init,in:inited'});
+   Object.assign(b.status,{onlineID:String(i+1),seats,peerProofs:[{peerId:guest.coordinator.guestPeer,handshakeOrderInvalid:false,handshakeOrder:'in:opened,out:init,in:init,out:inited'}]});
+   guest.coordinator.status(b,b.status);
+  }
+  await until(()=>players.slice(1,-1).every(g=>g.sessions.isEntered(g.coordinator.guestPeer)),'healthy guests seated');
+  const pending=()=>host.coordinator.snapshot().members.find(m=>m.peerId===target);
+  room.f.timers.fire(30000);assert.equal(pending().slow,true);
+  room.f.timers.fire(30000);await until(()=>last.coordinator.round.failed,'timeout reached guest');
+  assert.equal(pending().phase,'paused');
+  const args={peerId:target,operationId:host.coordinator.round.operationId,seatAttempt:pending().retryAttempt};
+  await assert.rejects(host.dispatch({action:'retry_peer',args:{...args,operationId:'stale'}}));
+  await host.dispatch({action:'retry_peer',args});
+  await assert.rejects(host.dispatch({action:'retry_peer',args}));
+  await until(()=>oldReady.length===2,'second guest document');
+  lastSend(...oldReady[0]);await drain();
+  assert.equal(pending().phase,'accepted');
+  assert.equal(last.engines.current.scope.documentGeneration,2);
+  host.sessions.getOwner(target).stopTransport('transport-failed');
+  await until(()=>!pending(),'disconnected reserved seat released');
+  assert.deepEqual(released,[target]);
+  assert.equal(host.engines.current,h);
+  assert.equal(host.coordinator.round.failed,false);
+  assert.equal(host.lastLinkFault.kind,'p2p');
+  assert.equal(host.sessions.resourceSnapshot().entered,size-2);
+  owners.forEach((owner,i)=>assert.equal(host.sessions.getOwner(peers[i]),owner));
+ }finally{await room.close();}
 }]);
 await runCases(cases);

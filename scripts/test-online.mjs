@@ -248,7 +248,6 @@ export default { name: "standard", character: characters, translate: translates 
   const bridgeSrc = readFileSync(join(repoRoot, 'online-kernel', 'src', 'bridge.js'), 'utf8')
   ok(sigSrc.includes('nnkSignal = true'), '信令层失败统一打标(nnkSignal)')
 
-  ok(bridgeSrc.includes('var backlog = []') && bridgeSrc.includes('backlog = batch'), '桥事件有重发缓冲(送达确认前不丢)')
   for (const check of await runBridgeSerializationChecks()) ok(check.ok, check.name)
 
 
@@ -270,7 +269,6 @@ export default { name: "standard", character: characters, translate: translates 
   ok(cpSrc.includes('extKind(ext[0], ext[4])'), '透视分类与闸1 同一口径(对象特征优先)')
   ok(indexSrc.includes('仅接受本机发起的请求'), '非浏览器请求叠回环来源判定(0.0.0.0 绑定下的旁路已堵)')
   ok(indexSrc.includes('请求体过大'), '请求体大小上限(防 JSON.parse 阻塞)')
-  ok(clientSrc.includes('newest > autoPopped'), '自动弹码只在出现更新行号时(不再覆盖手动「🔎 再看」)')
   ok(rtcSrc.includes('virtualIps: virtualIps'), 'rtc 导出 virtualIps(工坊状态行数据源)')
   ok(bridgeSrc.includes('virtualIps: (function()'), '内核心跳 cfg 带虚拟网卡检测结果')
   ok(clientSrc.includes('直连地址已就绪:') && clientSrc.includes('virtualIps.join'), '面板显示直连地址就绪状态(虚拟网卡 IPv4 + 公网 IPv6;用户看得见,不再是隐形功能)')
@@ -278,7 +276,19 @@ export default { name: "standard", character: characters, translate: translates 
   // ── 载入期间的连接判活与断线处理 ──
   ok(rtcSrc.includes('lastBuffered'), '心跳判死识别传输层 ACK 推进(对端主线程忙时不再误杀)')
   ok(rtcSrc.includes('peerTraffic') && rtcSrc.includes('_lastIn'), '心跳判死第三路证据:主通道来包(对端开局狂发数据、心跳定时器饿死不误杀)')
-  ok(rtcSrc.includes('> 20000'), '心跳判死阈值 20 秒(对端静默加载留余量)')
+  {
+    let time = 1000, tick, ended = 0
+    Object.assign(rtcSandbox, { Date: { now: () => time }, setInterval(fn) { tick = fn; return 1 }, clearInterval() {} })
+    rtc.startPing({ readyState: 'open', send() {} }, () => ended++, () => 0, () => 'disconnected')
+    tick()
+    time += 20000
+    tick()
+    ok(ended === 0, '未启用原座位自动恢复时，持续断开 20 秒仍保留连接')
+    time += 2500
+    tick()
+    ok(ended === 1, '超过普通连接等待期且仍无流量，才结束失效的通道')
+    delete rtcSandbox.Date
+  }
   ok(!guestSrc.includes('session.fake._nocallback'), '断线善后不再抑制引擎重载(引擎 1.11.6 的原生 reinit 路径 parsedResult 爆栈,已弃用)')
 
 
@@ -297,8 +307,18 @@ export default { name: "standard", character: characters, translate: translates 
 
   /* ── 慢网/主线程卡顿下的超时窗口与恢复路径── */
 
-  ok(rtcSrc.includes('setTimeout(finish, 8000)') && !rtcSrc.includes('setTimeout(finish, 4000)'),
-    'ICE 候选收集兜底 4→8 秒(非 trickle 一次性交换,早切会永久丢 srflx)')
+  for (const [urls, expected] of [['stun:example.org', 8000], [['turns:example.org:5349'], 12000]]) {
+    let timer, delay, changed
+    Object.assign(rtcSandbox, { setTimeout(fn, ms) { timer = fn; delay = ms; return 1 }, clearTimeout() { timer = null } })
+    const pc = { iceGatheringState: 'gathering', getConfiguration: () => ({ iceServers: [{ urls }] }),
+      addEventListener(_, fn) { changed = fn }, removeEventListener() { changed = null } }
+    const waiting = rtc.waitGather(pc)
+    ok(delay === expected, 'ICE 候选收集上限为 ' + expected + ' 毫秒')
+    pc.iceGatheringState = 'complete'
+    changed()
+    await waiting
+    ok(!timer && !changed, 'ICE 集齐后提前结束并清理监听')
+  }
   ok(txSrc.includes('var STALL_TIMEOUT = 45000') && txSrc.includes('对端消费过慢或已无响应'),
     '补传背压超时 20→45 秒且文案不再误报"卡死"')
   ok(txSrc.includes('请让房主把游戏目录 extension/<扩展名> 整个文件夹拷给你') || txSrc.includes('可以请房主把游戏目录 extension/<扩展名> 整个文件夹拷给你'),
@@ -321,8 +341,8 @@ export default { name: "standard", character: characters, translate: translates 
 
 
   /* 连接失效判定查询传输层状态,避免主线程忙时只凭 JS 心跳误判。*/
-  ok(rtcSrc.includes('function startPing(channel, onDead, peerTraffic, pcState)'),
-    'startPing 增加传输层判活参数(pc.connectionState)')
+  ok(typeof rtc.startPing === 'function' && rtc.startPing.length >= 4,
+    'startPing 支持传输层判活参数(pc.connectionState)')
   ok(rtcSrc.includes('st === "connected"') && rtcSrc.includes('disconnectedSince'),
     'JS 静默时:connected 继续等、disconnected 给恢复期、failed/closed 才判死')
 
@@ -346,9 +366,14 @@ export default { name: "standard", character: characters, translate: translates 
   ok(rtcSrc.includes('这看起来是 6 位房号') && rtcSrc.includes('可能被聊天软件截断'),
     '码解析失败的文案分情况给出路(粘成房号/半截码/不像码)')
   /* 双方均有公网 IPv6 时，候选地址支持直接连接。 */
-  ok(rtcSrc.includes('function isGlobalV6') && rtcSrc.includes('return /^2[0-9a-f]{0,3}:/'),
-    '公网 IPv6 地址随信令带给对方(校园网/教育网两端都有 v6 时直连,不用打洞)')
-  ok(rtcSrc.includes('SDP candidate 行里的 IPv6 不带方括号'), '注入的 IPv6 候选行按 SDP 规矩写裸地址(行为在探针里验)')
+  const v6 = rtc.virtualIpsFrom({ WiFi: ['2408::1', '3001:2::3', '2::2', 'fe80::1', '::1'].map(address => ({family: 6, address})) }, [])
+  rtcSandbox.window.__nnk__.modules.config.get = () => v6
+  const v6Hosts = rtc.directHosts(pcStub)
+  ok(v6.join() === '[2408::1],[3001:2::3]' && v6Hosts.includes('[2408::1]:1111') && v6Hosts.includes('[3001:2::3]:2222'),
+    '仅将全球单播 IPv6 候选与被 mDNS 隐去的主机端口配对')
+  addCalls.length = 0
+  ok(rtc.addInjected(fakePc, v6Hosts) === 4 && addCalls.every(line => !line.includes('[')) &&
+    addCalls.some(line => line.includes(' 2408::1 1111 typ host')), '注入的 IPv6 候选行按 SDP 格式写裸地址')
 
 
   console.log(`\n全部通过:${passed} 项`)

@@ -16,12 +16,15 @@ async function isolated(fn){
  const pair=async(host,guest)=>{
   await host.runtime.createInternetRoom('single','invite');
   const invitation=host.bridge.events.findLast(e=>e.type==='invite_ready').data;
+  assert.ok(host.bridge.phases.at(-1).data.invites.some(row=>row.id===invitation.id&&row.status==='pending'));
   await guest.runtime.joinByInvite(invitation.code);
-  const answer=guest.bridge.events.findLast(e=>e.type==='answer_ready').data.code;
+  const {code:answer,answerId}=guest.bridge.events.findLast(e=>e.type==='answer_ready').data;
+  guest.runtime.update();assert.ok(answerId);assert.equal(guest.bridge.phases.at(-1).data.answerId,answerId);
   await host.runtime.acceptAnswer(invitation.id,answer);
   await until(()=>host.runtime.sessions.snapshot().length===1&&guest.runtime.sessions.snapshot().length===1,'both actual fixture registries adopted');
   await until(()=>guest.runtime.coordinator.remoteLobby?.selfPeerId,'validated lobby projection');await drain();
   host.runtime.update();guest.runtime.update();
+  assert.equal(guest.bridge.phases.at(-1).data.answerId,null);
  };
  try{return await fn({f,make,pair,discoveryCalls:()=>discoveryCalls,allowDiscovery:()=>discoveryFails=false});}
  finally{

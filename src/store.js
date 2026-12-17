@@ -48,9 +48,17 @@ export async function withJsonFileLock(file, operation, { timeoutMs = 30000 } = 
   let handle
   try {
     const deadline = Date.now() + timeoutMs
+    let retries = 0
     for (;;) {
       try { handle = await open(lockFile, 'wx'); break }
       catch (error) {
+        // Windows 上锁文件正被另一进程移除时，独占创建可能短暂返回 EPERM。
+        // 仅重试创建，不删除已有锁。持续拒绝访问时保留原始错误。
+        if (process.platform === 'win32' && error.code === 'EPERM' && retries < 3 && Date.now() < deadline) {
+          retries++
+          await delay(20)
+          continue
+        }
         if (error.code !== 'EEXIST') throw error
         // 不抢占旧锁：慢操作或暂停进程仍可能持锁，超时应报错而不是并发覆盖。
         if (Date.now() >= deadline) throw Object.assign(new Error(`状态文件正在使用，锁等待超时: ${lockFile}`), { code: 'NNK_STORE_LOCK_TIMEOUT' })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
-import {saveTransferLimit,validTransferLimit} from '../online-kernel/keepalive/transfer-limit-config.js';
+import {saveTransferLimit,savePlayerIdentity,validTransferLimit} from '../online-kernel/keepalive/transfer-limit-config.js';
 import {CarrierRuntime} from '../online-kernel/keepalive/carrier-runtime.js';
 import {createEngineOperationPort} from '../online-kernel/keepalive/engine-operation-port.js';
 const require=createRequire(import.meta.url),core=require('../online-kernel/lib/batch-files.cjs');
@@ -27,6 +27,45 @@ function runtimeFixture({busy=false,nativeTransfer={available:true},useDB=false}
 }
 const manifest=total=>({extensions:[{name:'Test',files:[{path:'extension.js',size:total,sha256:'a'.repeat(64)}]}]});
 let count=0;async function test(name,run){await run();count++;console.log('  ✓ '+name);}
+await test('lobby identity writes and verifies both fields and connect-mode copies in a single database commit',async()=>{
+ const db=database();
+ await savePlayerIdentity({profile:profile(true),indexedDB:db.indexedDB,name:'玩家',avatar:'liubei',hasCharacter:id=>id==='liubei'});
+ assert.deepEqual(db.transactions,['readwrite','readonly']);
+ assert.deepEqual(Object.fromEntries(db.writes.map(({key,value})=>[key,value])),{
+  nnk_onlineName:'玩家',nnk_onlineAvatar:'liubei',connect_nickname:'玩家',connect_nickname_mode_config_connect:'玩家',
+  nnk_identityStamped:'玩家',connect_avatar:'liubei',connect_avatar_mode_config_connect:'liubei',nnk_avatarStamped:'liubei'
+ });
+ assert.equal(db.data.get('theme'),'unchanged');
+ assert.equal(db.data.get(KEY),300);
+});
+await test('empty or unchanged identity fields leave native manual choices intact',async()=>{
+ const storage=local(),p=profile(false);
+ p.identity.name='游戏里改的';p.identity.avatar='liubei';p.config.onlineAvatar='caocao';
+ const original=JSON.parse(storage.getItem(configKey));
+ for(const [name,avatar] of [['Guest','caocao'],['','']]){
+  const saved=await savePlayerIdentity({profile:p,name,avatar,storage,hasCharacter:()=>true});
+  assert.deepEqual(saved.identity,p.identity);
+  assert.deepEqual(JSON.parse(storage.getItem(configKey)),{...original,nnk_onlineName:name,nnk_onlineAvatar:avatar});
+ }
+});
+await test('local-storage game entry verifies changes before exposing them in memory',async()=>{
+ const storage=local(),events=[],config={connect_nickname:'Guest',connect_avatar:'caocao'};
+ const nnk={env:{lib:{config,configprefix:prefix},get:{connectNickname:()=>config.connect_nickname}},modules:{
+  config:{defaults:{onlineName:'',onlineAvatar:''},get:key=>config['nnk_'+key]||''},compat:{applyIdentity(){},hasCharacter:id=>id==='liubei'}
+ }};
+ const port=createEngineOperationPort(nnk,{isCurrent:()=>true,onEvent:(name,data)=>events.push({name,data})});
+ try{
+  await withLocal(storage,async()=>{
+   await port.execute('set_identity',{name:'新昵称',avatar:'liubei'});
+   assert.equal(config.connect_nickname,'新昵称');
+   assert.equal(config.mode_config.connect.connect_avatar,'liubei');
+   assert.equal(events[0].name,'identity_applied');
+   storage.setItem=()=>{};
+   await assert.rejects(port.execute('set_identity',{name:'不应生效',avatar:''}),/读回不一致/);
+   assert.equal(config.connect_nickname,'新昵称');assert.equal(events.length,1);
+  });
+ }finally{port.dispose();}
+});
 for(const value of [1,300,1024])await test('local persistence saves and reads back exact numeric capacity '+value,async()=>{
  const storage=local(),result=await saveTransferLimit({profile:profile(false),value,storage}),config=JSON.parse(storage.records.get(configKey));assert.deepEqual(result,{saved:true,value,storage:'localstorage'});assert.equal(config[KEY],value);assert.deepEqual(config.extensions,['Existing']);assert.equal(config.extension_Existing_enable,false);assert.equal(config.theme,'unchanged');assert.equal(Object.hasOwn(config,'extension_联机助手_transferLimitMB'),false);assert.equal(storage.writes,1);
 });

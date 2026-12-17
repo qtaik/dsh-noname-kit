@@ -36,7 +36,9 @@ export class EngineBindingManager {
       if(!Number.isSafeInteger(value?.windowId)||value.windowId<1||value.closeCapability?.operationId!==operation.operationId||value.closeCapability?.operationGeneration!==operation.operationGeneration)throw Error('原生创建回执未匹配当前操作');
       b.windowId=value.windowId;b.closeCapability=Object.freeze({...value.closeCapability});this.assert(b);
       for(const item of this.pendingPorts.splice(0)){if(item.binding===b)await this.acceptPort(item.event,item.detail);else for(const port of item.event.ports||[])port.close();}
-      await this.wait(b,()=>b.port&&b.status?.environmentProofReady,'新引擎完整启动',20000);b.readyAt=Date.now();return b;
+      // 已协商单人恢复的首次载入可容纳慢扩展。原生窗口仍须在原期限内完成身份绑定。
+      const readyMs=operation.role==='guest'&&lease.seatAttempt&&!lease.continuationPeers?45000:20000;
+      await this.wait(b,()=>b.port&&b.status?.environmentProofReady,'新引擎完整启动',readyMs);b.readyAt=Date.now();return b;
     }catch(error){this.fail(b,error);throw error;}
   }
   async acceptPort(event,detail){

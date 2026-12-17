@@ -15,25 +15,149 @@
 	var stopped = false, epoch = 0, controller = null, configControllers = new Set(), initializing = false, commandOverride = null, ordinaryOperations = null;
 	var confirmedTransferLimitMB = nnk.modules.config && nnk.modules.config.get("transferLimitMB");
 	var confirmedAutoTransfer = nnk.modules.config && nnk.modules.config.get("autoTransfer");
+	// saveConfig 先变更内存，再异步落盘。只有读回成功的标识才能用于工坊同步确认。
+	var confirmedName = nnk.modules.config && nnk.modules.config.get("onlineName");
+	var confirmedAvatar = nnk.modules.config && nnk.modules.config.get("onlineAvatar");
 	var commandQueue = [], commandRunner = null, maxPendingCommands = 64, bindingGeneration = 0, configReadSequence = 0, acceptedConfigRead = 0;
 	var polling = false;   /* 串行化:0.7 秒一拍比一次请求快时,不让两轮并发 */
 	var state = { phase: "idle", ts: Date.now() };
 
+	// 回执在后续心跳中重复上报，丢失 HTTP 应答不会让同一指令再次执行。
+	var clientId, receipts = new Map();
+	function resetDelivery() {
+		clientId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : null;
+		receipts.clear();
+	}
+	function receiveCommand(cmd, binding, currentEpoch, generation, handoff) {
+		if (stopped || currentEpoch !== epoch || generation !== bindingGeneration) return;
+		var d = cmd && cmd.delivery;
+		if (!d) return enqueueCommand(cmd, binding, currentEpoch, generation);
+		if (handoff && (!sameBinding(binding, nnk.networkProfile && nnk.networkProfile.bridge) ||
+			["create_room", "join_room", "join_invite"].indexOf(cmd.action) < 0)) {
+			emit("error", { message: "游戏入口的绑定已变化，请核实当前连接后重新操作。" });
+			return;
+		}
+		if (!binding || !clientId || (!handoff && d.client !== clientId) || typeof d.key !== "string" ||
+			!Number.isSafeInteger(d.expires) || receipts.has(d.key)) return;
+		var now = Date.now();
+		receipts.forEach(function(value, key) {
+			if (value.until < now && value.status !== "received") receipts.delete(key);
+		});
+		if (receipts.size >= 128) return;
+		var receipt = { key: d.key, status: "received", handoff: !!handoff, until: d.expires + 10000 };
+		receipts.set(d.key, receipt);
+		if (d.expires <= now) { receipt.status = "expired"; return; }
+		enqueueCommand(cmd, binding, currentEpoch, generation, receipt);
+	}
+	function currentRoomScope() {
+		var room = state && state.transferScope;
+		return room ? JSON.stringify([room.carrierSessionId, room.partyEpoch]) : null;
+	}
+	function deliverySnapshot() {
+		return { client: clientId, receipts: Array.from(receipts.values(), function(r) {
+			return { key: r.key, status: r.status, handoff: r.handoff };
+		}) };
+	}
+
 	function confirmConfig(type, data) {
+		if (type === "identity_applied") {
+			confirmedName = nnk.modules.config.get("onlineName");
+			confirmedAvatar = nnk.modules.config.get("onlineAvatar");
+		}
 		if (type === "config_applied" && data && data.key === "transferLimitMB" && Number.isSafeInteger(data.value) && data.value >= 1 && data.value <= 1024) confirmedTransferLimitMB = data.value;
 		if (type === "config_applied" && data && data.key === "autoTransfer" && typeof data.value === "boolean") confirmedAutoTransfer = data.value;
 	}
 
+	// 本地接收端按 UTF-8 字节数限制整个请求。事件在入队时固定，重试时沿用同一序号和内容。
+	var bodyLimit = 1024 * 1024, encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+	var lostEvents = false, limitedState = false;
+	function bytes(text) {
+		return encoder ? encoder.encode(text).byteLength : encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, ".").length;
+	}
+	function packet(type, data) {
+		var json = JSON.stringify({ seq: ++seq, type: type, data: data || null, ts: Date.now() });
+		return { type: type, json: json, bytes: bytes(json) };
+	}
+	function bounded(queue) {
+		var size = queue.reduce(function(total, item) { return total + item.bytes; }, 0);
+		while (queue.length > 256 || size > 4 * bodyLimit) {
+			// 断开过久时优先保留邀请码、应答及最新房间状态。
+			var index = queue.findIndex(function(item) {
+				return !item.notice && ["invite_ready", "answer_ready", "room_members", "cancelled"].indexOf(item.type) < 0;
+			});
+			size -= queue.splice(Math.max(0, index), 1)[0].bytes;
+			lostEvents = true;
+		}
+		return queue;
+	}
 	function emit(type, data) {
 		confirmConfig(type, data);
-		seq++;
-		events.push({ seq: seq, type: type, data: data || null, ts: Date.now() });
-		if (events.length > 100) {
-			events.splice(0, events.length - 100);
+		var item;
+		try { item = packet(type, data); } catch (error) { lostEvents = true; return; }
+		if (item.bytes >= bodyLimit) { lostEvents = true; return; }
+		if (type === "room_members") events = events.filter(function(ev) { return ev.type !== type; });
+		events.push(item);
+		bounded(events);
+	}
+
+	function heartbeatBatch(payload) {
+		var head, capacity;
+		function prepare() {
+			try {
+				head = JSON.stringify(payload).slice(0, -1) + ',"events":[';
+				capacity = bodyLimit - bytes(head) - 2; // 预留结尾的数组和对象括号
+			} catch (err) { capacity = -1; }
 		}
+		prepare();
+		// 诊断快照过大时先省略诊断，保留入座、文件授权和指令回执。
+		if (capacity < 1024 && payload.state.keepaliveDiagnostics) {
+			delete payload.state.keepaliveDiagnostics;
+			prepare();
+		}
+		if (capacity < 1024) {
+			// 无法完整上报时暂停接收新命令，不把残缺的房间状态当成可操作的大厅。
+			payload.commandCapacity = 0;
+			payload.state = { phase: "error", bridgeLimited: true, transferScope: state.transferScope };
+			delete payload.cfg;
+			prepare();
+			if (capacity < 1024) {
+				delete payload.state.transferScope;
+				prepare();
+			}
+			if (capacity < 1024) throw Error("本机心跳凭据或回执异常");
+			if (!limitedState) emit("error", { message: "无法完整上报本机联机状态，已暂停接收操作。状态恢复后会自动继续。" });
+			limitedState = true;
+		} else limitedState = false;
+		if (events.some(function(ev) { return ev.type === "room_members"; })) {
+			backlog = backlog.filter(function(ev) { return ev.type !== "room_members"; });
+		}
+		backlog = bounded(backlog.concat(events).filter(function(ev) {
+			if (ev.bytes <= capacity) return true;
+			lostEvents = true;
+			return false;
+		}));
+		events = [];
+		if (lostEvents) {
+			if (!backlog.some(function(ev) { return ev.notice; })) {
+				var notice = packet("info", { message: "部分联机动态无法发送或积压过多，已跳过。请以当前房间状态为准。" });
+				notice.notice = true;
+				backlog.push(notice);
+				bounded(backlog);
+			}
+			lostEvents = false;
+		}
+		var rows = [];
+		for (var i = 0; i < backlog.length; i++) {
+			var cost = backlog[i].bytes + (i ? 1 : 0);
+			if (cost > capacity) break;
+			rows.push(backlog[i].json);
+			capacity -= cost;
+		}
+		return { body: head + rows.join(",") + "]}", count: rows.length };
 	}
 
 	function setPhase(phase, extra) {
+		if (phase !== "idle" || extra?.lobbyOpen) nnk.modules.networkCheck?.stop();
 		state = Object.assign({ phase: phase, ts: Date.now() }, extra || {});
 	}
 
@@ -47,8 +171,10 @@
 	function observeBinding(value) {
 		if (!sameBinding(cfg, value)) {
 			bindingGeneration++;
+			nnk.modules.networkCheck?.stop();
+			if (cfg) resetDelivery();
 			/* Already-produced events may follow the same owner to its new local port. */
-			if (cfg && cfg.token !== value.token) { events = []; backlog = []; }
+			if (cfg && cfg.token !== value.token) { events = []; backlog = []; lostEvents = limitedState = false; }
 		}
 		cfg = value;
 	}
@@ -81,6 +207,16 @@
 
 	async function dispatch(cmd, context) {
 		var emit = context.emit, setPhase = context.setPhase;
+		if (cmd.action === "network_check") {
+			if (!nnk.modules.networkCheck) throw Error("当前内核不支持联机前检测");
+			if (cmd.args?.kind !== "stop" && (state.phase !== "idle" || state.lobbyOpen)) throw Error("请在建房或加入房间前检测");
+			return nnk.modules.networkCheck.apply(cmd.args, context.isCurrent);
+		}
+		if (["create_room", "join_room", "join_invite", "invite_refresh", "cancel"].includes(cmd.action)) nnk.modules.networkCheck?.stop();
+		if (cmd.action === "network_settings") {
+			if (!nnk.modules.network) throw Error("当前内核不支持网络设置");
+			return nnk.modules.network.apply(cmd.args, context.isCurrent);
+		}
 		if (commandOverride) return await commandOverride(cmd, context);
 		if (cmd.action === "batch_request") throw Error("请在双方连接的插件房间中重新申请补传。");
 		if (nnk.keepaliveEntry && ["create_room", "join_room", "join_invite"].indexOf(cmd.action) >= 0) return await nnk.keepaliveEntry.beginCarrier(cmd, context);
@@ -145,6 +281,7 @@
 			case "clear_quarantine":
 				if (nnk.modules.compat) {
 					nnk.modules.compat.clearQuarantine();
+					emit("info", { message: "已请求清空隔离名单，请重启游戏后核对扩展加载情况。" });
 				}
 				break;
 			case "set_config": {
@@ -210,10 +347,13 @@
 	}
 
 	/* 命令执行报错时把堆栈前几行带回工坊——引擎/扩展深处的错误只有堆栈能定位 */
-	async function executeSafe(cmd, context) {
+	async function executeSafe(cmd, context, receipt) {
 		try {
-			return await dispatch(cmd, context);
+			var result = await dispatch(cmd, context);
+			if (receipt) receipt.status = "done";
+			return result;
 		} catch (err) {
+			if (receipt) receipt.status = "failed";
 			if (!context.isCurrent()) return;
 			console.error("[联机助手] 命令执行失败:", cmd.action, err);
 			var stack = "";
@@ -221,6 +361,7 @@
 				stack = String(err.stack || "").split("\n").slice(1, 4).join(" ← ").trim();
 			} catch (e2) { /* 取不到就只报消息 */ }
 			var detail = { cmd: cmd.action, message: (err.message || String(err)) + (stack ? "  @" + stack : "") };
+			if (cmd.action === "set_identity") detail.commandId = cmd.id;
 			if (cmd.action === "set_config" && cmd.args && cmd.args.key === "mqttUrl") {
 				detail.key = "mqttUrl";
 				if (typeof cmd.args.requestId === "string" && cmd.args.requestId.length > 0 && cmd.args.requestId.length <= 160 && !/[\x00-\x1f\x7f]/.test(cmd.args.requestId)) detail.requestId = cmd.args.requestId;
@@ -229,10 +370,10 @@
 		}
 	}
 
-	function enqueueCommand(cmd, binding, bridgeEpoch, generation) {
+	function enqueueCommand(cmd, binding, bridgeEpoch, generation, receipt) {
 		if (stopped || bridgeEpoch !== epoch) return Promise.resolve();
 		return new Promise(function(resolve) {
-			commandQueue.push({ command: cmd, binding: binding, epoch: bridgeEpoch, generation: generation === undefined ? bindingGeneration : generation, resolve: resolve });
+			commandQueue.push({ command: cmd, receipt: receipt, binding: binding, epoch: bridgeEpoch, generation: generation === undefined ? bindingGeneration : generation, resolve: resolve });
 			drainCommands();
 		});
 	}
@@ -252,7 +393,12 @@
 						commandQueue.unshift(item); item = null; runner.waiting = true; break;
 					}
 					if (item.binding && !sameBinding(item.binding, verified)) continue;
-					item.resolve(await executeSafe(item.command, captureContext()));
+					if (item.receipt && (item.command.delivery.expires <= Date.now() ||
+						(!item.receipt.handoff && item.command.delivery.scope !== currentRoomScope()))) {
+						item.receipt.status = "expired";
+						continue;
+					}
+					item.resolve(await executeSafe(item.command, captureContext(), item.receipt));
 				} finally { if (item) item.resolve(); runner.active = null; }
 			}
 		})().catch(function(error) {
@@ -278,16 +424,12 @@
 		controller = new AbortController();
 		var requestController = controller;
 		var deadline = setTimeout(function() { requestController.abort(); }, 2500);
-		var batch = backlog.concat(events.splice(0, events.length));
-		backlog = batch;   /* 先记账:这一批没确认送达前都算欠着 */
-		var req;
+		var req, batch;
 		try {
-			req = fetch(cfg.baseUrl + "/online/bridge", {
-				method: "POST",
-				signal: controller.signal,
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
+			var transfer = nnk.modules.carrierTransfer && nnk.modules.carrierTransfer.snapshot();
+			batch = heartbeatBatch({
 					token: cfg.token,
+					delivery: deliverySnapshot(),
 					commandCapacity: Math.max(0, maxPendingCommands - commandQueue.length - (commandRunner ? 1 : 0)),
 					kernel: (function() {
 						var role = "";
@@ -304,13 +446,15 @@
 					 * 事件流,不给 0.7 秒一轮的心跳塞几 KB 的 SDP)。并进 state 下发:
 					 * 工坊读 bridge.state.*,并跟着房间状态一起过期(30 秒宽限) */
 					state: Object.assign({}, state, {
-						batchProposals: nnk.modules.carrierTransfer ? nnk.modules.carrierTransfer.snapshot().proposals : nnk.modules.consent ? nnk.modules.consent.summaries() : [],
-						fileBatches: nnk.modules.carrierTransfer ? nnk.modules.carrierTransfer.snapshot().files : nnk.modules.batch ? nnk.modules.batch.snapshot() : [],
+						batchProposals: transfer ? transfer.proposals : nnk.modules.consent ? nnk.modules.consent.summaries() : [],
+						fileBatches: transfer ? transfer.files : nnk.modules.batch ? nnk.modules.batch.snapshot() : [],
 						batchFilesPaused: nnk.modules.carrierTransfer ? nnk.state.transferPaused === true : !nnk.modules.batch || nnk.modules.batch.paused,
 						invites: (function() {
 							try {
 								var hs = nnk.state.host;
-								return ((hs && hs.invites) || []).map(function(it) {
+								// 当前邀请刚生成时，周期更新的主机快照可能仍是上一张码。
+								var invites = Array.isArray(state.invites) ? state.invites : (hs && hs.invites) || [];
+								return invites.map(function(it) {
 									return { id: it.id, status: it.status, at: it.at, guest: it.guest || "", note: it.note || "" };
 								});
 							} catch (e3) {
@@ -319,6 +463,8 @@
 						})()
 					}),
 					cfg: {
+						network: nnk.modules.network?.view(),
+						networkCheck: nnk.modules.networkCheck?.view(),
 						transferLimitMB: confirmedTransferLimitMB,
 						autoTransfer: confirmedAutoTransfer,
 						unlockUIExtensions: !!nnk.modules.config.get("unlockUIExtensions"),
@@ -342,13 +488,17 @@
 							}
 						})(),
 						/* 人物标识:工坊靠它回填输入框、插件靠它判断要不要离线补发 */
-						onlineName: String(nnk.modules.config.get("onlineName") || ""),
-						onlineAvatar: String(nnk.modules.config.get("onlineAvatar") || ""),
+						onlineName: String(confirmedName || ""),
+						onlineAvatar: String(confirmedAvatar || ""),
 						/* 信令服务器当前生效值(自定义或默认) */
 						mqttUrl: String(nnk.modules.config.get("mqttUrl") || "")
-					},
-					events: batch
-				})
+					}
+			});
+			req = fetch(cfg.baseUrl + "/online/bridge", {
+				method: "POST",
+				signal: controller.signal,
+				headers: { "content-type": "application/json" },
+				body: batch.body
 			});
 		} catch (err) {
 			failures++;   /* fetch 同步抛错(地址非法等):下一轮照常重试 */
@@ -368,9 +518,9 @@
 			/* 旧端口的延迟应答不能在用户更换绑定后继续下发命令。 */
 			await readBridgeConfig();
 			if (stopped || capturedEpoch !== epoch) return;
-			if (generation === bindingGeneration) backlog = [];   /* 收到送达确认后清空本次发送的事件积压。 */
+			if (generation === bindingGeneration) backlog.splice(0, batch.count);
 			var cmds = body && Array.isArray(body.commands) ? body.commands : [];
-			for (var i = 0; i < cmds.length; i++) enqueueCommand(cmds[i], binding, capturedEpoch, generation);
+			for (var i = 0; i < cmds.length; i++) receiveCommand(cmds[i], binding, capturedEpoch, generation, false);
 		}).catch(function(err) {
 			if (stopped || capturedEpoch !== epoch) return;
 			failures++;
@@ -389,6 +539,7 @@
 		init: async function(options) {
 			if (timer || cfg || initializing) throw Error("同一窗口桥已启动");
 			initializing = true;
+			resetDelivery();
 			stopped = false; var initEpoch = ++epoch; commandOverride = options && options.dispatch || null;
 			var c = await readBridgeConfig();
 			initializing = false;
@@ -400,7 +551,7 @@
 				console.log("[联机助手] 等待有效桥配置，可在工坊绑定到当前 DSH");
 			}
 			var pending = options && options.pendingCommands || [];
-			for (var i = 0; i < pending.length; i++) enqueueCommand(pending[i], c, initEpoch);
+			for (var i = 0; i < pending.length; i++) receiveCommand(pending[i], c, initEpoch, bindingGeneration, true);
 			poll();
 			timer = setInterval(poll, c && c.intervalMs || 700);
 		},
@@ -415,6 +566,7 @@
 			}
 		},
 		stop: function(reason) {
+			nnk.modules.networkCheck?.stop();
 			stopped = true; epoch++; polling = false; if (timer) clearInterval(timer); timer = null;
 			if (controller) controller.abort(reason); controller = null; cfg = null; commandOverride = null;
 			configControllers.forEach(function(pending) { pending.abort(reason); }); configControllers.clear();

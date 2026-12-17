@@ -77,11 +77,16 @@
 
 	function pcConfig() {
 		var stun = nnk.modules.config.get("stunServers") || [];
-		return { iceServers: stun.map(function(u) { return { urls: u }; }) };
+		// Let ICE gather against the configured STUN destinations together. Keep user overrides.
+		var servers = Array.from(new Set(Array.isArray(stun) ? stun : [])).map(function(u) { return { urls: u }; });
+		var relay = nnk.modules.network?.iceServer();
+		if (relay) servers.push(relay);
+		return { iceServers: servers, iceCandidatePoolSize: !relay && servers.length ? 1 : 0 };
 	}
 
 	/* 专用 nnk-ping 通道每 2.5 秒发送心跳；结合心跳来包、发送缓冲推进和主通道来包判断活跃度。网络连接状态用于区分主线程繁忙与真实断连；主动关闭前先 stop。 */
-	function startPing(channel, onDead, peerTraffic, pcState) {
+	function startPing(channel, onDead, peerTraffic, pcState, onSample, canResume) {
+		var sequence = 0, sent = new Map(), echoes = false;
 		var stopped = false;
 		var lastSeen = Date.now();
 		var lastBuffered = null;
@@ -92,6 +97,7 @@
 				return;
 			}
 			stopped = true;
+			sent.clear();
 			channel.onmessage = channel.onclose = null;
 			if (timer) {
 				clearInterval(timer);
@@ -132,13 +138,15 @@
 				try { trafficAt = peerTraffic() || 0; } catch (eT) { trafficAt = 0; }
 			}
 			/* JS 流量静默时继续检查 Chromium 维护的 connectionState；SCTP ACK 与 STUN 不依赖对端渲染线程，避免将选将或高延迟期间的忙碌判断为断线。 */
-			if (Date.now() - Math.max(lastSeen, trafficAt) > 20000) {
+			// Give a seated peer more time to negotiate a replacement before the game's own turn timer expires.
+			var grace = st === "disconnected" && canResume?.() ? 12500 : 20000;
+			if (Date.now() - Math.max(lastSeen, trafficAt) > grace) {
 				if (st === "connected" || st === "new" || st === "connecting") {
 					lastSeen = Date.now();   /* 传输层说链路活着:重置计时继续等(对端只是忙) */
 					disconnectedSince = 0;
 				} else if (st === "disconnected") {
 					/* ICE 抖动会自愈,先给一段恢复期;持续断开才当死 */
-					if (Date.now() - disconnectedSince > 20000) {
+					if (Date.now() - disconnectedSince > grace) {
 						stop(true);
 						return;
 					}
@@ -148,9 +156,36 @@
 					return;
 				}
 			}
-			try { channel.send("p"); } catch (e2) { /* 下一拍再判 */ }
+			try {
+				if (!onSample) channel.send("p");
+				else {
+					// Old peers send plain "p". Only count missed replies after proving echo support.
+					var now = Date.now();
+					sent.forEach(function (at, key) {
+						if (now - at < 10000) return;
+						sent.delete(key);
+						if (echoes) onSample(null);
+					});
+					if (sent.size >= 12 || buf > 65536) return;
+					var id = String(++sequence);
+					sent.set(id, Date.now());
+					channel.send("p:" + id);
+				}
+			} catch (e2) { /* 下一拍再判 */ }
 		}, 2500);
-		channel.onmessage = function() { lastSeen = Date.now(); };
+		channel.onmessage = function(event) {
+			lastSeen = Date.now();
+			var value = event?.data;
+			if (stopped || typeof value !== "string" || !/^[pr]:[0-9]{1,12}$/.test(value)) return;
+			var id = value.slice(2);
+			if (value[0] === "p") {
+				try { channel.send("r:" + id); } catch {}
+			} else if (onSample && sent.has(id)) {
+				echoes = true;
+				onSample(lastSeen - sent.get(id));
+				sent.delete(id);
+			}
+		};
 		channel.onclose = function() { stop(true); };
 		return { stop: function() { stop(false); } };
 	}
@@ -189,8 +224,14 @@
 			if (signal && signal.aborted) { abort(); return; }
 			pc.addEventListener("icegatheringstatechange", changed);
 			if (signal) signal.addEventListener("abort", abort, { once: true });
-			/* 非 trickle 模式最多等待 8 秒收集候选，再一次性交换 SDP；候选提前集齐时立即继续。 */
-			timer = setTimeout(finish, 8000);
+			// Give an opted-in TURN server the same allocation window as the settings probe.
+			var relay = false;
+			try {
+				relay = pc.getConfiguration?.().iceServers.some(function (s) {
+					return [].concat(s.urls).some(function (url) { return /^turns?:/i.test(url); });
+				});
+			} catch {}
+			timer = setTimeout(finish, relay ? 12000 : 8000);
 		});
 	}
 
@@ -361,26 +402,28 @@
 		this._downHooks.push(fn);
 	};
 
-	/* 虚拟网卡直连：将真实虚拟网卡 IP 与本机 ICE 端口作为附加候选随信令发送，避免依赖跨网段 mDNS 组播；没有虚拟网卡时不添加候选。 */
-	var VIRTUAL_NIC_RE = /radmin|zerotier|hamachi|tailscale|vpn|虚拟|tap|tun|wireguard/i;
-	/* 公网 IPv6(2000::/3)也注入:校园网/教育网普遍给每台机器公网 v6,两端都有时
-	 * **不需要打洞**(没有 NAT)就能直连——而浏览器自己的 v6 候选被打码成 .local,
-	 * 对面解析不了,这条路白扔。v6 用 [地址]:端口 的形态(解析无歧义)。
-	 * 只认全局单播;链路本地(fe80::)没 zone 连不上、其它特殊段一律跳过 */
+	// 虚拟组网和公网 IPv6 只提供额外的 ICE 候选，实际可达性由通道握手确认。
+	var VIRTUAL_NIC_RE = /easytier|easy[ _-]tier|^et[_-]|radmin|zerotier|hamachi|tailscale|vpn|虚拟|tap|tun|wireguard/i;
 	function isGlobalV6(addr) {
-		var ip = String(addr || "").split("%")[0].toLowerCase();
-		if (ip.indexOf(":") < 0) {
-			return false;
-		}
-		return /^2[0-9a-f]{0,3}:/.test(ip) || /^3[0-9a-f]{0,3}:/.test(ip);
+		if (!/^[23][\da-f]{3}:[\da-f:]{2,34}$/i.test(addr)) return false;
+		var sides = addr.split("::");
+		var parts = sides.flatMap(function (side) { return side ? side.split(":") : []; });
+		return parts.every(function (s) { return /^[\da-f]{1,4}$/i.test(s); }) &&
+			(sides.length === 1 && parts.length === 8 || sides.length === 2 && parts.length < 8);
 	}
-	/* 纯函数(也供单测):从 networkInterfaces() 的形态里挑「值得随信令带给对方的
-	 * 直连地址」= 虚拟网卡 IPv4(Radmin/Hamachi 段)+ 任何网卡上的公网 IPv6 */
+	function isUsableV4(ip) {
+		var parts = ip.split(".");
+		return parts.length === 4 && parts.every(function (s) { return /^(0|[1-9]\d{0,2})$/.test(s) && +s < 256; }) &&
+			+parts[0] > 0 && +parts[0] < 224 && +parts[0] !== 127 && !ip.startsWith("169.254.");
+	}
 	function virtualIpsFrom(ifaces, extra) {
 		var out = [];
 		var seen = {};
 		function push(ip) {
-			if (ip && ip !== "127.0.0.1" && !seen[ip]) {
+			if (typeof ip !== "string") return;
+			if (isGlobalV6(ip)) ip = "[" + ip + "]";
+			if (!isUsableV4(ip) && !(ip[0] === "[" && ip.endsWith("]") && isGlobalV6(ip.slice(1, -1)))) return;
+			if (!seen[ip]) {
 				seen[ip] = true;
 				out.push(ip);
 			}
@@ -399,7 +442,7 @@
 					if (isVirtual || /^(25|26)\./.test(a.address)) {
 						push(a.address);
 					}
-				} else if (isV6 && isGlobalV6(a.address)) {
+				} else if (isV6 && isGlobalV6(String(a.address).split("%")[0])) {
 					push("[" + String(a.address).split("%")[0] + "]");
 				}
 			}
@@ -408,10 +451,9 @@
 		return out;
 	}
 	var virtualIpsCache = { at: 0, list: null };
-	function virtualIps() {
-		/* 5 秒缓存:桥心跳 0.7 秒一拍,别每拍都枚举网卡;接/断 Radmin 后
-		 * 地址变化最多 5 秒内被发现 */
-		if (virtualIpsCache.list && Date.now() - virtualIpsCache.at < 5000) {
+	function virtualIps(refresh) {
+		// 心跳复用最近的枚举结果。手动检测和建立新连接时立即读取刚切换的网卡。
+		if (!refresh && virtualIpsCache.list && Date.now() - virtualIpsCache.at < 5000) {
 			return virtualIpsCache.list;
 		}
 		var ifaces = null;
@@ -428,42 +470,40 @@
 		virtualIpsCache = { at: Date.now(), list: out };
 		return out;
 	}
-	/* 纯函数(也供单测):本地 SDP 里**所有** host 候选的端口(去重)。
-	 * Chromium 给每张网卡各绑一个 ICE socket(端口互不相同),而地址全被
-	 * mDNS 打码成 .local——配虚拟 IP 必须把每个端口都试一遍:只取第一个
-	 * 会打到别的网卡的 socket 上被丢弃(双网卡机器=以太网在前,必失效) */
-	function hostPortsFromSdp(sdp) {
-		var re = /candidate:\S+ \d+ udp \d+ \S+ (\d+) typ host/g;
-		var out = [];
-		var m;
+	// 地址已出现在 SDP 时 ICE 会直接使用它。仅给被 mDNS 隐去的 UDP 端口补地址。
+	function hostPortsFromSdp(sdp, maskedOnly) {
+		var re = /candidate:\S+\s+\d+\s+udp\s+\d+\s+(\S+)\s+(\d+)\s+typ host\b/gi;
+		var ports = new Set(), m;
 		while ((m = re.exec(String(sdp || "")))) {
-			if (out.indexOf(m[1]) < 0) {
-				out.push(m[1]);
+			if (maskedOnly && !/\.local\.?$/i.test(m[1])) continue;
+			if (+m[2] > 0 && +m[2] <= 65535) ports.add(m[2]);
+		}
+		return Array.from(ports);
+	}
+	function directHosts(pc, refresh = true) {
+		var ports = hostPortsFromSdp(pc.localDescription?.sdp, true);
+		if (!ports.length) return [];
+		var ips = virtualIps(refresh), v6 = ips.filter(ip => ip[0] === "["), v4 = ips.filter(ip => ip[0] !== "[");
+		// 交替尝试不同端口和网卡，防止同一网卡占满全部候选。
+		var out = [];
+		for (var round = 0; round < Math.max(v6.length, v4.length); round++) {
+			for (var i = 0; i < ports.length; i++) {
+				for (var family of [v6, v4]) {
+					if (round >= family.length) continue;
+					out.push(family[(i + round) % family.length] + ":" + ports[i]);
+					if (out.length === 12) return out;
+				}
 			}
 		}
 		return out;
 	}
-	/* 将本机地址与 SDP 的主机候选端口配对，最多发送 12 条。 */
-	function directHosts(pc) {
-		try {
-			var ports = hostPortsFromSdp(pc.localDescription && pc.localDescription.sdp);
-			var ips = virtualIps();
-			var out = [];
-			/* 先遍历端口，使每个地址都有机会进入候选上限。 */
-			ports.forEach(function(port) {
-				ips.forEach(function(ip) {
-					out.push(ip + ":" + port);
-				});
-			});
-			return out.slice(0, 12);
-		} catch (e) {
-			return [];
-		}
-	}
 	/* 设置远端 SDP 后，至多尝试注入 12 条直连候选。单条无效时继续处理其余条目。 */
 	function addInjected(pc, hosts) {
 		var n = 0;
-		(hosts || []).slice(0, 12).forEach(function(h) {
+		if (!Array.isArray(hosts)) return 0;
+		var mid = /^a=mid:([^\s]+)/m.exec(pc.remoteDescription?.sdp || "")?.[1] || "0";
+		hosts.slice(0, 12).forEach(function(h) {
+			if (typeof h !== "string" || h.length > 64) return;
 			/* 两种形态:IPv4「1.2.3.4:5678」与 IPv6「[2001:db8::1]:5678」 */
 			var str = String(h);
 			var ip = "";
@@ -471,13 +511,13 @@
 			var m6 = /^\[([0-9A-Fa-f:]+)\]:(\d+)$/.exec(str);
 			if (m6) {
 				/* 只接收 2xxx/3xxx 开头的公网 IPv6；与发送侧一样跳过回环、链路本地和 ULA 地址。 */
-				if (/^[23][0-9a-fA-F]{0,3}:/.test(m6[1])) {
+				if (isGlobalV6(m6[1])) {
 					ip = "[" + m6[1] + "]";
 					port = m6[2];
 				}
 			} else {
 				var sp = str.split(":");
-				if (sp.length === 2 && /^[0-9A-Fa-f.]+$/.test(sp[0]) && /^\d+$/.test(sp[1])) {
+				if (sp.length === 2 && isUsableV4(sp[0]) && /^\d+$/.test(sp[1])) {
 					ip = sp[0];
 					port = sp[1];
 				}
@@ -490,7 +530,7 @@
 				var p = pc.addIceCandidate({
 					/* SDP candidate 行里的 IPv6 不带方括号(裸地址,冒号分隔) */
 					candidate: "candidate:1 1 udp 1 " + ip.replace(/^\[|\]$/g, "") + " " + port + " typ host",
-					sdpMid: "0",
+					sdpMid: mid,
 					sdpMLineIndex: 0
 				});
 				if (p && p.catch) {
@@ -502,83 +542,78 @@
 		return n;
 	}
 
-	/* 每 5 秒读取 selectedCandidatePair，获取对端候选类型与 RTT；观测结果在 15 秒内有效，断连时不展示陈旧值。 */
-	var lastLink = null;
-	var linkWatchTimer = null;
-	var linkWatchedPc = null;
-	var LINK_KIND = { host: "direct", srflx: "p2p", prflx: "p2p", relay: "relay" };
+	// A selected candidate pair belongs to one PC. Never combine observations from different players.
+	var monitors = new Map();
+	function selectedPath(stats) {
+		var selected = null, candidates = [];
+		stats.forEach(function (row) {
+			if (row.type === "transport" && row.selectedCandidatePairId) selected = stats.get(row.selectedCandidatePairId);
+			if (row.type === "candidate-pair" && row.state === "succeeded") candidates.push(row);
+		});
+		var nominated = candidates.filter(function (row) { return row.nominated; });
+		var pair = selected || candidates.find(function (row) { return row.selected === true; }) ||
+			(nominated.length === 1 ? nominated[0] : null);
+		if (!pair || pair.state !== "succeeded") return null;
+		var remote = stats.get(pair.remoteCandidateId), local = stats.get(pair.localCandidateId);
+		if (!remote || !local) return null;
+		var types = [local.candidateType, remote.candidateType];
+		var kind = types.includes("relay") ? "relay" : types.includes("srflx") || types.includes("prflx") ? "p2p" :
+			types.every(function (t) { return t === "host"; }) ? "direct" : "unknown";
+		var rtt = pair.currentRoundTripTime;
+		var a = local.address || local.ip, b = remote.address || remote.ip;
+		var route = "";
+		if (kind !== "relay" && kind !== "unknown") {
+			if (isGlobalV6(a) && isGlobalV6(b)) route = "ipv6";
+			else if (kind === "direct" && a && isUsableV4(a) && virtualIps().includes(a)) route = "adapter";
+		}
+		return { kind: kind, route: route, injected: kind === "direct" && remote.priority === 1,
+			protocol: ["tcp","udp"].includes(local.protocol) ? local.protocol : "",
+			rtt: Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt * 1000) : null };
+	}
+
 	function trackPc(pc) {
-		if (linkWatchedPc !== pc) {
-			linkWatchedPc = pc;
-			lastLink = null;   /* 换连接:旧线路的观测立刻作废,别把上一位客人的线报成当前线路 */
-		}
-		if (linkWatchTimer) {
-			return;
-		}
-		linkWatchTimer = setInterval(function() {
-			var target = linkWatchedPc;
-			if (!target || typeof target.getStats !== "function") {
-				return;
-			}
+		if (!pc || typeof pc.getStats !== "function" || monitors.has(pc)) return;
+		var record = { path: null, at: 0, samples: [], pending: false };
+		monitors.set(pc, record);
+		async function read() {
+			if (record.pending || pc.connectionState === "closed") return;
+			record.pending = true;
 			try {
-				var p = target.getStats();
-				if (!p || !p.then) {
-					return;
-				}
-				p.then(function(report) {
-					if (linkWatchedPc !== target) return;
-					var candidates = {};
-					var pair = null;
-					var fallback = null;
-					report.forEach(function(stat) {
-						if (stat.type === "local-candidate" || stat.type === "remote-candidate") {
-							candidates[stat.id] = stat;
-						}
-						if (stat.type === "candidate-pair" && stat.state === "succeeded") {
-							/* 双栈多路径时会有**多个** succeeded/nominated:只有 selected=true 的
-							 * 才是真正在用的那条;取不到 selected 才退而用 nominated */
-							if (stat.selected === true) {
-								pair = stat;
-							} else if (stat.nominated && !fallback) {
-								fallback = stat;
-							}
-						}
-					});
-					if (!pair) {
-						pair = fallback;
-					}
-					if (!pair) {
-						return;
-					}
-					var remote = candidates[pair.remoteCandidateId] || {};
-					var local = candidates[pair.localCandidateId] || {};
-					lastLink = {
-						at: Date.now(),
-						kind: LINK_KIND[remote.candidateType] || (remote.candidateType || "?"),
-						remote: remote.candidateType || "?",
-						local: local.candidateType || "?",
-						/* 注入的虚拟网卡/IPv6 直连地址优先级被我们置成 1:用它给工坊文案区分
-						 * "真·局域网直连"与"走的注入地址"(否则后者会被显示成局域网直连) */
-						injected: remote.candidateType === "host" && typeof remote.priority === "number" && remote.priority <= 1,
-						rtt: typeof pair.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : null,
-						protocol: remote.protocol || local.protocol || ""
-					};
-				}).catch(function() { /* stats 拿不到不影响对局 */ });
-			} catch (eS) {  }
-		}, 5000);
+				var stats = await pc.getStats();
+				if (monitors.get(pc) !== record) return;
+				record.path = selectedPath(stats);
+				record.at = Date.now();
+			} catch (error) { /* Measurements must not interrupt the game channel. */ }
+			finally { record.pending = false; }
+		}
+		record.timer = setInterval(read, 5000);
+		read();
 	}
 	function stopTracking(pc) {
-		if (linkWatchedPc !== pc) return;
-		linkWatchedPc = null; lastLink = null;
-		if (linkWatchTimer) clearInterval(linkWatchTimer);
-		linkWatchTimer = null;
+		var record = monitors.get(pc);
+		if (!record) return;
+		clearInterval(record.timer);
+		monitors.delete(pc);
 	}
-	/** 15 秒内的最近一次观测(否则视为不新鲜,返回 null)。 */
-	function currentLink() {
-		if (!lastLink || Date.now() - lastLink.at > 15000) {
-			return null;
-		}
-		return lastLink;
+	function recordRtt(pc, ms) {
+		var record = monitors.get(pc);
+		if (!record || ms !== null && (!Number.isFinite(ms) || ms < 0 || ms > 30000)) return;
+		record.samples.push({ at: Date.now(), ms: ms === null ? null : Math.round(ms) });
+		if (record.samples.length > 6) record.samples.shift();
+	}
+	function currentLink(pc) {
+		// Older clients have one line for the whole room. Only populate it for a single connection.
+		if (pc === undefined && monitors.size === 1) pc = monitors.keys().next().value;
+		var record = monitors.get(pc);
+		if (!record || pc.connectionState === "closed") return null;
+		var now = Date.now(), live = now - record.at <= 15000 ? record.path : null;
+		var recent = record.samples.filter(function (s) { return now - s.at <= 15000; }).map(function (s) { return s.ms; });
+		if (!live && !recent.length) return null;
+		var received = recent.filter(Number.isFinite);
+		return { kind: live?.kind || "unknown", route: live?.route || "", protocol: live?.protocol || "", injected: !!live?.injected,
+			rtt: received.length ? received[received.length - 1] : recent.length ? null : live?.rtt ?? null,
+			timeouts: recent.length - received.length,
+			variation: received.length >= 3 ? Math.max(...received) - Math.min(...received) : null };
 	}
 
 	nnk.modules.rtc = {
@@ -586,6 +621,11 @@
 		encodeCode: encodeCode,
 		decodeCode: decodeCode,
 		pcConfig: pcConfig,
+		roomIce: true,
+		mappingHint: function () {
+			var result = nnk.modules.networkCheck?.view()?.local;
+			return result && Date.now() - result.at < 180000 ? result.mapping : "unknown";
+		},
 		waitGather: waitGather,
 		startPing: startPing,
 		FakeWebSocket: FakeWebSocket,
@@ -596,7 +636,9 @@
 		virtualIpsFrom: virtualIpsFrom,
 		virtualIps: virtualIps,   /* 工坊面板状态行用(检测到哪些虚拟网卡地址) */
 		hostPortsFromSdp: hostPortsFromSdp,
-		trackPc: trackPc,         /* 记住当前 pc,5 秒一轮观测线路(直连/中继 + RTT) */
+		selectedPath: selectedPath,
+		trackPc: trackPc,
+		recordRtt: recordRtt,
 		currentLink: currentLink,  /* 工坊「内核卡」显示用;15 秒无观测返回 null */
 		stopTracking: stopTracking
 	};
