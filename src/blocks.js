@@ -1,20 +1,21 @@
 /**
  * noname-kit 锚点区块:区块化读写的文本核心(纯函数,无 IO)。
  *
- * 锚点格式(纯注释行,引擎忽略):
+ * 独占行的属性使用行注释，紧凑属性与机制、模式对象使用配对的行内注释。
  *   //#noname-kit-begin skill:cs_tianfa
  *   cs_tianfa: { ... },        ← 区块内文(含结尾逗号)
  *   //#noname-kit-end skill:cs_tianfa
  *
  * 无锚存量文件支持「虚拟区块」:静态解析内容表的真实属性位置,
  * 用于目录、按块读取与保真校验;
- * 区块化写入仍需真实锚点(由骨架模板在首写时产生,或走迁移)。
+ * 区块化写入只接受已经核实边界的锚点。
  */
 
-// CRLF 文件的锚点行允许以回车结尾。
 import { sourceSections, sourceProperties, sourceStructure, commentTrivia } from './module-parser.js'
 import { ENTRY_ID_SOURCE, isEntryId } from './entry-id.js'
+import { mechanicBodies } from './mechanics.js'
 
+// CRLF 文件的锚点行允许以回车结尾。
 const BEGIN_RE = new RegExp('^[ \\t]*//#noname-kit-begin\\s+([\\w]+):(' + ENTRY_ID_SOURCE + ')[ \\t\\r]*$', 'u')
 const END_RE = new RegExp('^[ \\t]*//#noname-kit-end\\s+([\\w]+):(' + ENTRY_ID_SOURCE + ')[ \\t\\r]*$', 'u')
 const ANCHOR_LINE_RE = /^[ \t]*\/\/#noname-kit-(begin|end)\s+/
@@ -82,7 +83,22 @@ export const STRUCTURAL_NAMES = new Set([
 export function sectionProperties(code, open, close, options = {}) { return sourceProperties(code, open, close, options) }
 
 /** 扫描锚点区块(按文本顺序):[{key, kind, id, start, end, innerStart, innerEnd, text}]。 */
-export function scanAnchored(code) {
+// 紧凑对象使用行内注释，边界必须与语法树条目的首尾完全一致。
+const INLINE_RE = new RegExp('^#noname-kit-(begin|end) (\\w+):(' + ENTRY_ID_SOURCE + ')$', 'u')
+function inlineMarker(edge, key) { return '/*#noname-kit-' + edge + ' ' + key + '*/' }
+
+function inlineComments(code, options) {
+  if (!code.includes('/*#noname-kit-')) return []
+  const markers = []
+  for (const c of sourceStructure(code, options).comments) {
+    if (c.type !== 'Block') continue
+    const match = INLINE_RE.exec(c.value)
+    if (match && isEntryId(match[3])) markers.push({ start:c.start, end:c.end, edge:match[1], kind:match[2], id:match[3], key:match[2] + ':' + match[3] })
+  }
+  return markers
+}
+
+export function scanAnchored(code, options = {}) {
   const lines = code.split('\n')
   const out = []
   let cur = null
@@ -105,21 +121,33 @@ export function scanAnchored(code) {
     }
     offset += line.length + 1
   }
+  const stack = []
+  for (const marker of inlineComments(code, options)) {
+    if (marker.edge === 'begin') { stack.push(marker); continue }
+    const begin = stack.pop()
+    if (!begin || begin.key !== marker.key) continue
+    out.push({ key:begin.key, kind:begin.kind, id:begin.id, inline:true,
+      start:begin.start, innerStart:begin.end, innerEnd:marker.start, end:marker.end })
+  }
+  if (out.length) out.sort((a,b) => a.start - b.start)
   for (const b of out) b.text = code.slice(b.innerStart, b.innerEnd)
   return out
 }
 
 /** Only unique real entries bounded by genuine comment markers are writable. */
 export function scanEffectiveAnchored(code, options = {}) {
-  const raw = scanAnchored(code)
+  const raw = scanAnchored(code, options)
+  if (!raw.length) return []
   const comments = new Set(sourceStructure(code, options).comments.filter(c => c.type === 'Line').map(c => c.start))
   const commentAt = at => comments.has(at + (code.slice(at).match(/^[ \t]*/)?.[0].length || 0))
-  const entries = [...CONTENT_KINDS, 'translate'].flatMap(kind => virtualCandidates(code, kind, options))
+  const entries = BLOCK_KINDS.flatMap(kind => virtualCandidates(code, kind, options))
   return raw.filter(b => {
     const hits = entries.filter(x => x.key === b.key)
     if (hits.length !== 1 || raw.filter(x => x.key === b.key).length !== 1) return false
     const entry = hits[0]
     if (entry.readOnly || entry.contiguous === false || entry.start < b.innerStart || entry.end >= b.innerEnd) return false
+    if (b.inline) return entry.start === b.innerStart && entry.end + 1 === b.innerEnd
+    if (BODY_KINDS.includes(b.kind)) return false
     if (!commentAt(b.start) || !commentAt(b.innerEnd) || b.text.split('\n').some(l => ANCHOR_LINE_RE.test(l))) return false
     return commentTrivia(code, b.innerStart, entry.start, false, options)
       && commentTrivia(code, entry.end + 1, b.innerEnd, true, options)
@@ -130,7 +158,7 @@ export function scanEffectiveAnchored(code, options = {}) {
 export function scanBlocks(code, options = {}) {
   const anchored = new Map(scanEffectiveAnchored(code, options).map(b => [b.key, b]))
   const blocks = []
-  for (const kind of [...CONTENT_KINDS, 'translate']) {
+  for (const kind of BLOCK_KINDS) {
     const candidates = virtualCandidates(code, kind, options), counts = new Map()
     for (const b of candidates) counts.set(b.key, (counts.get(b.key) || 0) + 1)
     for (const b of candidates) {
@@ -155,9 +183,37 @@ export function extractBlock(code, kind, id, options = {}) {
 /** 内容块种类:skill / card / character 三种条目形状相同(区段: { 名字: {...} }),
  *  translate 有 name+desc 合并逻辑、单独处理。 */
 export const CONTENT_KINDS = ['skill', 'card', 'character']
+const PROPERTY_KINDS = [...CONTENT_KINDS, 'translate']
+const BODY_KINDS = ['mechanic', 'mode']
+export const BLOCK_KINDS = [...PROPERTY_KINDS, ...BODY_KINDS]
+const bodyCache = new WeakMap()
+
+// 只收录本文件内具有静态 ID 的真实对象。注册语句和跨模块引用不获得写入范围。
+export function bodyBlocks(code, options = {}) {
+  const model = sourceStructure(code, options)
+  if (bodyCache.has(model)) return bodyCache.get(model)
+  const file = String(options.file || '').replaceAll('\\', '/')
+  const rows = mechanicBodies(code, file).map(item => ({ ...item, kind: 'mechanic' }))
+  const modes = new Map()
+  for (const { kind, id, descriptor, dynamic } of model.registrations) {
+    if (kind !== 'mode' || descriptor?.file !== file || !isEntryId(id)) continue
+    const { open: start, close: end } = descriptor
+    if (model.objects.get(start)?.close !== end) continue
+    const key = id + ':' + start
+    if (!modes.has(key)) modes.set(key, { kind, id, start, end, readOnly: !!dynamic })
+  }
+  rows.push(...modes.values())
+  const out = rows.map(row => ({
+    ...row, key: row.kind + ':' + row.id, text: code.slice(row.start, row.end + 1),
+    readOnly: row.readOnly || rows.some(other => other !== row && other.start === row.start),
+  }))
+  bodyCache.set(model, out)
+  return out
+}
 
 function virtualCandidates(code, kind, options = {}) {
   const out = []
+  if (BODY_KINDS.includes(kind)) return bodyBlocks(code, options).filter(item => item.kind === kind)
   for (const sec of findAllSections(code, kind, options)) {
     const props = sectionProperties(code, sec.open, sec.close, options)
     if (kind !== 'translate') {
@@ -179,7 +235,8 @@ function virtualCandidates(code, kind, options = {}) {
     }
     for (const [id, parts] of groups) {
       const start = parts[0].start, end = parts[parts.length - 1].end
-      const contiguous = parts.every((p, i) => i === 0 || p.index === parts[i - 1].index + 1)
+      const contiguous = parts.every((p, i) => i === 0 || (p.index === parts[i - 1].index + 1 &&
+        commentTrivia(code, parts[i - 1].end + 1, p.start, true, options)))
       const ambiguous = new Set(parts.map(p => p.name)).size !== parts.length
       out.push({ key: 'translate:' + id, kind, id, start, end, contiguous, ambiguous, readOnly: ambiguous || parts.some(p => p.readOnly || p.indirect),
         text: contiguous ? code.slice(start, end + 1) : parts.map(p => code.slice(p.start, p.end + 1)).join(',\n') })
@@ -206,6 +263,10 @@ function normalizeBlockCode(kind, raw) {
   return code
 }
 
+function inlineWrap(key, body) {
+  return inlineMarker('begin', key) + body + inlineMarker('end', key)
+}
+
 function anchorWrap(key, body) {
   const [kind, id] = key.split(':')
   return anchorBegin(kind, id) + '\n' + body + '\n' + anchorEnd(kind, id)
@@ -230,7 +291,10 @@ function insertPoint(code, kind, options = {}) {
         if (blocks.length > bestCount) { bestBlocks = blocks; bestCount = blocks.length }
         else if (blocks.length === bestCount) bestBlocks = null
       }
-      return bestBlocks ? bestBlocks[bestBlocks.length - 1].end : null
+      if (!bestBlocks) return null
+      const last = bestBlocks.at(-1)
+      // 行内区块的逗号留在区块外，插入新条目时放在它前面。
+      return last.inline ? { before: last.start } : last.end
     }
     return all[all.length - 1].end
   }
@@ -262,22 +326,28 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
   const deleted = []
   let code = oldCode
 
-  const raw = scanAnchored(oldCode)
+  const raw = scanAnchored(oldCode, options)
   const effective = scanEffectiveAnchored(oldCode, options)
-  const real = [...CONTENT_KINDS, 'translate'].flatMap(kind => virtualCandidates(oldCode, kind, options))
+  const real = BLOCK_KINDS.flatMap(kind => virtualCandidates(oldCode, kind, options))
   const invalid = raw.filter(b => !effective.some(x => x.start === b.start && x.end === b.end))
   for (const item of blocks) {
-    if (!item || ![...CONTENT_KINDS, 'translate'].includes(item.kind) || !isEntryId(item.id)) errors.push('区块种类或 ID 格式无效')
+    if (!item || !BLOCK_KINDS.includes(item.kind) || !isEntryId(item.id)) errors.push('区块种类或 ID 格式无效')
   }
   for (const key of deletes) {
     const parts = typeof key === 'string' ? key.split(':') : []
-    if (parts.length !== 2 || ![...CONTENT_KINDS, 'translate'].includes(parts[0]) || !isEntryId(parts[1])) errors.push('删除区块键格式无效')
+    if (parts.length !== 2 || !BLOCK_KINDS.includes(parts[0]) || !isEntryId(parts[1])) errors.push('删除区块键格式无效')
   }
   if (errors.length) return { code: oldCode, applied, deleted, errors }
   const targets = [...deletes, ...blocks.map(item => item.kind + ':' + item.id)]
   for (const key of targets) {
     const hit = effective.find(b => b.key === key)
     const entries = real.filter(b => b.key === key)
+    if (BODY_KINDS.includes(key.split(':')[0]) && (!hit || deletes.includes(key))) {
+      errors.push('机制和模式区块只能替换已有的唯一对象。新增或移除时需同时核对声明、注册及其调用位置。')
+    }
+    if (hit && effective.some(b => b.key !== key && targets.includes(b.key) && b.start < hit.end && b.end > hit.start)) {
+      errors.push('不能同时修改重叠的区块，请分别选择模式主体或内部条目。')
+    }
     if (invalid.some(b => b.key === key || entries.some(e => b.start <= e.end && b.end > e.start))) {
       errors.push('区块「' + key + '」涉及无效旧索引,请先重新建立区块索引')
     } else if (!hit && entries.length) {
@@ -285,7 +355,7 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
     }
   }
 
-  const presentKeys = new Set(scanEffectiveAnchored(code, options).map((b) => b.key))
+  const presentKeys = new Set(effective.map((b) => b.key))
   for (const key of deletes) {
     if (!presentKeys.has(key)) errors.push(`要删除的区块「${key}」不存在(现存区块可用 listBlocks 查看)`)
   }
@@ -298,8 +368,16 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
   if (errors.length) return { code: oldCode, applied, deleted, errors }
 
   // 从文件末尾向前删除，保留尚未处理的源码偏移。
-  const delRegions = scanEffectiveAnchored(code, options).filter((b) => deletes.includes(b.key)).sort((a, b) => b.start - a.start)
+  const delRegions = effective.filter((b) => deletes.includes(b.key)).sort((a, b) => b.start - a.start)
   for (const r of delRegions) {
+    if (r.inline) {
+      // 只去掉该属性后面的分隔逗号，紧邻的注释归原文所有。
+      const comma = code.slice(r.end).match(/^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*,/)
+      if (comma) {
+        const at = r.end + comma[0].length - 1
+        code = code.slice(0, at) + code.slice(at + 1)
+      }
+    }
     code = code.slice(0, r.start) + code.slice(r.end)
     deleted.push(r.key)
   }
@@ -310,23 +388,26 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
   const inserting = []
   for (const item of blocks) {
     const key = item.kind + ':' + item.id
-    const wrapped = anchorWrap(key, normalizeBlockCode(item.kind, item.code))
     const hit = cur.get(key)
-    if (hit) replacing.push({ key, wrapped, region: hit })
-    else inserting.push({ key, kind: item.kind, wrapped })
+    const body = normalizeBlockCode(item.kind, item.code)
+    const inline = inlineWrap(key, body.trim().replace(/,$/, '').trimEnd())
+    const wrapped = anchorWrap(key, body)
+    if (hit) replacing.push({ key, wrapped:hit.inline ? inline : wrapped, region: hit })
+    else inserting.push({ key, kind: item.kind, wrapped, inline })
   }
   for (const r of replacing.sort((a, b) => b.region.start - a.region.start)) {
     // 区间 [start,end) 含末尾换行;wrapped 自身不带,补一个防前后锚点粘连
-    code = code.slice(0, r.region.start) + r.wrapped + '\n' + code.slice(r.region.end)
+    code = code.slice(0, r.region.start) + r.wrapped + (r.region.inline ? '' : '\n') + code.slice(r.region.end)
     applied.push(r.key)
   }
 
-  for (const kind of [...CONTENT_KINDS, 'translate']) {
+  for (const kind of PROPERTY_KINDS) {
     const list = inserting.filter((x) => x.kind === kind)
     if (!list.length) continue
     const at = insertPoint(code, kind, options)
     if (at == null) { errors.push(`文件中找不到唯一安全的 ${kind} 插入位置,请核对目标文件和区块索引,或使用唯一原文 edits`); continue }
-    code = code.slice(0, at) + list.map((x) => x.wrapped).join('\n') + '\n' + code.slice(at)
+    if (typeof at === 'object') code = code.slice(0, at.before) + list.map(x => x.inline + ',').join('') + code.slice(at.before)
+    else code = code.slice(0, at) + list.map((x) => x.wrapped).join('\n') + '\n' + code.slice(at)
     for (const x of list) applied.push(x.key)
   }
 
@@ -345,7 +426,26 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
     else code = code.slice(0, idx) + e.replace + code.slice(idx + e.find.length)
   }
   if (blocks.length) {
-    const indexed = new Set(scanEffectiveAnchored(code, options).map(b => b.key))
+    let current = scanEffectiveAnchored(code, options)
+    // 整体替换模式时，模型可能只提交对象字面量。只在这次替换的对象内补齐可定位的内部条目。
+    const owners = current.filter(b => b.kind === 'mode' && seen.has(b.key))
+    if (owners.length) {
+      const children = PROPERTY_KINDS.flatMap(kind => virtualCandidates(code, kind, options))
+      const marked = new Set(scanAnchored(code, options).map(b => b.key))
+      const additions = children.filter(b => !b.readOnly && b.contiguous !== false && !marked.has(b.key)
+        && owners.some(o => o.innerStart < b.start && b.end < o.innerEnd)
+        && children.filter(other => other.key === b.key).length === 1)
+      for (const b of additions.sort((a,b) => b.start - a.start)) {
+        code = code.slice(0, b.start) + inlineWrap(b.key, b.text) + code.slice(b.end + 1)
+      }
+      if (additions.length) current = scanEffectiveAnchored(code, options)
+      for (const child of effective) {
+        if (child.kind === 'mode' || !effective.some(o => o.kind === 'mode' && seen.has(o.key)
+            && o.innerStart < child.start && child.end <= o.innerEnd)) continue
+        if (!current.some(b => b.key === child.key)) errors.push('模式内部的区块「' + child.key + '」丢失或无法定位，请保留原条目或单独修改。')
+      }
+    }
+    const indexed = new Set(current.map(b => b.key))
     for (const item of blocks) {
       const key = item.kind + ':' + item.id
       if (!indexed.has(key)) errors.push('区块「' + key + '」未形成唯一有效索引,已放弃写入')
@@ -446,17 +546,17 @@ function normalizeForCompare(code) {
  */
 export function migrateCode(oldCode, options = {}) {
   // 重建索引时先移除旧锚点。
-  const base = scanAnchored(oldCode).length ? stripAnchors(oldCode, options) : oldCode
+  const base = scanAnchored(oldCode, options).length ? stripAnchors(oldCode, options) : oldCode
   const items = []
-  for (const kind of [...CONTENT_KINDS, 'translate']) items.push(...virtualCandidates(base, kind, options))
+  for (const kind of BLOCK_KINDS) items.push(...virtualCandidates(base, kind, options))
   /* 按源码位置排序区块，使共享插入偏移处的 begin/end 锚保持原文顺序，避免不同 kind 的相邻区块交叉。 */
   items.sort((a, b) => (a.start - b.start) || (a.end - b.end))
   if (!items.length) {
     // ES Module 入口可能只引用其他文件，索引应建立在实际声明条目的模块里。
     if (/(^|\n)\s*import\s+[\w{*\s"']/.test(base) || /(^|\n)\s*export\s+(default|let|const|var|\{)/.test(base)) {
-      return { error: '该文件未发现可锚定的内容条目;ES Module 多文件结构请指定实际定义武将、技能或翻译的模块文件,也可在工坊建立全包索引。' }
+      return { error: '该文件未发现可锚定的内容条目;ES Module 多文件结构请指定实际定义条目的模块文件,也可在工坊建立全包索引。' }
     }
-    return { error: '未能识别出可锚定的区块(skill/card/character/translate 区段)——该文件可能是非常规格式,请走全文模式处理。' }
+    return { error: '未能识别出可锚定的区块(武将、卡牌、技能、翻译、机制或模式)——该文件可能是非常规格式,请走全文模式处理。' }
   }
   // 手动迁移可保留冲突定义，只为能唯一定位的条目建索引；默认严格模式不变。
   const totalEntries = items.length
@@ -466,13 +566,7 @@ export function migrateCode(oldCode, options = {}) {
     for (const b of items) counts.set(b.key, (counts.get(b.key) || 0) + 1)
     const safe = []
     for (const b of items) {
-      let reason = counts.get(b.key) > 1 ? 'duplicate-key' : b.readOnly ? 'read-only' : b.contiguous === false ? 'non-contiguous' : ''
-      if (!reason) {
-        const ls = base.lastIndexOf('\n', b.start) + 1
-        let le = base.indexOf('\n', b.end + 1)
-        if (le < 0) le = base.length
-        if (!commentTrivia(base, ls, b.start, false, options) || !commentTrivia(base, b.end + 1, le, true, options)) reason = 'inline-boundary'
-      }
+      const reason = counts.get(b.key) > 1 ? 'duplicate-key' : b.readOnly ? 'read-only' : b.contiguous === false ? 'non-contiguous' : ''
       if (reason) skipped.push({ key: b.key, reason })
       else safe.push(b)
     }
@@ -483,14 +577,7 @@ export function migrateCode(oldCode, options = {}) {
   if (items.some(b => b.contiguous === false || items.filter(x => x.key === b.key).length !== 1)) {
     return { error: '条目重复或翻译条目不连续,无法安全建立区块索引;请使用唯一原文 edits 精确修改。' }
   }
-  for (const b of items) {
-    const ls = base.lastIndexOf('\n', b.start) + 1
-    let le = base.indexOf('\n', b.end + 1)
-    if (le < 0) le = base.length
-    if (!commentTrivia(base, ls, b.start, false, options) || !commentTrivia(base, b.end + 1, le, true, options)) {
-      return { error: '条目与容器或其他条目位于同一行,无法安全插入索引注释;请使用唯一原文 edits 精确修改。' }
-    }
-  }
+  const eol = base.includes('\r\n') ? '\r\n' : '\n'
   // 按位置聚合插入(同一边界:前块 end 锚先于后块 begin 锚),再从后往前落位
   const byAt = new Map()
   const addAt = function (at, text) {
@@ -503,12 +590,19 @@ export function migrateCode(oldCode, options = {}) {
   let commas = 0
   for (const b of items) {
     const ls = base.lastIndexOf('\n', b.start) + 1
-    let le = b.end
-    while (le < base.length && base[le] !== '\n') le++
-    if (le < base.length) le++
-    addAt(ls, anchorBegin(b.kind, b.id) + '\n')
-    addAt(le, anchorEnd(b.kind, b.id) + '\n')
+    let le = base.indexOf('\n', b.end + 1)
+    if (le < 0) le = base.length
     inserted += 2
+    // 不在 return、export default 或同行相邻属性之间引入换行，也不移动分隔符。
+    if (BODY_KINDS.includes(b.kind) || !commentTrivia(base, ls, b.start, false, options) ||
+        !commentTrivia(base, b.end + 1, le, true, options)) {
+      addAt(b.start, inlineMarker('begin', b.key))
+      addAt(b.end + 1, inlineMarker('end', b.key))
+      continue
+    }
+    if (le < base.length) le++
+    addAt(ls, anchorBegin(b.kind, b.id) + eol)
+    addAt(le, anchorEnd(b.kind, b.id) + eol)
     // 在 end 锚前补齐缺少的条目逗号，便于后续插入。跳过尾部空白时包含 CRLF 中的回车，确保逗号位于内容行末。
     let last = le - 1
     while (last > ls && /[ \t\r\n]/.test(base[last])) last--
@@ -536,8 +630,18 @@ function stripEolCommas(code) {
   return code.split('\n').map((l) => l.replace(/[ \t\r]*$/, '').replace(/,$/, '')).join('\n')
 }
 
-/** 剥掉全部锚点注释行(迁移自检用)。 */
+/** 只剥除语法树中的索引注释，字符串和模板内的同形文本必须保留。 */
 export function stripAnchors(code, options = {}) {
+  const inline = inlineComments(code, options)
+  if (inline.length) {
+    let at = 0
+    const parts = []
+    for (const marker of inline) {
+      parts.push(code.slice(at, marker.start))
+      at = marker.end
+    }
+    code = parts.join('') + code.slice(at)
+  }
   const comments = new Set(sourceStructure(code, options).comments.filter(c => c.type === 'Line').map(c => c.start))
   let offset = 0
   return code.split('\n').filter(line => {

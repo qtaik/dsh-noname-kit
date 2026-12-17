@@ -18,6 +18,13 @@ await test('default path keeps full entry validation', () => {
   assert.equal(validateFileCode(entryOptions).ok, true)
   assert.equal(validateFileCode({ code: moduleCode }).ok, false)
 })
+await test('a module alias requires checking the target loader without forcing a different import', () => {
+  const code = `import {game} from "noname"; export default {name:'${folder}',package:{skill:{skill:{},translate:{}}}}`
+  const result = validateFileCode({ code, folder })
+  assert.equal(result.ok, true)
+  assert.ok(result.warnings.some(w => w.message.includes('import map')))
+  assert.equal(validateFileCode({ code: code + '(', folder }).ok, false)
+})
 await test('a parenthesized mechanism definition does not replace the extension name', () => {
   const code = `export const nnkMechanic_test_echo = ({ id: 'test_echo', name: '回响', kind: 'shared-rule', description: '重复效果', resolve() {} });
 export default { name: '${folder}', package: { skill: { skill: {}, translate: {} } } };`

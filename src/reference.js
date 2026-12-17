@@ -6,11 +6,11 @@
 import { readdir, lstat, open } from 'node:fs/promises'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
+import { findDefinition, searchEngine } from './reference-symbols.js'
 import { REFERENCE_MAX_FILE_BYTES, REFERENCE_STREAM_BUDGET_BYTES, searchStreamReferences } from './reference-stream.js'
 
 const MAX_INDEX_FILE_BYTES = 8 * 1024 ** 2
 const MAX_INDEX_BYTES = 64 * 1024 ** 2
-const INDEX_TTL_MS = 15_000
 const CURSOR_KEY = randomBytes(32)
 const MAX_DEPTH = 5
 const MAX_FILES = 1200
@@ -29,7 +29,14 @@ async function collectFiles(root, depth, out, scan) {
   if (depth > MAX_DEPTH) { scan.depthLimited = true; return }
   if (out.length >= MAX_FILES) { scan.fileLimited = true; return }
   let entries
-  try { entries = await readdir(root, { withFileTypes: true }) }
+  try {
+    const stat = await lstat(root)
+    if (stat.isSymbolicLink()) {
+      scan.skipped.push({ file: relative(scan.root, root).split('\\').join('/'), bytes: 0, reason: '跳过目录链接' })
+      return
+    }
+    entries = await readdir(root, { withFileTypes: true })
+  }
   catch (error) {
     if (error.code !== 'ENOENT') scan.skipped.push({ file: relative(scan.root, root).split('\\').join('/'), bytes: 0, reason: '目录不可读取' })
     return
@@ -41,7 +48,7 @@ async function collectFiles(root, depth, out, scan) {
       if (['node_modules', 'assets', 'audio', 'font', 'image', 'themes', '_virtual', 'dist', 'backup'].includes(entry.name)) continue
       if (/voice/i.test(entry.name)) continue
       await collectFiles(full, depth + 1, out, scan)
-    } else if (entry.isFile() && entry.name.endsWith('.js') && !entry.name.endsWith('.min.js') && !/voice/i.test(entry.name)) {
+    } else if (entry.isFile() && (entry.name.endsWith('.js') || (scan.engine && entry.name.endsWith('.ts'))) && !entry.name.endsWith('.min.js') && !/voice/i.test(entry.name)) {
       out.push(full)
     }
   }
@@ -123,33 +130,6 @@ function excerptAround(text, offset) {
   return numberedExcerpt(text.slice(start, end), lineOf(text, start))
 }
 
-/** 尝试按花括号边界提取定义。匹配不区分注释或字符串，失败时由调用方回退到行窗口。 */
-function extractDefinition(text, relFile, id) {
-  const patterns = [
-    new RegExp(`${id}\\s*:\\s*\\{`),
-    new RegExp(`${id}\\s*=\\s*\\{`),
-  ]
-  for (const re of patterns) {
-    const m = re.exec(text)
-    if (!m) continue
-    const braceStart = text.indexOf('{', m.index + m[0].length - 1)
-    if (braceStart < 0) continue
-    let depth = 0
-    let i = braceStart
-    const limit = Math.min(text.length, braceStart + 40_000)
-    for (; i < limit; i++) {
-      const c = text[i]
-      if (c === '{') depth++
-      else if (c === '}') { depth--; if (depth === 0) break }
-    }
-    if (depth !== 0) continue
-    const startLine = lineOf(text, braceStart)
-    const block = text.slice(braceStart, i + 1)
-    return { file: relFile, line: startLine, snippet: numberedExcerpt(block, startLine) }
-  }
-  return null
-}
-
 const PUNCT_RE = /[\p{P}\p{S}\s]/gu
 const STOP_CHARS = new Set('的一是了在和与就也都但被把将为对以从到于其这那之以及等后时可将会再且若则即又很更最非常应要需要能可以')
 
@@ -175,7 +155,7 @@ function containmentRatio(queryGrams, targetGrams) {
 }
 
 /** 普通源码缓存有固定字节预算；超出预算的文件仅保留流式检索元数据。 */
-let cachedIndex = null
+const cachedIndexes = new Map()
 
 async function readIndexFile(file, info) {
   const handle = await open(file, 'r')
@@ -195,19 +175,43 @@ async function readIndexFile(file, info) {
   } finally { await handle.close() }
 }
 
-async function buildSearchIndex(nonameDir) {
+async function sourceInventory(nonameDir, engine) {
   const files = []
-  const scan = { root: nonameDir, fileLimited: false, depthLimited: false, skipped: [] }
-  for (const root of rootsFor('any')) await collectFiles(join(nonameDir, root), 0, files, scan)
-  const byId = new Map(), loaded = [], streamFiles = [], metadata = []
+  const scan = { root: nonameDir, engine, fileLimited: false, depthLimited: false, skipped: [] }
+  const roots = engine ? ['noname', 'game', 'character', 'card'] : rootsFor('any')
+  for (const root of roots) {
+    if (root === 'noname/library' && await lstat(join(nonameDir, 'noname')).then(s => s.isSymbolicLink(), () => false)) {
+      scan.skipped.push({ file: root, bytes: 0, reason: '跳过目录链接' })
+      continue
+    }
+    await collectFiles(join(nonameDir, root), 0, files, scan)
+  }
+  // A loader or build change can invalidate an otherwise identical skill example.
+  const stat = file => lstat(file).catch(() => null)
+  const markers = [join(nonameDir, 'noname.js'), join(nonameDir, 'index.html')]
+  if (!engine && (await stat(join(nonameDir, 'game')))?.isDirectory()) markers.push(join(nonameDir, 'game', 'update.js'))
+  const stats = await Promise.all(files.map(stat))
+  const shell = await Promise.all(markers.map(stat))
+  const snapshot = createHash('sha256').update(JSON.stringify([files, [...stats, ...shell].map(s =>
+    s && [s.size, s.mtimeMs, s.ctimeMs, s.ino, s.mode]), scan])).digest('hex')
+  return { files, stats, scan, snapshot }
+}
+
+// At confirmation, compare the same inventory without loading source files again.
+export async function referenceSnapshot(nonameDir, engine) {
+  return (await sourceInventory(nonameDir, engine)).snapshot
+}
+
+async function buildSearchIndex(nonameDir, engine, previous) {
+  const { files, stats, scan, snapshot } = await sourceInventory(nonameDir, engine)
+  if (previous?.snapshot === snapshot && !previous.scan.skipped.length) return previous
+  const byId = new Map(), loaded = [], streamFiles = []
   let indexedBytes = 0
-  for (const file of files) {
+  for (const [i, file] of files.entries()) {
     const rel = relative(nonameDir, file).split('\\').join('/')
-    let info
-    try { info = await lstat(file) }
-    catch { scan.skipped.push({ file: rel, bytes: 0, reason: '文件不可读取' }); continue }
+    const info = stats[i]
+    if (!info) { scan.skipped.push({ file: rel, bytes: 0, reason: '文件不可读取' }); continue }
     if (!info.isFile() || info.isSymbolicLink()) { scan.skipped.push({ file: rel, bytes: info.size, reason: '不是普通源码文件' }); continue }
-    metadata.push([rel, info.size, info.mtimeMs])
     if (info.size > REFERENCE_MAX_FILE_BYTES) {
       scan.skipped.push({ file: rel, bytes: info.size, reason: '超过单文件 5 GiB 搜索上限' })
       continue
@@ -221,21 +225,23 @@ async function buildSearchIndex(nonameDir) {
     catch { scan.skipped.push({ file: rel, bytes: info.size, reason: '文件不可读取或读取期间已变更' }); continue }
     indexedBytes += info.size
     loaded.push({ path: file, rel, text })
-    extractTranslateEntries(text, rel, byId)
+    if (!engine) extractTranslateEntries(text, rel, byId)
   }
-  return { nonameDir, byId, loaded, streamFiles, indexedBytes, scan,
-    snapshot: createHash('sha256').update(JSON.stringify(metadata)).digest('hex') }
+  return { nonameDir, byId, loaded, streamFiles, indexedBytes, scan, snapshot }
 }
 
-async function getIndex(nonameDir) {
-  if (cachedIndex && cachedIndex.nonameDir === nonameDir && (cachedIndex.pending || Date.now() - cachedIndex.at < INDEX_TTL_MS)) return cachedIndex.promise
-  const record = { nonameDir, at: Date.now(), pending: true, promise: null }
-  record.promise = buildSearchIndex(nonameDir).then(index => { record.at = Date.now(); record.pending = false; return index }).catch(error => {
-    if (cachedIndex === record) cachedIndex = null
-    throw error
-  })
-  cachedIndex = record
-  return record.promise
+// Recheck the source inventory on every request; only share in-flight work for the same root.
+async function getIndex(nonameDir, engine) {
+  const old = cachedIndexes.get(engine)
+  const previous = old?.nonameDir === nonameDir ? old : null
+  if (previous?.pending) return previous.pending
+  const record = { nonameDir }
+  record.pending = buildSearchIndex(nonameDir, engine, previous?.index).then(index => {
+    record.index = index
+    return index
+  }).finally(() => { record.pending = null })
+  cachedIndexes.set(engine, record)
+  return record.pending
 }
 
 function cursorScope(index, raw, type) {
@@ -280,7 +286,7 @@ function coverageOf(index, stream, priorUnreadable, priorMatchedStops) {
   const matchStops = priorMatchedStops + stream.filesStoppedAfterMatch
   const partial = !!(pending || skipped.length || priorUnreadable || matchStops || index.scan.fileLimited || index.scan.depthLimited)
   return {
-    partial, indexedFiles: index.loaded.length, indexedBytes: index.indexedBytes,
+    partial, snapshot: index.snapshot, indexedFiles: index.loaded.length, indexedBytes: index.indexedBytes,
     largeFiles: index.streamFiles.length, largeFilesPending: pending,
     streamBytesRead: stream.bytesRead, streamFilesExhausted: stream.filesExhausted,
     skippedFiles: skipped.length + priorUnreadable, skipped: skipped.slice(0, 10),
@@ -298,6 +304,25 @@ function searchIndexed(index, raw, maxMatches) {
   let simHitsTruncated = 0
   let fallbackLimited = false
 
+  // Exact and description matches share the same definition resolver and output budget.
+  let definitions = 0
+  const exact = index.byId.has(raw) ? raw : null
+  const codeLimit = exact ? 1 : 2
+  function addMatch(id, entry, score) {
+    const direct = id === exact
+    const def = definitions < codeLimit ? findDefinition(index, entry, id) : null
+    const hit = { id, name: entry.name, info: (entry.info || '').replace(/<[^>]+>/g, '').slice(0, 300) }
+    if (score !== undefined) hit.score = score
+    if (def) {
+      definitions++
+      matches.push({ ...hit, file: def.file, line: def.line, kind: 'definition',
+        snippet: numberedExcerpt(def.code, def.line, direct || maxMatches === 1 ? 12000 : 4500) })
+    } else {
+      matches.push({ ...hit, file: entry.file, line: entry.line, kind: 'summary',
+        snippet: definitions >= codeLimit && !direct ? '仅列译文，按 ID 查询实现。' : '仅定位到译文，需查证实际定义。' })
+    }
+  }
+
   // 按目录索引匹配中文名、描述与 ID，并提取完整定义块。
   const candidates = []
   for (const [id, entry] of index.byId) {
@@ -313,37 +338,49 @@ function searchIndexed(index, raw, maxMatches) {
     }
     candidates.push({ id, entry, score })
   }
-  candidates.sort((a, b) => b.score - a.score)
+  function byName(a, b) {
+    // Prefer the plain name and shorter identifier when several variants have the same label.
+    return Number(b.entry.name === raw) - Number(a.entry.name === raw) ||
+      Number(a.entry.file.startsWith('extension/')) - Number(b.entry.file.startsWith('extension/')) ||
+      a.id.length - b.id.length
+  }
+  candidates.sort((a, b) => b.score - a.score || byName(a, b))
 
   const seen = new Set()
   for (const cand of candidates) {
     if (matches.length >= maxMatches) break
     if (seen.has(cand.id)) continue
-    let def = null
-    const fileEntry = index.loaded.find((f) => f.rel === cand.entry.file)
-    if (fileEntry) def = extractDefinition(fileEntry.text, cand.entry.file, cand.id)
-    if (!def) {
-      for (const f of index.loaded) {
-        def = extractDefinition(f.text, f.rel, cand.id)
-        if (def) break
-      }
-    }
-    if (!def) {
-      // 定义提取失败:退回 translate 记录处的行窗口(至少给出 ID 与中文名的位置)
-      const fe = index.loaded.find((f) => f.rel === cand.entry.file)
-      if (!fe) continue
-      def = { file: cand.entry.file, line: cand.entry.line,
-        snippet: excerptAround(fe.text, cand.entry.offset || 0) + '\n…(定义块提取失败，仅显示翻译附近片段)' }
-    }
     seen.add(cand.id)
-    matches.push({
-      id: cand.id,
-      name: cand.entry.name,
-      info: (cand.entry.info || '').slice(0, 200),
-      file: def.file,
-      line: def.line,
-      snippet: def.snippet,
-    })
+    addMatch(cand.id, cand.entry)
+  }
+
+  // 按描述相似度匹配，保留至少 50% 的结果，降序排列并与已有结果去重。
+  const qClean = cleanForSimilarity(raw)
+  const qGrams = bigramsOf(qClean)
+  if (qGrams.size >= 3) {
+    const existIds = new Set(matches.map((m) => m.id).filter(Boolean))
+    let simHits = []
+    for (const [id, entry] of index.byId) {
+      if (!entry.name && !entry.info) continue
+      if (existIds.has(id)) continue
+      if (!entry._grams) entry._grams = bigramsOf(cleanForSimilarity(entry.name + ' ' + entry.info))
+      const ratio = containmentRatio(qGrams, entry._grams)
+      if (ratio >= 0.5) simHits.push({ id, entry, ratio })
+    }
+    simHits.sort((a, b) => b.ratio - a.ratio || byName(a, b))
+    /* 精确命中优先占用 limit，剩余额度用于相似度结果；发生截断时说明结果不完整，便于收窄查询。 */
+    const room = Math.max(0, maxMatches - matches.length)
+    if (room > 0) {
+      simHitsTruncated = Math.max(0, simHits.length - room)
+      simHits = simHits.slice(0, room)
+    } else {
+      simHitsTruncated = simHits.length
+      simHits = []
+    }
+    for (const hit of simHits) {
+      const score = Math.round(hit.ratio * 100) / 100
+      addMatch(hit.id, hit.entry, score)
+    }
   }
 
   // 目录未命中时，使用全文关键词评分查找参考内容。
@@ -373,49 +410,11 @@ function searchIndexed(index, raw, maxMatches) {
       if (bestIndex < 0) continue
       const line = lineOf(file.text, bestIndex)
       const snippet = excerptAround(file.text, bestIndex)
-      matches.push({ id: '', name: '', info: '', file: file.rel, line, snippet })
+      matches.push({ id: '', name: '', info: '', kind: 'fragment', file: file.rel, line, snippet })
       if (matches.length >= maxMatches) {
         fallbackLimited = file !== index.loaded[index.loaded.length - 1]
         break
       }
-    }
-  }
-
-  // 按描述相似度匹配，保留至少 50% 的结果，降序排列并与已有结果去重。
-  const qClean = cleanForSimilarity(raw)
-  const qGrams = bigramsOf(qClean)
-  if (qGrams.size >= 3) {
-    const existIds = new Set(matches.map((m) => m.id).filter(Boolean))
-    let simHits = []
-    for (const [id, entry] of index.byId) {
-      if (!entry.name && !entry.info) continue
-      if (existIds.has(id)) continue
-      if (!entry._grams) entry._grams = bigramsOf(cleanForSimilarity(entry.name + ' ' + entry.info))
-      const ratio = containmentRatio(qGrams, entry._grams)
-      if (ratio >= 0.5) simHits.push({ id, entry, ratio })
-    }
-    simHits.sort((a, b) => b.ratio - a.ratio)
-    /* 精确命中优先占用 limit，剩余额度用于相似度结果；发生截断时说明结果不完整，便于收窄查询。 */
-    const room = Math.max(0, maxMatches - matches.length)
-    if (room > 0) {
-      simHitsTruncated = Math.max(0, simHits.length - room)
-      simHits = simHits.slice(0, room)
-    } else {
-      simHitsTruncated = simHits.length
-      simHits = []
-    }
-    for (const hit of simHits) {
-      const score = Math.round(hit.ratio * 100) / 100
-      const info = (hit.entry.info || '(索引中无描述)').replace(/<[^>]+>/g, '')
-      matches.push({
-        id: hit.id, name: hit.entry.name,
-        info: info.slice(0, 400),
-        score,
-        file: hit.entry.file, line: hit.entry.line,
-        snippet: `相似度 ${Math.round(score * 100)}% · ID: ${hit.id} · 名称: ${hit.entry.name || '-'} · ${hit.entry.file}:${hit.entry.line}
-  描述: ${info.slice(0, 160)}
-  (对该 ID 再搜一次可获取完整定义)`,
-      })
     }
   }
 
@@ -429,7 +428,8 @@ export async function searchReference(nonameDir, { query, type = 'any', limit = 
   if (!raw) return { ok: false, error: 'query 不能为空：支持中文名、ID、空格分隔关键词或效果描述。' }
   if (raw.length > 1024) return { ok: false, error: 'query 超过 1024 字符，请缩短关键词。' }
   const maxMatches = Number.isSafeInteger(limit) ? Math.max(1, Math.min(limit, 10)) : 5
-  const index = await getIndex(nonameDir)
+  const engine = type === 'engine'
+  const index = await getIndex(nonameDir, engine)
   let start = { index: 0, offset: 0, line: 1 }, priorUnreadable = 0, priorMatchedStops = 0
   if (cursor !== undefined) {
     try {
@@ -438,7 +438,10 @@ export async function searchReference(nonameDir, { query, type = 'any', limit = 
     }
     catch (error) { return { ok: false, matches: [], query: raw, error: error.message } }
   }
-  const indexed = cursor === undefined ? searchIndexed(index, raw, maxMatches) : { matches: [], truncated: false }
+  const indexed = cursor !== undefined ? { matches: [] } : engine
+    ? searchEngine(index, raw, maxMatches, numberedExcerpt, excerptAround)
+    : searchIndexed(index, raw, maxMatches)
+  if (indexed.error) return { ok: false, matches: [], error: indexed.error, query: raw }
   const matches = indexed.matches
   let stream = { matches: [], next: null, bytesRead: 0, filesVisited: 0, filesExhausted: 0, filesStoppedAfterMatch: 0, unreadable: [], stopReason: 'complete' }
   if (index.streamFiles.length) {
@@ -449,6 +452,7 @@ export async function searchReference(nonameDir, { query, type = 'any', limit = 
   }
   const coverage = coverageOf(index, stream, priorUnreadable, priorMatchedStops)
   const result = { ok: matches.length > 0, matches, scanned: index.loaded.length + stream.filesVisited, query: raw, coverage }
+  if (engine && !matches.length) result.error = '未能确认该接口，请按当前游戏源码和调用位置核查。'
   if (indexed.truncated) result.truncated = '结果达到 limit=' + maxMatches + '，仍有匹配未展示；可收窄关键词或提高 limit（上限 10）。'
   if (stream.next) result.nextCursor = encodeCursor(index, raw, type, stream.next, priorUnreadable + stream.unreadable.length, priorMatchedStops + stream.filesStoppedAfterMatch)
   if (coverage.partial) {
@@ -457,6 +461,7 @@ export async function searchReference(nonameDir, { query, type = 'any', limit = 
       (coverage.streamFilesStoppedAfterMatch ? '大文件仅返回每文件首个命中片段，命中后的内容未继续扫描；可使用更精确的 ID 或关键词。' : '') +
       (coverage.fileLimitReached || coverage.depthLimitReached ? '目录枚举达到数量或深度上限。' : '')
   }
-  if (!matches.length) result.error = coverage.partial ? '本轮已扫描部分未命中；尚未检索的内容不能视为不存在。' : '未命中：可尝试中文技能名、技能/卡牌 ID、效果关键词或完整效果描述。'
+  if (indexed.warning) result.warning = [indexed.warning, result.warning].filter(Boolean).join('。')
+  if (!engine && !matches.length) result.error = coverage.partial ? '本轮已扫描部分未命中；尚未检索的内容不能视为不存在。' : '未命中：可尝试中文技能名、技能/卡牌 ID、效果关键词或完整效果描述。'
   return result
 }

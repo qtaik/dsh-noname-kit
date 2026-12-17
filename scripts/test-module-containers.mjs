@@ -3,13 +3,17 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { readProject } from '../src/project.js'
+import { listCatalog } from '../src/catalog.js'
 import testPaths from './fixtures/test-paths.cjs'
 import * as blocks from '../src/blocks.js'
-import { readExtension, listEntries, listEntrySkills, migrateAnchors, writeExtension } from '../src/write.js'
+import { readExtension, listEntries, listEntrySkills, migrateAnchors, migrateExtension, writeExtension } from '../src/write.js'
 
 const home = testPaths.assertTestPath(await mkdtemp(testPaths.tempPrefix('module-containers-')))
 const game = testPaths.assertTestPath(join(home, 'game'))
 const folder = 'ModuleFixture'
+const indexedSource = (code, file) => blocks.migrateCode(code, { file }).code ?? code
 const CHARACTERS = `const characters = {
   fixture_alpha: { sex: "male", group: "wei", hp: 4, skills: ["fixture_rise", "fixture_guard"] },
   fixture_beta: ["female", "wu", 3, ["fixture_guard"]],
@@ -591,6 +595,280 @@ game.import("extension", fixtureFactory);
       assert.equal(blocks.extractBlock(code, 'skill', 'fixture_inner'), null)
     })
   }
+  await test('split character entry waits for its imported modules and keeps original files on retry', async () => {
+    const folder = 'SplitFixture'
+    const base = join(game, 'extension', folder)
+    const opts = { folder, kind: 'character', style: 'module', splitPackage: { type:'character' } }
+    const entry = 'import "./main/precontent.js"; export const type="extension"; export default {name:"SplitFixture",package:{}}'
+    const index = 'import character from "./character.js"; import skill from "./skill.js"; import translate from "./translate.js"; export default {character,skill,translate}'
+    const files = {
+      'character/character.js': CHARACTERS,
+      'character/skill.js': SKILLS,
+      'character/translate.js': TRANSLATES,
+      'character/index.js': index,
+      'main/precontent.js': 'import "../character/index.js"'
+    }
+    const write = (file, code) => writeExtension(game, { ...opts, file, code })
+    for (const [file, code] of Object.entries({ ...files, 'extension.js':entry })) {
+      const draft = await writeExtension(null, { ...opts, writeMode:'manual', file, code })
+      assert.equal(draft.wrote, false)
+      assert.equal(draft.code, indexedSource(code, file))
+    }
+    assert.equal((await write('extension.js', entry)).ok, false)
+    await assert.rejects(readFile(join(base,'info.json')), { code:'ENOENT' })
+    for (const [file,code] of Object.entries(files)) {
+      if (file !== 'character/translate.js') assert.equal((await write(file, code)).wrote, true)
+    }
+    const missing = await write('extension.js', entry)
+    assert.equal(missing.wrote, false)
+    assert.match(missing.errors[0].message, /translate\.js/)
+    assert.equal((await write('character/translate.js', TRANSLATES)).wrote, true)
+    const disconnected = await write('extension.js', entry.replace('main/precontent.js','character/character.js'))
+    assert.equal(disconnected.ok, false)
+    assert.equal((await write('extension.js', entry.replace('import "./main/precontent.js";','/* import "./main/precontent.js"; */'))).ok, false)
+    await assert.rejects(readFile(join(base,'extension.js')), { code:'ENOENT' })
+    const created = await write('extension.js', entry)
+    assert.equal(created.wrote, true)
+    assert.ok(!created.warnings.some(w=>/会显示原始 ID|通常需要 sex/.test(w.message)))
+    const skills = await listEntrySkills(game, folder, 'fixture_alpha')
+    assert.deepEqual(skills.skills.map(s=>s.name), ['Rise','Guard'])
+    const edit = await writeExtension(game, {folder, file:'character/skill.js', edits:[{find:'power: 1,',replace:'power: 3,'}]})
+    assert.ok(edit.wrote && edit.backup)
+    assert.equal(await readFile(join(base,'character/skill.js'), 'utf8'), indexedSource(SKILLS, 'character/skill.js').replace('power: 1,','power: 3,'))
+    assert.equal(await readFile(join(base,'extension.js'), 'utf8'),entry)
+    assert.equal(await readFile(join(base,'character/translate.js'),'utf8'),indexedSource(TRANSLATES, 'character/translate.js'))
+  })
+
+  await test('existing packages keep their actual layout and mode registration paths', async () => {
+    for (const [folder,source,entryStyle] of [
+      ['Traditional','game.import("extension",function(){return {name:"Traditional",package:{}}})','classic'],
+      ['Inline','/* import "./card/index.js" */ export default {name:"Inline",package:{}}','module'],
+      ['Custom','import {game} from "../../noname.js"; import rules from "./src/night.js"; export default {name:"Custom",precontent(){game.addMode("old_night",rules,{translate:"夜战"})}}','module'],
+    ]) {
+      const base = join(game,'extension',folder)
+      await mkdir(base,{recursive:true})
+      await writeFile(join(base,'extension.js'),source)
+      const custom = folder === 'Custom'
+      if (custom) {
+        await mkdir(join(base,'src'))
+        await writeFile(join(base,'src/night.js'),'export default {start(){},score:1}')
+        assert.deepEqual((await listEntries(game,folder,'mode')).entries.map(item=>[item.id,item.file]),[['old_night','src/night.js']])
+      }
+      const info = await readExtension(game,folder,{inspectLayout:true})
+      assert.equal(info.entryStyle,entryStyle)
+      assert.equal(info.layoutHint.includes('引用了包内模块'),custom)
+      const change = custom ? {file:'src/night.js',edits:[{find:'score:1',replace:'score:2'}]} : {edits:[{find:'package:{}',replace:'package:{version:"2"}'}]}
+      const updated = await writeExtension(game,{folder,...change})
+      assert.ok(updated.wrote && updated.backup)
+      assert.equal(await readFile(join(base,'extension.js'),'utf8'),custom ? source : source.replace('package:{}','package:{version:"2"}'))
+      await assert.rejects(readFile(join(base,'mode/old_night.js')),{code:'ENOENT'})
+    }
+  })
+  await test('a split mode uses its menu title in the project, edit picker and catalog without adding a translation block', async () => {
+    const folder = 'ModeMenu', base = join(game, 'extension', folder)
+    await mkdir(join(base, 'mode'), { recursive: true })
+    const source = 'import {game,lib} from "../../noname.js"; import night from "./mode/pack_night.js"; export default function(){return {name:"ModeMenu",precontent(){if(!lib.mode.pack_night) game.addMode("pack_night",night,{translate:"夜航"})}}}'
+    await writeFile(join(base, 'extension.js'), source)
+    await writeFile(join(base, 'mode/pack_night.js'), 'export default {name:"pack_night",start(){}}')
+    const modes = async () => (await listEntries(game, folder, 'mode')).entries
+    const project = await readProject(game, folder)
+    assert.deepEqual(project.entries.filter(e => e.kind === 'mode').map(e => [e.name, e.id, e.file]), [['夜航','pack_night','mode/pack_night.js']])
+    assert.deepEqual((await modes()).map(e => e.name), ['夜航'])
+    const catalog = await listCatalog(game, { source:'extension', kind:'mode', pack:folder })
+    assert.deepEqual(catalog.packs[0].modes.map(m => m.name), ['夜航'])
+    const blocks = (await readExtension(game, folder, {listBlocks:true})).blocks.blocks
+    assert.deepEqual(blocks.map(b => b.key), ['mode:pack_night'])
+    await writeFile(join(base,'extension.js'), source.replace('../../noname.js', './noname.js'))
+    const local = await listCatalog(game, { source:'extension', kind:'mode', pack:folder })
+    assert.equal(local.packs[0].modes[0].name, '')
+    assert.deepEqual((await modes()).map(e => e.name), [''])
+    for (const label of ['translate:getName()', 'translate:"未定",...other', 'translate:"甲",translate:"乙"', 'get translate(){throw Error()}']) {
+      await writeFile(join(base,'extension.js'), source.replace('translate:"夜航"', label))
+      assert.deepEqual((await modes()).map(e => e.name), [''], label)
+    }
+    await writeFile(join(base,'extension.js'), source.replace('})}}}', '});game.addMode("pack_night",night,{translate:"异名"})}}}'))
+    assert.deepEqual((await modes()).map(e => e.name), [''])
+  })
+  const rule = 'export const nnkMechanic_pack_relay = { id:"pack_relay", name:"接力", kind:"shared-rule", description:"按设定数量摸牌", resolve(player,n){player.draw(n)} }'
+  const mode = 'export default { name:"pack_night", start(){}, translate:{ pack_night:"夜战" } }'
+  await test('compact properties support bounded insert, replace and delete without moving adjacent statements', () => {
+    const options = { file:'card/card.js' }
+    const raw = 'const note = "/*#noname-kit-begin card:first*/";\r\nexport default {first:{type:"basic"},second:{type:"equip"}};\r\n'
+    const indexed = blocks.migrateCode(raw, options)
+    assert.equal(indexed.blocks, 2)
+    assert.equal(blocks.stripAnchors(indexed.code, options), raw)
+    const edit = blocks.assembleBlocks(indexed.code, [
+      {kind:'card',id:'second',code:'second:{type:"trick"},'},
+      {kind:'card',id:'third',code:'third:{type:"basic"}'},
+    ], [], ['card:first'], options)
+    assert.deepEqual(edit.errors, [])
+    assert.equal(blocks.stripAnchors(edit.code, options), raw.replace('first:{type:"basic"},second:{type:"equip"}','third:{type:"basic"},second:{type:"trick"}'))
+    const last = blocks.assembleBlocks(edit.code, [], [], ['card:second'], options)
+    assert.deepEqual(last.errors, [])
+    assert.deepEqual(blocks.scanEffectiveAnchored(last.code,options).map(b=>b.key),['card:third'])
+    assert.ok(blocks.stripAnchors(last.code, options).includes('export default {third:{type:"basic"},};'))
+  })
+  await test('all mechanism conventions and an inline registered mode keep their declaration and registration', () => {
+    for (const [kind,method] of [['shared-rule','resolve'],['skill-type','createSkill'],['global-rule','install']]) {
+      const raw = rule.replace('shared-rule',kind).replace('resolve(',method+'(')
+      const m = blocks.migrateCode(raw)
+      assert.equal(m.blocks,1)
+      const body = blocks.scanEffectiveAnchored(m.code)[0]
+      assert.equal(body.key,'mechanic:pack_relay')
+      assert.ok(body.text.startsWith('{') && body.text.endsWith('}'))
+      const edit = blocks.assembleBlocks(m.code,[{kind:'mechanic',id:'pack_relay',code:body.text.replace('draw(n)','draw(n+1)')}])
+      assert.deepEqual(edit.errors,[])
+      assert.equal(blocks.stripAnchors(edit.code),raw.replace('draw(n)','draw(n+1)'))
+      assert.ok(blocks.assembleBlocks(m.code,[],[],[body.key]).errors.length)
+      assert.ok(blocks.assembleBlocks(m.code,[{kind:'mechanic',id:'pack_relay',code:body.text.replace('pack_relay','other')}]).errors.length)
+    }
+    const raw = 'game.addMode("pack_moon",{start(){return 1}}, {translate:"月下"})'
+    const opts = {file:'extension.js'}
+    const m = blocks.migrateCode(raw,opts)
+    assert.equal(m.blocks,1)
+    const edit = blocks.assembleBlocks(m.code,[{kind:'mode',id:'pack_moon',code:'{start(){return 2}}'}],[],[],opts)
+    assert.deepEqual(edit.errors,[])
+    assert.equal(blocks.stripAnchors(edit.code,opts),raw.replace('return 1','return 2'))
+    assert.ok(blocks.migrateCode('if(enabled) '+raw,opts).error)
+    assert.ok(blocks.migrateCode(raw.replace('"pack_moon"','getId()'),opts).error)
+  })
+
+  await test('existing split packages can opt in, replace a mode and still edit its nested translation separately', async () => {
+    const folder = 'BlockFixture', base = join(game,'extension',folder)
+    const files = {
+      'mechanic/pack_relay.js':rule, 'mode/pack_night.js':mode,
+      'extension.js':'import night from "./mode/pack_night.js"; import "./mechanic/pack_relay.js"; export default {name:"BlockFixture",precontent(){game.addMode("pack_night",night,{translate:"夜战"})}}',
+    }
+    for (const [file,code] of Object.entries(files)) {
+      await mkdir(join(base,file,'..'),{recursive:true})
+      await writeFile(join(base,file),code)
+    }
+    const list = async () => (await readExtension(game,folder,{listBlocks:true})).blocks.blocks
+    const before = await list()
+    assert.deepEqual(before.map(x=>x.key).sort(),['mechanic:pack_relay','mode:pack_night','translate:pack_night'])
+    assert.ok(before.every(x=>x.virtual))
+    const result = await migrateExtension(game,folder)
+    assert.equal(result.totalBlocks,3,JSON.stringify(result))
+    assert.equal(result.totalFiles,2)
+    assert.equal(result.filesChanged,2)
+    const unchanged = await migrateExtension(game,folder)
+    assert.equal(unchanged.totalBlocks,3)
+    assert.equal(unchanged.filesChanged,0)
+    assert.equal(unchanged.totalInserted,0)
+    assert.ok(unchanged.files.every(f => !f.backup))
+    for (const item of result.files) assert.equal(await readFile(join(game,item.backup),'utf8'),files[item.file])
+    assert.ok((await list()).every(x=>!x.virtual))
+    const file = 'mode/pack_night.js'
+    const original = await readFile(join(base,file),'utf8')
+    const replace = (blocks) => writeExtension(game,{folder,file,blocks})
+    const body = {kind:'mode',id:'pack_night',code:mode.slice(mode.indexOf('{')).replace('start(){}','start(){return 1}')}
+    const translation = {kind:'translate',id:'pack_night',code:'pack_night:"暮战"'}
+    assert.equal((await replace([body,translation])).wrote,false)
+    assert.equal((await replace([{...body,code:'{name:"pack_night",start(){}}'}])).wrote,false)
+    assert.equal(await readFile(join(base,file),'utf8'),original)
+    const edit = await replace([body])
+    assert.ok(edit.wrote && edit.backup, JSON.stringify(edit.errors))
+    assert.ok((await list()).every(x=>!x.virtual))
+    assert.ok((await replace([translation])).wrote)
+    const updated = await readExtension(game,folder,{block:'mode:pack_night'})
+    assert.equal(updated.file,file)
+    const expected = 'export default ' + body.code.replace('夜战','暮战')
+    assert.equal(blocks.stripAnchors('export default ' + updated.code, {file}), expected)
+    assert.equal(blocks.stripAnchors(await readFile(join(base,file),'utf8'), {file}), expected)
+    assert.equal(await readFile(join(base,'extension.js'),'utf8'),files['extension.js'])
+  })
+
+  const cardFiles = {
+    'card/card.js':'export default {pack_map:{type:"equip",subtype:"equip5",skills:["pack_draw"]}}',
+    'card/translate.js':'export default {pack_map:"地图",pack_map_info:"准备阶段摸一张牌",pack_draw:"引路",pack_draw_info:"摸一张牌"}',
+    'card/index.js':'import card from "./card.js"; import translate from "./translate.js"; export default {card,translate}',
+  }
+  await test('split package entry checks only the requested category and reachable modules', async () => {
+    for (const type of ['card','mechanic','mode']) {
+      const folder = 'New_' + type
+      const opts = { folder, style:'module', splitPackage:{ type, mechanicId:'pack_relay' } }
+      const files = type === 'card' ? cardFiles : type === 'mechanic' ? { 'mechanic/pack_relay.js':rule } : { 'mode/pack_night.js':mode }
+      const imports = type === 'card' ? 'import card from "./card/index.js";' : type === 'mechanic'
+        ? 'export {nnkMechanic_pack_relay} from "./mechanic/pack_relay.js";' : 'import night from "./mode/pack_night.js";'
+      const hook = type === 'card' ? 'package:{card}' : type === 'mode' ? 'precontent(){game.addMode("pack_night",night,{translate:"夜战"})}' : 'package:{}'
+      const entry = imports + 'export default { name:"' + folder + '", ' + hook + '}'
+      const submit = (code,extra) => writeExtension(game, { ...opts, code, ...extra })
+      const entryPath = join(game, 'extension', folder, 'extension.js')
+      for (const [file,code] of Object.entries({...files, 'extension.js':entry})) {
+        const draft = await writeExtension(null, {...opts,file,code,writeMode:'manual'})
+        assert.equal(draft.wrote, false)
+        assert.equal(draft.code, indexedSource(code, file))
+      }
+      assert.equal((await submit(entry)).ok, false, type + ' missing imports')
+      for (const [file,code] of Object.entries(files)) assert.ok((await submit(code,{file})).wrote, file)
+      await submit('export default {other:1}',{file:'irrelevant.js'})
+      const wrong = await submit('import "./irrelevant.js"; export default {name:"'+folder+'"}')
+      assert.equal(wrong.ok, false)
+      assert.match(wrong.errors[0].message, new RegExp(type + '/'))
+      if (type === 'card') {
+        const required = await submit(entry,{splitPackage:{ type,includePile:true }})
+        assert.match(required.errors[0].message,/card\/list\.js/)
+      }
+      if (type === 'mechanic') {
+        await submit(rule.replaceAll('pack_relay','other'),{file:'mechanic/pack_wrong.js'})
+        const wrongId = await submit(entry.replaceAll('pack_relay','pack_wrong'),{splitPackage:{type,mechanicId:'pack_wrong'}})
+        assert.match(wrongId.errors[0].message,/nnkMechanic_pack_wrong/)
+      }
+      await assert.rejects(readFile(entryPath),{code:'ENOENT'})
+      const created = await submit(entry, type === 'card' ? {kind:'card'} : {})
+      assert.ok(created.wrote,JSON.stringify(created.errors))
+      assert.ok(!created.warnings.some(w=>/未发现 package.card.list|核对卡牌 type/.test(w.message)))
+      const info = await readExtension(game,folder,{inspectLayout:true})
+      assert.equal(info.entryStyle,'module')
+      assert.match(info.layoutHint,/引用了包内模块/)
+    }
+  })
+  await test('mixed package loads one mode, uses a shared mechanic from a card skill and preserves unrelated source', async () => {
+    const folder = 'MixedFixture'
+    const base = join(game,'extension',folder)
+    const files = {
+      ...cardFiles,
+      'card/skill.js':'import {nnkMechanic_pack_relay} from "../mechanic/pack_relay.js"; export default {pack_draw:{trigger:{player:"phaseZhunbeiBegin"},forced:true,content(event,trigger,player){nnkMechanic_pack_relay.resolve(player,1)}}}',
+      'card/list.js':'export default [["heart",7,"pack_map"]]',
+      'card/index.js':'import card from "./card.js"; import skill from "./skill.js"; import list from "./list.js"; import translate from "./translate.js"; export default {card,skill,translate,list}',
+      'mechanic/pack_relay.js':rule,
+      'character/character.js':CHARACTERS, 'character/skill.js':SKILLS, 'character/translate.js':TRANSLATES,
+      'character/index.js':'import character from "./character.js"; import skill from "./skill.js"; import translate from "./translate.js"; export default {character,skill,translate}',
+      'mode/pack_night.js':mode,
+      'extension.js':'import character from "./character/index.js"; import card from "./card/index.js"; import night from "./mode/pack_night.js"; export default {name:"MixedFixture",package:{character,card},precontent(){game.addMode("pack_night",night,{translate:"夜战"})}}'
+    }
+    for (const [file,code] of Object.entries(files)) {
+      const out = await writeExtension(game,{folder,file,code,splitPackage:{type:'card',includePile:true}})
+      assert.ok(out.wrote, JSON.stringify({file,errors:out.errors}))
+    }
+    const indexed = (await readExtension(game,folder,{listBlocks:true})).blocks.blocks
+    assert.ok(indexed.length && indexed.every(b=>!b.virtual && !b.ambiguous && !b.readOnly), JSON.stringify(indexed.filter(b=>b.virtual || b.readOnly)))
+    assert.deepEqual([...new Set(indexed.map(b=>b.kind))].sort(),['card','character','mechanic','mode','skill','translate'])
+    const pack = (await import(pathToFileURL(join(base,'extension.js')).href)).default.package
+    const actor = {draw(n){ this.count = n }}
+    pack.card.skill.pack_draw.content(null,null,actor)
+    assert.equal(actor.count,1)
+    assert.deepEqual(pack.card.list,[['heart',7,'pack_map']])
+    assert.equal(pack.card.translate.pack_map,'地图')
+    assert.ok(pack.character.character.fixture_alpha)
+    const project = await readProject(game,folder)
+    assert.deepEqual(project.mechanics.map(m=>m.id),['pack_relay'])
+    for (const [kind,id,file] of [['character','fixture_alpha','character/character.js'],['card','pack_map','card/card.js'],['skill','pack_draw','card/skill.js'],['mode','pack_night','mode/pack_night.js']]) {
+      const hits = project.entries.filter(e=>e.kind===kind && e.id===id)
+      assert.deepEqual(hits.map(e=>e.file),[file], kind+' points to its physical definition: '+JSON.stringify(hits))
+      assert.equal(hits[0].ambiguous,false)
+    }
+    const listed = await listEntries(game, folder, 'mode')
+    assert.deepEqual(listed.entries.map(e=>[e.id,e.file,e.ambiguous]),[['pack_night','mode/pack_night.js',false]])
+    const edit = await writeExtension(game,{folder,file:'card/translate.js',edits:[{find:'地图',replace:'舆图'}]})
+    assert.ok(edit.wrote && edit.backup)
+    for (const [file,code] of Object.entries(files)) assert.equal(await readFile(join(base,file),'utf8'),indexedSource(file==='card/translate.js'?code.replace('地图','舆图'):code, file))
+    await writeFile(join(base,'mode/other.js'),mode)
+    const ambiguous = (await listEntries(game, folder, 'mode')).entries
+    assert.equal(ambiguous.length,2)
+    assert.ok(ambiguous.every(entry=>entry.ambiguous))
+  })
+
   console.log(JSON.stringify({ passed, failed: failures.length, total: passed + failures.length, failures }, null, 2))
 } finally {
   await rm(testPaths.assertTestPath(home), { recursive: true, force: true })

@@ -31,8 +31,12 @@ try {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const supported = manifest.engines.dsh.split('||').map(value => value.trim())
   eq(manifest.peerDependencies['@deepseek-ai/dsh-tools'], manifest.engines.dsh, '工具依赖与 DSH 宿主的版本范围一致')
-  for (const runtime of ['0.3.0-rc.1', '0.3.0-rc.2', '0.2.2-rc.5', '0.2.1-rc.5']) {
+  for (const runtime of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.2.2-rc.5', '0.2.1-rc.5']) {
     ok(supported.includes(runtime), '允许使用 DSH ' + runtime + ' 的用户更新插件')
+  }
+
+  for (const [runtime, status] of Object.entries(manifest.dsh.compatibility.dshReleases)) {
+    if (status === 'compatible') ok(supported.includes(runtime), '兼容列表中的 DSH ' + runtime + ' 满足安装要求')
   }
 
   // ── 1) 版本解析 ──

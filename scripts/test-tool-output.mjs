@@ -9,6 +9,9 @@ import { validateExtensionCode } from '../src/validate.js'
 import { createMediaDelivery, mediaToolResult } from '../src/media-delivery.js'
 import { resolveWriteContext } from '../src/write-context.js'
 
+import { writeExtension } from '../src/write.js'
+import { changedRuleFacts } from '../src/rule-review.js'
+
 let passed = 0
 function check(value, label) { assert.ok(value, label); passed++; console.log('ok', label) }
 const rendered = fn => fn.map(x => x.text).join('\n')
@@ -16,6 +19,59 @@ check(rendered(renderExtensionRead({}, { folder: 'Example', code: 'SOURCE_VISIBL
 check(rendered(renderExtensionRead({}, { folder: 'Example', code: 'SOURCE_VISIBLE', files: [], notes: ['LESSON'] })).includes('LESSON'), 'notes and source are both rendered')
 check(rendered(renderExtensionRead({}, { folder: 'Example', files: ['extension.js'], error: 'READ_ERROR', coverage: { complete: false } })).includes('extension.js'), 'read errors retain file and coverage diagnostics')
 check(rendered(renderExtensionWrite({ folder: 'Example' }, { ok: true, wrote: false, code: 'MANUAL_CODE' })).includes('MANUAL_CODE'), 'manual output includes the actual validated code')
+const ruleCode = `export default function () {
+  return { name: "Example", package: {
+    skill: { skill: {
+      stable: { enable: "phaseUse", usable: 2 },
+      watch: { trigger: { player: ["phaseBegin", "phaseEnd"] }, usable: 1,
+        selectCard() { throw Error("not run") },
+        subSkill: { pick: { enable: "phaseUse", position: "he", selectTarget: [1, 2] } } }
+    } },
+    card: { card: { sample: { type: "trick", enable: true, selectTarget: -1 } } }
+  } }
+}`
+const draft = await writeExtension(null, { folder: 'Example', code: ruleCode, writeMode: 'manual' })
+const draftText = rendered(renderExtensionWrite({}, draft))
+check(draft.ok && !draft.wrote && draftText.includes(ruleCode) && !draftText.includes('旧 snapshot'), 'manual rule feedback preserves the complete draft and does not require a disk read')
+check(draft.ruleFacts.some(item => item.includes('trigger.player=["phaseBegin","phaseEnd"] usable=1')) &&
+  draft.ruleFacts.some(item => item.includes('sample enable=true selectTarget=-1')), 'skill trigger, limit and card target declarations come from the assembled code')
+check(draft.ruleFacts.every(item => !/selectCard|not run/.test(item)) && draftText.includes('未推断动态条件'), 'dynamic values are not executed or presented as literal evidence')
+const delta = changedRuleFacts(ruleCode, ruleCode.replace('"he"', '"e"'), 'extension.js')
+check(delta.some(item => item.includes('watch.pick enable="phaseUse" position="e" selectTarget=[1,2]')) &&
+  delta.every(item => !/stable|sample/.test(item)), 'changed subskill values are visible while untouched siblings are omitted')
+check(changedRuleFacts(ruleCode, ruleCode, 'extension.js').length === 0, 'unchanged source produces no rule excerpt')
+const autoText = rendered(renderExtensionWrite({}, {ok:true, wrote:true, path:'Example/extension.js', ruleFacts:delta}))
+check(autoText.includes('position="e"') && autoText.includes('旧 snapshot') && autoText.includes('应排除'), 'successful writes focus review on affected scope and fresh reads')
+check(!rendered(renderExtensionWrite({}, {ok:false, error:'BAD', ruleFacts:delta})).includes('position='), 'rejected source is never presented as the delivered result')
+const branches = `export const skill = {
+  exchange: {
+    enable: ['chooseToUse', 'chooseToRespond'],
+    position: 'ej',
+    prompt: '选择装备区的一张牌当【飞舟】打出',
+    viewAs(cards) { throw Error('never execute') }
+  },
+  quiet: { trigger: { player: 'phaseBegin' }, forced: true }
+}
+export const translate = {
+  exchange_info: '可以将装备区的牌当【飞舟】打出，或将判定区的牌当【流火】使用。',
+  quiet_info: '本回合不能使用牌。'
+}`
+const wording = changedRuleFacts('', branches, 'skill.js')
+check(wording.some(row => row.includes('exchange_info 用词 装备区 【飞舟】 打出 判定区 【流火】 使用')) &&
+  wording.some(row => row.includes('exchange.prompt 用词 装备区 【飞舟】 打出')), 'each outcome keeps its own wording, separate from the current prompt')
+const patchedText = branches.replace('【流火】使用。', '【流火】使用或打出。')
+const textOnly = changedRuleFacts(branches, patchedText, 'skill.js')
+check(textOnly.some(row => row.includes("position='ej'")) && textOnly.some(row => row.endsWith('【流火】 使用 打出')) &&
+  textOnly.every(row => !row.includes('quiet')), 'a description edit brings back the corresponding unchanged rule only')
+const codeOnly = changedRuleFacts(branches, branches.replace("position: 'ej'", "position: 'es'"), 'skill.js')
+check(codeOnly.some(row => row.includes("position='es'")) && codeOnly.some(row => row.includes('判定区')) &&
+  codeOnly.every(row => !row.includes('quiet')), 'a code edit can be compared to the existing description in the same file')
+const renderedTerms = rendered(renderExtensionWrite({}, {ok:true, wrote:true, path:'Example/skill.js', ruleFacts:codeOnly}))
+check(renderedTerms.includes('逐种牌') && !renderedTerms.includes('never execute') && !renderedTerms.includes('警告'), 'review cues do not execute code or turn differing branches into a reported error')
+check(!autoText.includes('逐种牌'), 'a rule without card actions gets no card-action reminder')
+const textModule = 'export const translate = { page_info: "无关原文。只能响应，不能使用牌。", other_info: "不涉及用牌" }'
+const separate = changedRuleFacts('', textModule, 'translate.js')
+check(separate.length === 1 && separate[0].includes('只能 响应 不能 使用') && !separate[0].includes('无关原文'), 'standalone translations preserve negation and do not copy surrounding prose')
 const partial = rendered(renderExtensionWrite({}, { ok: true, wrote: true, path: 'Example/extension.js', infoError: 'INFO_FAIL', warnings: [{ message: 'WARN' }] }))
 check(partial.includes('INFO_FAIL') && partial.includes('WARN') && partial.includes('未完整交付'), 'metadata failure and warnings remain visible after a successful code write')
 check(rendered(renderImageCopy({}, { ok: true, copied: ['x.jpg'], warning: 'TASK_FAIL' })).includes('TASK_FAIL'), 'image registration failure is shown after a successful copy')

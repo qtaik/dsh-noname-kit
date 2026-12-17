@@ -53,6 +53,13 @@ await test('01 manual kind:card preserves exact source and stays nonblocking', a
 await test('01 control static translations plus shared art stay clean', async () => {
   assert.deepEqual(await check('', pack("{type:'basic',cardimage:'sha'}")), [])
 })
+await test('reading a nested event member in a character skill is not a cyclic card dependency', async () => {
+  const source = `export default function () { return {name:'Example',package:{
+    skill:{skill:{swap:{check(card){const owner=_status.event.player;return get.value(card,owner)}}}},
+    card:{card:{},translate:{},list:[]}
+  }} }`
+  assert.deepEqual(await check('', source), [])
+})
 await test('02 nested member mutation participates in change detection', async () => {
   const before = pack('d', "const d={image:'shared'};const holder={foo:d};holder.foo.image='shared';")
   imageFeedback(await check(before, before.replace("holder.foo.image='shared'", "holder.foo.image=''")))

@@ -150,7 +150,7 @@ function descriptionOf(skills) {
  * target 标记编辑已有条目。packageMeta 记录新包需求，名称取目标目录名。
  * 写入工具以登记的 writeMode 为准。
  */
-export async function createTask(dshHome, { id, folder, packageMeta, type, title, mechanic, charInfo, newFaction, portraitVideo, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
+export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, newFaction, portraitVideo, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
   return withJsonFileLock(tasksPath(dshHome), async () => {
     if (typeof id !== 'string' || !ID_RE.test(id.trim())) {
       return { ok: false, error: `任务ID「${id}」不合法:只允许中文/字母/数字/下划线/连字符,长度 1-64。` }
@@ -191,11 +191,17 @@ export async function createTask(dshHome, { id, folder, packageMeta, type, title
     if (namesError) return { ok: false, error: namesError }
     const taskTarget = taskType === 'mechanic' && target
       ? { kind: 'mechanic', id: mechanism.mechanic.id }
-      : target && (target.kind === 'character' || target.kind === 'card')
+      : target && (target.kind === 'character' || target.kind === 'card' || (taskType === 'mode' && target.kind === 'mode'))
       && typeof target.id === 'string' && ID_RE.test(target.id.trim())
       ? { kind: target.kind, id: target.id.trim() }
       : null
     const creatingCharacter = taskType === 'character' && !target;
+    // 兼容早期只为武将任务记录结构的工坊。
+    const layout = packageLayout ?? characterLayout
+    if ((characterLayout != null && (!creatingCharacter || packageLayout != null)) ||
+        (layout != null && (!metadata || !['character', 'card', 'mechanic', 'mode'].includes(type) || !['single', 'split'].includes(layout)))) {
+      return { ok: false, error: '仅新建扩展包可选择单文件或模块化分文件。' }
+    }
     let faction = null;
     let video = '';
     if (creatingCharacter && newFaction != null) {
@@ -227,6 +233,7 @@ export async function createTask(dshHome, { id, folder, packageMeta, type, title
       title: taskType === 'mechanic' ? title.trim() : String(title || '').slice(0, 60),
       ...(taskType === 'mechanic' ? { mechanic: mechanism.mechanic } : {}),
       ...(metadata ? { packageMeta: metadata } : {}),
+      ...(layout ? { packageLayout: layout } : {}),
       ...(generationOnly ? { generationOnly: true } : {}),
       charInfo: String(charInfo || '').slice(0, 500),
       newFaction: faction,

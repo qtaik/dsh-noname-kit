@@ -412,6 +412,23 @@ try {
     ok(!saved.some(task => task.id === '颜色-错误'), '规范化颜色随任务保存，兼容无颜色及纯黑，非法颜色不登记')
   }
 
+  {
+    const input = { id:'分包-01', type:'character', folder:'分包', packageMeta:{version:'1.0'}, skills:[{name:'试作'}], packageLayout:'split' }
+    for (const type of ['character','card','mode','mechanic']) {
+      const id = '分包-' + type
+      const options = type === 'mechanic' ? {title:'接力',mechanic:{id:'relay',kind:'shared-rule',description:'接力',invocation:'结算后',rules:'移交目标'}} : {}
+      const made = await tasks.createTask(home,{...input,id,type,...options})
+      assert.ok(made.ok,made.error)
+      const task = await tasks.getTask(home,id)
+      ok(task.packageLayout === 'split' && !('packageLayout' in task.packageMeta), type+' 分文件结构随任务保存，不写入扩展元数据')
+    }
+    const create = extra => tasks.createTask(home, { ...input, ...extra })
+    assert.equal((await create({type:'card',characterLayout:'split'})).ok, false)
+    assert.equal((await create({packageMeta:null})).ok, false)
+    assert.equal((await create({packageLayout:'invalid'})).ok, false)
+    ok((await create({packageLayout:'single'})).task.packageLayout === 'single', '结构仅供新建包选择，非法请求未占用任务编号')
+  }
+
   console.log('\n全部通过:' + passed + ' 项')
 } finally {
   rmSync(home, { recursive: true, force: true })

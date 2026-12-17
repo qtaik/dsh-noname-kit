@@ -1,7 +1,7 @@
 import { opendir, lstat } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import { assertNoLinkPath, extRootOf, safeFolderPath } from './write.js'
-import { readBoundedBytes, readBoundedUtf8, loadPackageSources, readGap, PACKAGE_READ_LIMITS } from './package-read.js'
+import { readBoundedBytes, readBoundedUtf8, loadPackageSources, modeDefinitions, readGap, PACKAGE_READ_LIMITS } from './package-read.js'
 import { sourceModel } from './module-parser.js'
 import { localImagePath } from './card-checks.js'
 import { mechanicsFromSources } from './mechanics.js'
@@ -278,10 +278,7 @@ export async function readProject(dir, folder) {
     const id = t.id.slice(0,-5)
     descriptions.set(id,descriptions.has(id) ? '' : text(t.literalValue,3500))
   }
-  for (const r of model?.registrations || []) {
-    if (r.kind !== 'mode' || !r.id) continue
-    rows.push({kind:'mode',id:r.id,file:r.file,start:r.start??r.descriptor?.open??0,end:r.end??r.descriptor?.close??0,conditional:r.conditional})
-  }
+  for (const mode of modeDefinitions(model)) rows.push(mode)
   const data = mechanicsFromSources(modules)
   const distinct = new Map(), counts = new Map()
   for (const row of rows) distinct.set(JSON.stringify([row.file,row.start,row.kind,row.id]),row)
@@ -295,7 +292,7 @@ export async function readProject(dir, folder) {
   for (const row of entries) {
     row.ambiguous = counts.get(row.kind+':'+row.id)>1
     const nested = row.kind==='card' && !row.ambiguous && !model.displayNames.has(row.id) ? nestedCards.get(row.id) : undefined
-    row.name = text(model.displayNames.get(row.id)) || text(nested?.name) || row.id
+    row.name = text(row.menuName) || text(model.displayNames.get(row.id)) || text(nested?.name) || row.id
     row.description = descriptions.get(row.id) ?? text(nested?.description,3500)
     row.line = lines.get(row.file)?.(row.start) || 1
     if (row.group) {

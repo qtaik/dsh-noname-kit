@@ -4,21 +4,21 @@
  */
 import z from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { join, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { normalizeSignalingUrl } from './online-kernel/keepalive/signaling-config.js'
-import { statSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { lstatSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { createGeneratedOutputStore, generatedOutputOwner } from './src/generated-output.js'
 import { createPresetToolRegistrar } from './src/tool-scope.js'
 import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy } from './src/tool-output.js'
 import { validateFileCode } from './src/validate.js'
-import { searchReference } from './src/reference.js'
+import { referenceSnapshot, searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
 import { readProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
-import { writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
+import { assertNoLinkPath, writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
 import { listMechanics } from './src/mechanics.js'
 import { readHistory, archiveTask, listExtensionHistories, recordBackup, deleteNote } from './src/history.js'
@@ -209,16 +209,30 @@ export function apply(ctx, config) {
   const avatarsCache = { at: 0, list: null, err: '', dir: '' }
 
   // The preset reads current settings without adding context to other modes.
-  ctx.provide('nonameKitEnvironment', () => ({ active, nonameDir }))
+  ctx.provide('nonameKitEnvironment', () => ({
+    active, nonameDir,
+    referenceSnapshot: engine => active ? referenceSnapshot(nonameDir, engine) : undefined,
+    // A native read can cover files outside the reference index. Only check metadata in the configured tree.
+    sourceStamp(path) {
+      if (!active || typeof path !== 'string' || !isAbsolute(path)) return
+      const file = relative(nonameDir, path).split(sep).join('/')
+      if (isAbsolute(file) || file.includes('..') || !/^[\p{L}\p{N}_. @()/+·（）【】\[\]-]{1,140}\.(?:[cm]?[jt]sx?|json)$/u.test(file)) return
+      try {
+        assertNoLinkPath(path)
+        const s = lstatSync(path, { bigint: true })
+        if (s.isFile()) return { file, version: [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':') }
+      } catch { /* A missing or inaccessible file supplies no reusable location. */ }
+    },
+  }))
 
   // 工具在无名杀预设内注册，继续共享工坊的动态配置和任务状态。
   const registerDeveloperTools = (ctx) => {
   ctx.tools.register(defineTool({
     name: 'noname_search_reference',
-    description: 'Find skill, character and card reference implementations by Chinese name, ID, effect keywords or description. Search for the mechanisms needed by the current task; different implementations you have actually read may be combined, and an exact combined match is not required. Stop once the references sufficiently support the current approach; do not exhaust candidates or continue solely because coverage.partial is true. This is not a complete engine API index; verify engine API contracts with general read/search tools against current game source. Files up to 5 GiB are supported: ordinary files use a bounded index; large files return the first bounded excerpt per file, requiring all query words within one 16 KiB source window. Large files use chunked search. Results are limited; coverage.partial means content remains unsearched or was skipped, not that it does not exist. If more reference evidence is needed and nextCursor is present, repeat the same query/type with cursor=nextCursor to continue. A full description can return similarity >=50% candidates; read the definition of any candidate you rely on, for example by searching its ID.',
+    description: '查当前游戏源码。技能、武将、卡牌按名称、ID 或效果搜索，优先返回一到两个实际定义，其余给摘要。definition 是已定位的源码，summary 仅为译文，截断时按需用 ID 或定点读取补齐。type=engine 可合并查询引擎方法与调用示例，candidate 和 call 不能代替定义。已读实现能够解释当前问题就复用，缺什么查什么。目录或大文件未搜完不代表不存在，只有仍需证据时用 nextCursor 续查。',
     parameters: {
-      query: { type: 'string', required: true, description: 'Keywords, space-separated.' },
-      type: { type: 'string', enum: ['any', 'skill', 'character', 'card'], description: 'Scope, default any.' },
+      query: { type: 'string', required: true, description: '中文名、ID、关键词、完整效果，或在 engine 模式传 1 至 4 个空格分隔的接口名，例如 player.chooseToRespond get.autoViewAs。' },
+      type: { type: 'string', enum: ['any', 'skill', 'character', 'card', 'engine'], description: '查参考默认 any，查引擎方法用 engine。' },
       limit: { type: 'integer', description: 'Max matches per call, default 5, maximum 10.' },
       cursor: { type: 'string', description: 'Opaque nextCursor from the previous result. Keep query/type unchanged. Omit to start a fresh search; after a source change or host restart, start again.' },
     },
@@ -227,7 +241,10 @@ export function apply(ctx, config) {
         ok: { type: 'boolean', required: true },
         matches: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
           id: { type: 'string' }, name: { type: 'string' }, info: { type: 'string' },
-          score: { type: 'number' },
+          score: { type: 'number' }, kind: { type: 'string' },
+          example: { type: 'object', additionalProperties: false, properties: {
+            file: { type: 'string', required: true }, line: { type: 'integer', required: true }, snippet: { type: 'string', required: true },
+          } },
           file: { type: 'string', required: true }, line: { type: 'integer', required: true }, snippet: { type: 'string', required: true },
         } } },
         scanned: { type: 'integer' },
@@ -236,7 +253,7 @@ export function apply(ctx, config) {
         warning: { type: 'string' },
         nextCursor: { type: 'string' },
         coverage: { type: 'object', additionalProperties: false, properties: {
-          partial: { type: 'boolean', required: true },
+          partial: { type: 'boolean', required: true }, snapshot: { type: 'string' },
           indexedFiles: { type: 'integer' }, indexedBytes: { type: 'integer' },
           largeFiles: { type: 'integer' }, largeFilesPending: { type: 'integer' },
           streamBytesRead: { type: 'integer' }, streamFilesExhausted: { type: 'integer' },
@@ -265,7 +282,7 @@ export function apply(ctx, config) {
       code: { type: 'string', required: true, description: 'Complete content of the file being checked, not an isolated skill property.' },
       file: { type: 'string', description: 'Package-relative .js or .json path. Defaults to extension.js; e.g. skill.js, character/character.js or info.json.' },
       style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
-      kind: { type: 'string', enum: ['character', 'card'], description: 'Structure hints to apply (character/card). Omit to skip.' },
+      kind: { type: 'string', enum: ['character', 'card', 'mechanic', 'mode'], description: 'Optional task category for structure hints. Use the actual package-relative file for each module.' },
       folder: { type: 'string', description: 'Target folder, for name-consistency check.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
     },
@@ -298,7 +315,7 @@ export function apply(ctx, config) {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
       file: { type: 'string', description: 'Relative .js source path inside the extension package. Defaults to extension.js. History is retrieved with notes:true; info.json is returned as metadata.' },
       listBlocks: { type: 'boolean', description: 'Return the block directory (id/kind/lines/file) instead of full text. Without file, scans package modules with explicit coverage and paginates results.' },
-      block: { type: 'string', description: 'Read one block only, format kind:id — kind is skill/card/character/translate (e.g. skill:cs_tianfa, card:cs_bangbang). Without file, searches the whole package and returns where it was found.' },
+      block: { type: 'string', description: 'Read one block only, format kind:id — kind is skill/card/character/translate/mechanic/mode (e.g. skill:cs_tianfa, mode:cs_night). Mechanic and mode blocks contain the definition object. Without file, searches the whole package and returns where it was found.' },
       offset: { type: 'integer', description: 'Page offset: block entries for listBlocks, UTF-16 characters for source/draft text. Default 0.' },
       limit: { type: 'integer', description: 'Page size: directory default 50/max 200; text default 8000/max 16000 UTF-16 units. A limit of 1 may return 2 units to preserve one whole Unicode character; use nextOffset.' },
       query: { type: 'string', description: 'Optional block directory filter by ID, kind or source file.' },
@@ -366,7 +383,7 @@ export function apply(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'noname_list_catalog',
-    description: 'List the read-only static content catalog for builtin character/card/mode packs and installed extensions. Start with pack summaries; specify pack or includeEntries to get IDs and source files. Coverage reports unresolved dynamic content; it is not a claim about enabled runtime content. Official sources are never writable through this catalog.',
+    description: 'List the read-only static content catalog for builtin character/card/mode packs and installed extensions. Use pack or includeEntries for IDs and source files. For a custom mechanic, use noname_read_extension with folder and listBlocks instead. A mechanics-only pack may be absent here. Coverage reports unresolved dynamic content; it is not a claim about enabled runtime content. Official sources are never writable through this catalog.',
     parameters: {
       source: { type: 'string', enum: ['all', 'builtin', 'extension'], description: 'Source group; defaults to all.' },
       kind: { type: 'string', enum: ['all', 'character', 'card', 'mode'], description: 'Pack category; defaults to all. A pack can also contain skills and translations.' },
@@ -414,27 +431,27 @@ export function apply(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'noname_write_extension',
-    description: 'Assemble and validate a package-relative JavaScript file, then back up and write it, or return the assembled code in manual mode. Without a configured game directory, submit complete files in manual mode for a new extension. Entry files receive extension checks; other .js files receive module syntax checks. Submit only the target and its necessary, previously read dependencies using blocks or unique edits; unchanged regions are retained. Full-text overwrites of existing files require editScope and preserve bytes outside it. Validation and backups reduce write errors; check the returned result and test the affected game behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
+    description: 'Assemble and validate a package-relative JavaScript file, then back up and write it, or return the assembled code in manual mode. Without a configured game directory, submit complete files in manual mode for a new extension. Entry files receive extension checks; other .js files receive module syntax checks. Submit only the target and its necessary, previously read dependencies using blocks or unique edits; unchanged regions are retained. Full-text overwrites of existing files require editScope and preserve bytes outside it. Before submitting, compare each confirmed rule with the actual conditions, including what must be excluded. Use returned ruleFacts as partial literal evidence only. Check dynamic branches and affected behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
     parameters: {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
-      file: { type: 'string', description: 'Relative .js path inside the extension package for multi-file packs (e.g. character/character.js). Defaults to extension.js. Block-mode requires that file to be anchored (workshop migrate button first).' },
+      file: { type: 'string', description: 'Relative .js path inside the extension package for multi-file packs (e.g. character/character.js, card/card.js, mechanic/my_rule.js or mode/my_mode.js). Defaults to extension.js. Use indexed blocks directly. For unindexed entries use unique edits or the workshop indexing button.' },
       code: { type: 'string', description: 'Complete content of the selected file. Required in full-text mode; omit in block mode.' },
       style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
-      kind: { type: 'string', enum: ['character', 'card'], description: 'Structure hints to apply (character/card). Omit to skip.' },
+      kind: { type: 'string', enum: ['character', 'card', 'mechanic', 'mode'], description: 'Optional task category for structure hints. Use the actual package-relative file for each module.' },
       infoJson: { type: 'string', description: 'Companion info.json content, parsed before any source write. This does not enable arbitrary JSON file writes.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
       writeMode: { type: 'string', enum: ['auto', 'manual'], description: 'auto=write; manual=return code only. A matching unfinished task for this folder keeps its workshop-registered mode (user form choice); a missing or unrelated task does not override this parameter.' },
-      taskId: { type: 'string', description: 'Optional task association. Only a matching unfinished task for this folder supplies its registered writeMode and generation-only policy. A missing or unrelated task never changes the requested folder or write mode.' },
+      taskId: { type: 'string', description: 'Optional task association. Pass the task ID on every file. A matching unfinished task for this folder supplies its write mode, generation-only policy and package layout. New split-package modules receive safe block markers on first write. Submit modules before extension.js. A missing or unrelated task never changes the requested folder or write mode.' },
       blocks: { type: 'array', description: 'Block-assembly mode: submit complete new blocks for the IDs you change; everything else is kept from the old file by the tool.', items: { type: 'object', additionalProperties: false, properties: {
-        id: { type: 'string', required: true, description: 'Internal ID, e.g. cs_tianfa.' },
-        kind: { type: 'string', enum: ['skill', 'card', 'character', 'translate'], required: true, description: 'Block type.' },
-        code: { type: 'string', required: true, description: 'Full block text (property with trailing comma; tool adds one if missing).' },
+        id: { type: 'string', required: true, description: 'Bare ID without the kind prefix. For mode:cs_night pass kind=mode and id=cs_night.' },
+        kind: { type: 'string', enum: ['skill', 'card', 'character', 'translate', 'mechanic', 'mode'], required: true, description: 'Block type.' },
+        code: { type: 'string', required: true, description: 'For an existing mechanic or mode, supply just its full object literal, retaining its ID and all unrelated fields. Do not submit an export or registration call. For a property supply the complete property including its key.' },
       } } },
       edits: { type: 'array', description: 'Exact small patches for non-block regions (character registration, card list lines). find must occur exactly once in the current file.', items: { type: 'object', additionalProperties: false, properties: {
         find: { type: 'string', required: true, description: 'Verbatim text copied from the current file.' },
         replace: { type: 'string', required: true },
       } } },
-      deletes: { type: 'array', items: { type: 'string' }, description: 'Block keys to remove, e.g. skill:cs_old. Declared deletions bypass the loss guard.' },
+      deletes: { type: 'array', items: { type: 'string' }, description: 'Property block keys to remove, e.g. skill:cs_old. Do not delete a mechanic or mode initializer in isolation.' },
       editScope: { type: 'array', items: { type: 'string' }, description: 'Required for full-text overwrites of existing files, including manual mode. Existing unique IDs (or kind:id) allowed to change; ALL other bytes, including imports, precontent, scaffolding and line endings, must remain exact. Use [] for unchanged content. Use exact edits for non-block changes; use blocks for additions/deletions.' },
     },
     output: {
@@ -452,6 +469,8 @@ export function apply(ctx, config) {
           code: { type: 'string' }, cardId: { type: 'string' }, file: { type: 'string' },
         } } },
         code: { type: 'string'},
+        ruleFacts: { type: 'array', items: { type: 'string' } },
+        indexedBlocks: { type: 'integer' },
         infoWritten: { type: 'boolean' },
         infoError: { type: 'string'},
         draftId: { type: 'string' },
@@ -618,7 +637,7 @@ export function apply(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'noname_skills_written',
-    description: 'Mark only skills implemented or repaired, validated and written or manually delivered in this round as awaiting user in-game test. Initial implementation covers the whole task; later feedback must include only the skills actually changed. Already confirmed skills stay confirmed by default. If this round actually changes a confirmed skill, explicitly include that name in both skills and retestSkills to require a fresh user test. Never copy the entire task list into retestSkills. For mode tasks, use rule-node names verbatim; new rule nodes are registered dynamically.',
+    description: 'Skip this tool for direct requests without a task ID. Mark only skills implemented or repaired, validated and written or manually delivered in this round as awaiting user in-game test. Initial implementation covers the whole task; later feedback must include only the skills actually changed. Already confirmed skills stay confirmed by default. If this round actually changes a confirmed skill, explicitly include that name in both skills and retestSkills to require a fresh user test. Never copy the entire task list into retestSkills. For mode tasks, use rule-node names verbatim; new rule nodes are registered dynamically.',
     parameters: {
       taskId: { type: 'string', required: true, description: 'Task ID from the task message, verbatim.' },
       skills: { type: 'array', required: true, items: { type: 'string' }, description: 'Only skill display names actually implemented or repaired in this round (mode task: rule-node names, registered dynamically).' },
@@ -931,7 +950,7 @@ export function apply(ctx, config) {
             return json(503, { ok: false, error: '请在工坊「设置」配置有效的游戏目录。新建扩展包可选择「手动复制」直接提交。' })
           }
           let mechanicWarnings = []
-          if (!generationOnly && (body.type === 'mechanic' || mechanism.mechanicIds.length)) {
+          if (!generationOnly && (body.packageLayout != null || body.characterLayout != null || body.type === 'mechanic' || mechanism.mechanicIds.length)) {
             let packageExists = false
             try {
               const { full } = safeFolderPath(nonameDir, typeof body.folder === 'string' ? body.folder.trim() : body.folder)
@@ -939,13 +958,13 @@ export function apply(ctx, config) {
                 if (!statSync(full).isDirectory()) throw new Error('目标扩展包路径不是目录。')
                 packageExists = true
               } catch (error) { if (error.code !== 'ENOENT') throw error }
-              if (packageExists && body.type === 'mechanic' && body.packageMeta != null &&
+              if (packageExists && body.packageMeta != null &&
                   ['extension.js', 'extension.ts'].some(file => existsSync(join(full, file)))) {
-                return json(400, { ok: false, error: '目标扩展包已存在。请切换到「编辑已有扩展包」，再选择「创建新」添加机制。' })
+                return json(400, { ok: false, error: '目标扩展包已存在。请切换到「编辑已有扩展包」，再选择「创建新」添加内容。' })
               }
             } catch (error) { return json(400, { ok: false, error: error.message }) }
             // New packages have no mechanism declarations yet. References and edits always need an existing package.
-            if (packageExists || mechanism.mechanicIds.length || body.target) {
+            if ((body.type === 'mechanic' || mechanism.mechanicIds.length) && (packageExists || mechanism.mechanicIds.length || body.target)) {
               const catalog = await listMechanics(nonameDir, body.folder.trim())
               if (!catalog.ok) return json(400, catalog)
               mechanicWarnings = catalog.warnings || []
@@ -1205,7 +1224,7 @@ export function apply(ctx, config) {
         }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/extension') {
           const folder = url.searchParams.get('folder') || ''
-          try { return json(200, await readExtension(nonameDir, folder)) } catch (error) {
+          try { return json(200, await readExtension(nonameDir, folder, { inspectLayout: true })) } catch (error) {
             return json(200, { folder, files: [], error: error.message })
           }
         }
@@ -1221,7 +1240,7 @@ export function apply(ctx, config) {
           return json(200, await readCatalog(nonameDir, options))
         }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/entries') {
-          // 工坊「编辑已有武将/卡牌」下拉:列出包内条目 id(只读)
+          // 工坊编辑目标下拉框，返回条目 ID 和定义位置。
           const folder = url.searchParams.get('folder') || ''
           const kind = url.searchParams.get('kind') || ''
           try { return json(200, await listEntries(nonameDir, folder, kind)) } catch (error) {

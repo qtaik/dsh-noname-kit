@@ -3,14 +3,15 @@ import { copyFile as copyFileRaw, mkdir as mkdirRaw, readFile, readdir, writeFil
 import { lstatSync } from 'node:fs'
 import {withBatchWrite} from './batch.js'
 import { ENTRY_ID_SOURCE, isEntryId } from './entry-id.js'
-import { join, resolve, basename, relative, sep, dirname, parse } from 'node:path'
-import { validateFileCode, syntaxCheck, collectDefinedIds } from './validate.js'
+import { join, resolve, basename, relative, sep, dirname, parse, posix } from 'node:path'
+import { validateFileCode, syntaxCheck, collectDefinedIds, localModuleImports, entryLayoutHint } from './validate.js'
 import { inspectMechanics, listMechanics, hasMechanicCandidates } from './mechanics.js'
 import { checkChangedCards } from './card-checks.js'
+import { changedRuleFacts } from './rule-review.js'
 import { normalizeEntryFile } from './entry-file.js'
-import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, virtualTranslateBlocks, CONTENT_KINDS } from './blocks.js'
+import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, BLOCK_KINDS, bodyBlocks } from './blocks.js'
 
-import { loadPackageSources, packageBlocks, readCoverage, readGap, readBoundedUtf8, pageRead } from './package-read.js'
+import { PACKAGE_READ_LIMITS, loadPackageSources, packageBlocks, readCoverage, readGap, readBoundedUtf8, pageRead } from './package-read.js'
 
 const FOLDER_RE = /^[\w\u4e00-\u9fff-]{1,64}$/
 
@@ -205,6 +206,52 @@ async function prunePackageBackupsInner(nonameDir, folder) {
   return { ok: true, removedCount: allRemoved.length, dirs: touchedDirs }
 }
 
+// Only a new split package needs its static imports in place before enabling the entry.
+async function checkPackageModules(root, code, manual, { type, mechanicId, includePile }) {
+  const required = []
+  if (type === 'character') required.push('character/index.js', 'character/character.js', 'character/skill.js', 'character/translate.js')
+  if (type === 'card') {
+    required.push('card/index.js', 'card/card.js', 'card/translate.js')
+    if (includePile) required.push('card/list.js')
+  }
+  if (type === 'mechanic') required.push('mechanic/' + mechanicId + '.js')
+  const seen = new Set(['extension.js'])
+  const pending = []
+  function collect(file, text) {
+    for (const source of localModuleImports(text)) {
+      const path = posix.join(posix.dirname(file), source)
+      if (path.startsWith('../') || !path.endsWith('.js') || seen.has(path)) continue
+      seen.add(path)
+      pending.push(path)
+    }
+  }
+  collect('extension.js', code)
+  if (!pending.length) throw new Error('入口未静态导入包内模块，请接入 ' + (required[0] || 'mode/<模式ID>.js') + '。')
+  // Manual drafts are returned independently. Never consult an older package for their contents.
+  if (manual) return
+  let remaining = PACKAGE_READ_LIMITS.bytes
+  for (const file of pending) {
+    if (seen.size > PACKAGE_READ_LIMITS.files) throw new Error('请检查分文件包的导入数量。')
+    try {
+      const path = join(root, normalizeEntryFile(file))
+      const loaded = await readBoundedUtf8(root, path, Math.min(remaining, PACKAGE_READ_LIMITS.fileBytes))
+      remaining -= loaded.bytes
+      if (type === 'mechanic' && file === required[0] &&
+          !inspectMechanics(loaded.code, { file }).mechanics.some(item => item.id === mechanicId)) {
+        throw new Error('未找到本次任务的机制定义 nnkMechanic_' + mechanicId + '。')
+      }
+      collect(file, loaded.code)
+    } catch (error) {
+      throw new Error('请先核对并写入子模块 ' + file + '。' + (error.code === 'ENOENT' ? '未找到该文件。' : error.message))
+    }
+  }
+  const missing = required.filter(file => !seen.has(file))
+  if (type === 'mode' && !pending.some(file => posix.dirname(file) === 'mode' && isEntryId(posix.basename(file, '.js')))) {
+    missing.push('mode/<模式ID>.js')
+  }
+  if (missing.length) throw new Error('入口尚未加载必要模块，请核对导入路径。' + missing.join('、'))
+}
+
 /**
  * 校验并写入扩展源码。
  * code 提交全文，editScope 检查改动范围外的原文；blocks/edits/deletes 只替换指定部分。
@@ -246,7 +293,7 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
   let finalCode = code
   const preErrors = []
   if (blockMode) {
-    if (oldCode === null) preErrors.push('区块模式用于已有扩展:新包首写请用全文模式(提交 code 参数,骨架模板自带锚点)。')
+    if (oldCode === null) preErrors.push('区块模式用于已有扩展:新文件首写请用全文模式(提交 code 参数)。')
     else if (((blocks || []).length || (deletes || []).length) && !scanEffectiveAnchored(oldCode, sourceOptions).length) preErrors.push('该文件尚未建立区块索引:请在工坊点「建立区块索引」;非区块区域可用唯一原文 edits 精确修改。')
     else {
       const r = assembleBlocks(oldCode, blocks || [], edits || [], deletes || [], sourceOptions)
@@ -272,6 +319,31 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
   const verdict = validateFileCode({ code: finalCode, file: entryPath.rel, style, kind, folder, idPrefix })
   if (!verdict.ok) return { ...verdict, wrote: false }
 
+  // 新包首写时在内存中建立索引。已有包只由用户手动迁移，手动复制返回同样的带索引源码。
+  if (args.splitPackage && oldCode === null && verdict.fileType === 'module' && virtualEntryCount(finalCode, sourceOptions)) {
+    const indexed = migrateCode(finalCode, { ...sourceOptions, allowPartial:true })
+    if (indexed.code) {
+      const checked = syntaxCheck(indexed.code, 'module')
+      if (!checked.ok) return { ...verdict, ok:false, wrote:false, errors:[{ message:checked.message }] }
+      finalCode = indexed.code
+      verdict.indexedBlocks = indexed.blocks
+    }
+    if (indexed.error || indexed.skipped?.length) {
+      verdict.warnings.push({ message: indexed.error || '部分条目无法安全建立索引，请核对 ' + indexed.skipped.slice(0,6).map(e=>e.key).join('、') + '。' })
+    }
+  }
+  if (args.splitPackage?.type === 'mode' && oldCode === null && /^mode\/[^/]+\.js$/.test(entryPath.rel)
+      && !scanEffectiveAnchored(finalCode, sourceOptions).some(b => b.kind === 'mode')) {
+    verdict.warnings.push({ message:'未能建立模式主体索引。独立模式请默认导出带静态 name 的对象，并核对注册 ID。' })
+  }
+  if (args.splitPackage && verdict.fileType === 'entry' && oldCode === null) {
+    try {
+      await checkPackageModules(full, finalCode, writeMode === 'manual', args.splitPackage)
+    } catch (error) {
+      return { ...verdict, ok: false, wrote: false, errors: [{ message: '模块化分文件检查未通过。' + error.message }] }
+    }
+  }
+
   // Reject malformed metadata before creating directories, backups or source files.
   const hasInfoJson = infoJson != null && (typeof infoJson !== 'string' || infoJson.trim() !== '')
   let parsedInfo
@@ -289,6 +361,11 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
     const newIds = new Set(collectDefinedIds(stripAnchors(finalCode, sourceOptions), sourceOptions))
     const declared = new Set((deletes || []).map((k) => String(k).split(':')[1] || k))
     const lost = [...oldIds].filter((id) => !newIds.has(id) && !declared.has(id))
+    // 机制和模式与技能可能同名，不能用保留下来的其他类型抵消定义丢失。
+    const remainingBodies = new Set(bodyBlocks(finalCode, sourceOptions).map(b => b.key))
+    for (const b of bodyBlocks(oldCode, sourceOptions)) {
+      if (!b.readOnly && !remainingBodies.has(b.key)) lost.push(b.key)
+    }
     if (lost.length > 0) {
       return {
         ok: false, wrote: false,
@@ -335,6 +412,12 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
       verdict.warnings.push({ code: 'card-check-incomplete', message: '卡牌静态提示未能完成，不影响原有写入校验；请核对源码与本地引擎，不能将分析失败视为卡牌缺陷。' })
     }
   }
+
+  // Review only the final assembly, including patches and manual drafts.
+  try {
+    const facts = changedRuleFacts(oldCode, finalCode, entryPath.rel)
+    if (facts.length) verdict.ruleFacts = facts
+  } catch { /* An unsupported declaration must not change validation or delivery. */ }
 
   // 手动复制模式:所有门禁过了之后,返回组装/校验后的代码,不落盘
   if (writeMode === 'manual') return { ...verdict, wrote: false, code: finalCode }
@@ -402,7 +485,7 @@ export async function readExtension(nonameDir, folder, opts = {}) {
         result.pagination = paged.pagination
         if (scoped && !state.modules.has(fileRel)) result.error = `文件 ${fileRel} 未能读取，不能把未扫描视为没有条目；请查看 coverage。`
       } else {
-        const match = new RegExp('^(skill|card|character|translate):(' + ENTRY_ID_SOURCE + ')$', 'u').exec(String(opts.block))
+        const match = new RegExp('^(' + BLOCK_KINDS.join('|') + '):(' + ENTRY_ID_SOURCE + ')$', 'u').exec(String(opts.block))
         if (!match || !isEntryId(match[2])) throw new Error('block 参数格式应为 kind:id，例如 skill:cs_tianfa。')
         const exact = candidates.filter(b => b.key === opts.block)
         if (exact.length !== 1 || exact[0].ambiguous && (exact[0].sources || []).length > 0) {
@@ -422,6 +505,7 @@ export async function readExtension(nonameDir, folder, opts = {}) {
         const loaded = await readBoundedUtf8(full, entryPath.full)
         result.coverage.filesRead = 1; result.coverage.bytesRead = loaded.bytes; result.coverage.snapshot = loaded.hash
         if (opts.snapshot && opts.snapshot !== loaded.hash) throw new Error('源码快照已变化，请从 offset:0 重新读取。')
+        if (opts.inspectLayout && fileRel === 'extension.js') Object.assign(result, entryLayoutHint(loaded.code))
         const paged = pageRead(loaded.code, opts)
         result.code = paged.value; result.pagination = paged.pagination
       } catch (error) { readGap(result.coverage, error.code || 'unreadable-file', fileRel, error.message); result.error = error.message }
@@ -454,18 +538,20 @@ async function migrateAnchorsInner(nonameDir, folder, file) {
   // 迁移只需语法检查，子模块无需入口的 name 等结构字段。
   const verdict = syntaxCheck(r.code)
   if (!verdict.ok) return { ok: false, error: '迁移后语法校验失败(不应发生,已放弃写入): ' + (verdict.message || '未知') }
+  const summary = { ok: true, blocks: r.blocks, ...(r.partial ? { partial: true, skipped: r.skipped, totalEntries: r.totalEntries } : {}) }
+  // Rebuilding a current index must not consume a slot in the backup history.
+  if (r.code === oldCode) return { ...summary, inserted: 0, commas: 0, backup: '' }
   const backupDir = join(dirname(target), 'backup')
   await mkdir(backupDir, { recursive: true })
   const backup = join(relative(nonameDir, backupDir), `${basename(target, '.js')}.${timestamp()}.js`).split(sep).join('/')
   await copyFile(target, join(backupDir, basename(backup)))
   await pruneHistoryBackups(nonameDir, folder, await pruneBackups(backupDir, relative(nonameDir, backupDir)))
   await writeFile(target, r.code, 'utf8')
-  return { ok: true, inserted: r.inserted, commas: r.commas, blocks: r.blocks, backup, ...(r.partial ? { partial: true, skipped: r.skipped, totalEntries: r.totalEntries } : {}) }
+  return { ...summary, inserted: r.inserted, commas: r.commas, backup }
 }
 
 /**
- * 多文件迁移:遍历包内全部 .js,对「含可锚定条目」的文件逐个锚点化(幂等:
- * 已锚文件剥旧锚重打;无条目的壳文件如 extension.js / index.js 自动跳过)。
+ * 逐文件核对索引，只备份并写入内容有变化的文件。跳过没有可索引条目的文件。
  * 返回逐文件明细;全部失败才 ok:false。
  */
 export async function migrateExtension(nonameDir, folder) { assertNoLinkPath(nonameDir); return withBatchWrite(nonameDir,()=>migrateExtensionInner(nonameDir,folder)) }
@@ -495,16 +581,15 @@ async function migrateExtensionInner(nonameDir, folder) {
     filesSkipped: files.length - results.filter((r) => r.ok || r.error).length,
     failed: results.filter((r) => r.error).map((r) => ({ file: r.file, error: r.error })),
     totalFiles: done.length,
+    filesChanged: done.filter(r => r.backup).length,
     totalInserted: done.reduce((n, r) => n + r.inserted, 0),
     totalCommas: done.reduce((n, r) => n + r.commas, 0),
     totalBlocks: done.reduce((n, r) => n + r.blocks, 0),
   }
 }
 
-/** 某文件内全部可锚定条目数(四种 kind 合计,translate 走独立分组)。 */
 function virtualEntryCount(code, options = {}) {
-  return CONTENT_KINDS.reduce((n, kind) => n + virtualBlocks(code, kind, options).length, 0)
-    + virtualTranslateBlocks(code, options).length
+  return BLOCK_KINDS.reduce((n, kind) => n + virtualBlocks(code, kind, options).length, 0)
 }
 
 /** 列出某扩展的备份文件(新→旧)。 */
@@ -620,7 +705,7 @@ function extractDisplayNames(code, sectionNames = ['translate'], options = {}) {
 }
 
 /**
- * 列出扩展包内指定种类的全部条目(工坊「编辑已有武将/卡牌」的目标下拉)。
+ * 列出扩展包内指定种类的全部条目(工坊编辑武将、卡牌或模式的目标下拉)。
  * 聚合全包:单文件条目 + 多文件包子目录模块(const 声明形态)都认;每项带 file 归属。
  * 显示名全包聚合——多文件包的条目与它的 translate 常分处不同文件
  * (如英雄杀:条目在 character/character.js,名字在 character/translate.js)。
@@ -628,10 +713,13 @@ function extractDisplayNames(code, sectionNames = ['translate'], options = {}) {
  * 只读,不写任何文件。
  */
 export async function listEntries(nonameDir, folder, kind) {
-  if (kind !== 'character' && kind !== 'card') return { ok: false, kind, entries: [], error: 'kind 应为 character 或 card。' }
+  if (!['character','card','mode'].includes(kind)) return { ok: false, kind, entries: [], error: 'kind 应为 character、card 或 mode。' }
   const { full } = safeFolderPath(nonameDir, folder), state = packageBlocks(await loadPackageSources(full))
   const names = state.displayNames
-  const entries = state.blocks.filter(b => b.kind === kind).map(b => ({ id: b.id, lines: b.lines, name: names.get(b.id) || '', file: b.file, ambiguous: !!b.ambiguous }))
+  const sources = kind === 'mode' ? state.modes : state.blocks.filter(b => b.kind === kind)
+  const modeIds = new Map()
+  if (kind === 'mode') for (const item of sources) modeIds.set(item.id, (modeIds.get(item.id) || 0) + 1)
+  const entries = sources.map(b => ({ id: b.id, lines: b.lines, name: b.menuName || names.get(b.id) || '', file: b.file, ambiguous: !!b.ambiguous || modeIds.get(b.id) > 1 }))
   return { ok: entries.length > 0 || state.coverage.complete, kind, entries, coverage: state.coverage, ...(!state.coverage.complete ? { error: '静态扫描不完整，请查看 coverage；未读取的内容不能判定不存在。' } : {}) }
 }
 

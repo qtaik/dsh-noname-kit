@@ -14,7 +14,7 @@ const translationName = /^(?:character|card|skill)?translat(?:e|es|ion|ions)$/i
 const auxiliary = new Set(['sort', 'rank', 'replace', 'perfectpairs', 'intro', 'filter', 'characterfilter', 'dynamictranslate', 'pinyin'])
 const parseCache = new Map()
 const structureCache = new Map()
-const MAX_BYTES = 12 * 1024 * 1024
+export const MAX_SOURCE_BYTES = 12 * 1024 * 1024
 const MAX_DEPTH = 40
 
 function keyOf(prop) {
@@ -63,7 +63,7 @@ function members(node) {
 function parseSource(code) {
   if (parseCache.has(code)) return parseCache.get(code)
   const result = { ast: null, comments: [], error: '', sourceType: null }
-  if (Buffer.byteLength(code, 'utf8') > MAX_BYTES) result.error = 'Source exceeds static parser size limit'
+  if (Buffer.byteLength(code, 'utf8') > MAX_SOURCE_BYTES) result.error = 'Source exceeds static parser size limit'
   else for (const sourceType of ['module', 'script']) {
     const comments = []
     try {
@@ -198,6 +198,7 @@ export function sourceModel(code, options = {}) {
   const sections = new Map()
   const tables = []
   const displayNames = new Map()
+  const modeTitles = new Map()
   const registrations = []
   const cardPackages = []
   const seenCardPackages = new Set()
@@ -314,7 +315,7 @@ export function sourceModel(code, options = {}) {
     }
     return { reachable: true, conditional }
   }
-  function hostGame(m, scope, groupPreview = false) {
+  function hostGame(m, scope, allowEnginePath = false) {
     let at = scope
     while (at && !at.bindings.has('game')) at = at.parent
     if (!at) return true
@@ -322,8 +323,8 @@ export function sourceModel(code, options = {}) {
     if (binding.mutated) return false
     if (binding.imported) {
       const {source, imported} = binding.imported
-      return imported === 'game' && (source === 'noname' || groupPreview && source.startsWith('.') &&
-        posix.join(posix.dirname(m.file), source) === '../../noname.js')
+      return imported === 'game' && (source === 'noname' || allowEnginePath && source.startsWith('.') &&
+        posix.join(posix.dirname(m.file), source) === (options.engineFile ?? '../../noname.js'))
     }
     return binding.node == null && at.fn?.params?.[1]?.type === 'Identifier' && at.fn.params[1].name === 'game'
       && engineFactories.has(m.file + ':' + at.fn.start)
@@ -585,7 +586,8 @@ export function sourceModel(code, options = {}) {
     const ref = resolve(node, m)
     if (!ref) return []
     node = ref.node; m = ref.m
-    const token = m.file + ':' + node.start
+    // Nested reads such as _status.event.player share a start offset with their receiver.
+    const token = m.file + ':' + node.start + ':' + node.end
     if (trail.has(token)) { cardCheckIncomplete = true; return [] }
     const next = new Set(trail).add(token)
     if (node.type === 'MemberExpression') {
@@ -917,6 +919,17 @@ export function sourceModel(code, options = {}) {
     }
     return found
   }
+  // addMode's menu label belongs to the mode, even if a card or skill shares the ID.
+  function recordModeTitle(id, options) {
+    if (!id || options?.type !== 'ObjectExpression') return
+    if (options.properties.some(p => p.type === 'SpreadElement' || p.computed)) return
+    const fields = options.properties.filter(p => p.key.name === 'translate' || p.key.value === 'translate')
+    if (fields.length !== 1 || keyOf(fields[0]) !== 'translate') return
+    const value = fields[0].value
+    if (value.type !== 'Literal' && value.type !== 'TemplateLiteral') return
+    const title = translationLabel(value)?.trim()
+    if (title) modeTitles.set(id, modeTitles.has(id) && modeTitles.get(id) !== title ? '' : title)
+  }
   function register(m, call, kind, idNode, arg, flow = { conditional: false }) {
     const idValue = valueOf(idNode, m)
     const id = isEntryId(idValue) ? idValue : null
@@ -925,6 +938,7 @@ export function sourceModel(code, options = {}) {
     const token = m.file + ':' + call.start
     if (registered.has(token)) return
     registered.add(token)
+    if (kind === 'mode' && members(call.callee)?.join('.') === 'game.addMode') recordModeTitle(id, call.arguments[2])
     if (flow.conditional) addIssue(m, 'Registration depends on a runtime condition', kind)
     if (!targets.length) {
       registrations.push({ kind, id, file: m.file, descriptor: null, start: call.start, end: call.end - 1, dynamic: true })
@@ -1006,10 +1020,14 @@ export function sourceModel(code, options = {}) {
       const flow = registrationFlow(m, node)
       if (!flow.reachable) continue
       if (tables.some(t => t.file === m.file && t.kind !== 'translate' && node.start > t.start && node.end - 1 < t.end)) continue
-      const allowed = (scope === m.root || scope.fn && allowedFunctions.has(m.file + ':' + scope.fn.start)) && hostGame(m, scope)
+      const allowed = (scope === m.root || scope.fn && allowedFunctions.has(m.file + ':' + scope.fn.start)) && hostGame(m, scope, true)
       if (allowed) register(m, node, 'mode', node.arguments[0], node.arguments[1], flow)
       else addIssue(m, 'Registration outside a trusted direct lifecycle or using a shadowed game binding', 'mode')
     }
+  }
+  // A standalone export and its registration may describe the same physical mode.
+  for (const r of registrations) {
+    if (r.kind === 'mode' && modeTitles.get(r.id)) r.menuName = modeTitles.get(r.id)
   }
   const assignedIds = []
   for (const node of main.assignments) {

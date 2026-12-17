@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { pathToFileURL } from 'node:url'
 import testPaths from './fixtures/test-paths.cjs'
-import { searchReference } from '../src/reference.js'
+import { referenceSnapshot, searchReference } from '../src/reference.js'
 
 const home = testPaths.assertTestPath(await mkdtemp(testPaths.tempPrefix('reference-large-')))
 let passed = 0
@@ -50,6 +50,77 @@ try {
   const identifiers = await game('identifiers', { 'character/std.js': 'const translate={_fixture_hidden:"隐藏技能"};const skill={_fixture_hidden:{content(){return "HIDDEN_DEFINITION"}}};' })
   const hidden = await searchReference(identifiers, { query: '_fixture_hidden' })
   check(hidden.ok && hidden.matches[0].id === '_fixture_hidden' && hidden.matches[0].snippet.includes('HIDDEN_DEFINITION'), 'underscored skill identifiers retain exact translation and definition ownership')
+
+  const source = await game('methods', {
+    'noname/game/index.js': 'class Game { draw(n) { return n * 2 } import(type) { return type } }',
+    'noname/library/element/player.js': 'class Player {\n  draw(count) { return this.cards.slice(0,count) }\n}',
+    'character/play.js': 'function play(player) { return player.draw(2) }',
+    'noname/content.js': 'const Content = { save(player) { player.choose({ filterCard(card) { return !!card } }) } }; const skills = { rescue: { viewAs() { return {} } } };',
+    'noname/other.ts': 'class Rules {\n  transform(card: Card): Card { return card }\n}',
+    'extension/ignored.js': 'class Player { privateOnly() {} }',
+  })
+  const methods = capture(source)
+  const lookup = await methods.execute({ type: 'engine', query: 'player.draw game.draw unknown' })
+  declared(lookup, methods.output.schema)
+  const [playerDraw, gameDraw] = lookup.matches
+  check(lookup.ok && lookup.matches.length === 2 && lookup.warning.includes('unknown') &&
+    playerDraw.snippet.includes('this.cards') && playerDraw.line === 2 && gameDraw.snippet.includes('n * 2'), 'batch lookup separates same-named methods and reports unresolved names')
+  check(playerDraw.example.file === 'character/play.js' && playerDraw.example.snippet.includes('player.draw(2)') &&
+    !gameDraw.example, 'a caller using a different receiver is not presented as the API example')
+  check(!(await methods.execute({ type: 'engine', query: 'privateOnly' })).ok &&
+    !(await methods.execute({ type: 'engine', query: '../extension/ignored' })).ok, 'engine lookup does not take arbitrary paths or search installed extensions')
+  const mixed = await methods.execute({ type: 'engine', query: 'extension 扩展加载 game.import' })
+  check(mixed.matches[0]?.name === 'Game.import' && mixed.warning.includes('中文说明') &&
+    !(await methods.execute({ type: 'engine', query: '扩展加载' })).ok &&
+    !(await methods.execute({ type: 'engine', query: '../ignored game.import' })).ok,
+    'engine lookup tolerates descriptive text alongside API names but never accepts paths')
+  const callbacks = await methods.execute({ type: 'engine', query: 'filterCard viewAs' })
+  check(callbacks.matches.length === 2 && callbacks.matches.every(hit => hit.kind === 'candidate') &&
+    !(await methods.execute({ type: 'engine', query: 'Content.filterCard' })).ok,
+    'anonymous option callbacks and skill hooks do not become engine methods')
+  const typed = await methods.execute({ type: 'engine', query: 'Rules.transform' })
+  check(typed.matches[0]?.kind === 'candidate' && typed.warning, 'unparsed type annotations remain source leads only')
+  await writeFile(join(source, 'noname/game/index.js'), 'class Game { draw(n) { return n * 123 } }')
+  const edited = await methods.execute({ type: 'engine', query: 'game.draw' })
+  check(edited.matches[0].snippet.includes('n * 123'), 'edits invalidate engine offsets immediately')
+
+  const upgrade = await game('update', {
+    'noname/game/index.js':'class Game { importExtension() { return "install" } }',
+    'noname/init/import.js':'function importExtension(name) { return load(name) }',
+    'game/update.js':'const version="prev"',
+    'character/demo.js':'const skill={demo:{content(){return 1}}}, translate={demo:"示例"};',
+  })
+  const priorSkill = await searchReference(upgrade,{type:'skill',query:'示例'})
+  const load = await searchReference(upgrade,{type:'engine',query:'importExtension game.importExtension'})
+  check(load.matches[0].snippet.includes('load(name)') && load.matches[1].snippet.includes('install') &&
+    load.warning.includes('同名'), 'a standalone loader is distinct from a same-named installer on Game')
+  check(priorSkill.coverage.snapshot === await referenceSnapshot(upgrade,false) &&
+    load.coverage.snapshot === await referenceSnapshot(upgrade,true), 'unchanged loader and skill locations can be reused together')
+  await writeFile(join(upgrade,'game/update.js'),'const version="next build"')
+  check(priorSkill.coverage.snapshot !== await referenceSnapshot(upgrade,false) &&
+    load.coverage.snapshot !== await referenceSnapshot(upgrade,true), 'an engine build change invalidates pointers even if the skill source was untouched')
+  await writeFile(join(upgrade,'noname/init/import.js'),'\n\nfunction loadPackage(name) { return load(name) }')
+  const moved = await searchReference(upgrade,{type:'engine',query:'importExtension loadPackage'})
+  check(!moved.matches.some(m=>m.name==='importExtension') && moved.matches.some(m=>m.name==='loadPackage' && m.line===3),
+    'a removed standalone method is not reported at its old line after an upgrade')
+
+  const packs = await game('split', {
+    'character/labels.js': 'const translate = { shift:"易色", shift_info:"一张红牌当桃使用", shift2:"易色", shift2_info:"一张红牌当桃使用", shift3:"易色", shift3_info:"一张红牌当桃使用" }',
+    'character/rules.js': [
+      '/* shift: { fake: true } */',
+      'const skill = { other_shift: {other:true},',
+      '  "shift": { prompt:"}", filterCard(c){ return c.red }, viewAs:{name:"tao"} },',
+      '  shift2: {content(){return "second"}}, shift3: {content(){return "third"}} }',
+      'throw Error("source must never run")',
+    ].join('\n'),
+  })
+  const byEffect = await capture(packs).execute({ type: 'skill', query: '一张红牌当桃使用吧' })
+  declared(byEffect, tool.output.schema)
+  const firstHit = byEffect.matches[0]
+  check(firstHit.kind === 'definition' && firstHit.file === 'character/rules.js' && firstHit.line === 3 &&
+    firstHit.snippet.includes('viewAs') && !firstHit.snippet.includes('other') && firstHit.score > 0, 'similarity lookup locates the real body across packs, ignoring comments, strings, and ID suffixes')
+  check(byEffect.matches.filter(m => m.kind === 'definition').length === 2 && byEffect.matches[2].kind === 'summary' &&
+    (await capture(packs).execute({query: byEffect.matches[2].id})).matches[0].snippet.includes('third'), 'summaries expand by ID without returning all candidate bodies')
 
   const minified = await game('minified', { 'character/min.js': 'a'.repeat(1024 * 1024) + ' UNIQUE_TAIL_MARKER' })
   const before = performance.now()
@@ -103,6 +174,7 @@ try {
   const facade = join(home, 'metadata.mjs')
   await writeFile(facade, `export { readdir,open } from 'node:fs/promises';import {lstat as real} from 'node:fs/promises';export async function lstat(file){const info=await real(file);if(file.endsWith('exact-limit.js'))info.size=5*1024**3;if(file.endsWith('over-limit.js'))info.size=5*1024**3+1;return info;}`)
   const referenceSource = (await readFile(new URL('../src/reference.js', import.meta.url), 'utf8')).replace("from 'node:fs/promises'", 'from '+JSON.stringify(pathToFileURL(facade).href)).replace("from './reference-stream.js'", 'from '+JSON.stringify(new URL('../src/reference-stream.js', import.meta.url).href))
+    .replace("from './reference-symbols.js'", 'from '+JSON.stringify(new URL('../src/reference-symbols.js', import.meta.url).href))
   const isolated = join(home, 'reference-copy.mjs')
   await writeFile(isolated, referenceSource)
   const edgeSearch = (await import(pathToFileURL(isolated).href)).searchReference

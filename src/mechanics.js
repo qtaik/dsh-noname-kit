@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module'
-import { loadPackageSources, PACKAGE_READ_LIMITS } from './package-read.js'
+import { MAX_SOURCE_BYTES } from './module-parser.js'
 
 const { parse } = createRequire(import.meta.url)('acorn')
 const PREFIX = 'nnkMechanic_'
@@ -89,7 +89,7 @@ function readDefinition(declaration, declarationKind, file, warnings) {
 function scanMechanics(code, file) {
   const definitions = [], warnings = []
   if (typeof code !== 'string') return { definitions, warnings, error: `${file}：源码应为字符串。` }
-  if (Buffer.byteLength(code, 'utf8') > PACKAGE_READ_LIMITS.fileBytes) {
+  if (Buffer.byteLength(code, 'utf8') > MAX_SOURCE_BYTES) {
     return { definitions, warnings, error: `${file}：源码超过静态读取上限。` }
   }
 
@@ -142,6 +142,17 @@ function availableMechanics(definitions, warnings) {
   return definitions.flatMap(({ mechanic }) => mechanic && claims.get(mechanic.id).length === 1 ? [mechanic] : [])
 }
 
+// 复用机制校验的对象范围，声明、变量名、export 和调用点留在区块外。
+export function mechanicBodies(code, file) {
+  if (!hasMechanicCandidates(code)) return []
+  const { definitions } = scanMechanics(code, file)
+  const available = new Set(availableMechanics(definitions, []))
+  return definitions.filter(d => d.mechanic).map(d => ({
+    id: d.mechanic.id, start: d.objectRange[0], end: d.objectRange[1] - 1,
+    readOnly: !available.has(d.mechanic),
+  }))
+}
+
 /** Inspect a single source file without reading any files or executing the extension. */
 export function inspectMechanics(code, { file = 'extension.js', includeRanges = false } = {}) {
   const { definitions, warnings, error } = scanMechanics(code, file)
@@ -161,6 +172,7 @@ export async function listMechanics(nonameDir, folder, { excludeFile = '' } = {}
     // The source writer may use inspectMechanics for validation without an eager module cycle.
     const { safeFolderPath } = await import('./write.js')
     const { full } = safeFolderPath(nonameDir, folder)
+    const { loadPackageSources } = await import('./package-read.js')
     const { modules, coverage } = await loadPackageSources(full)
     const rootGap = coverage.gaps.find(gap => gap.file === '' && gap.code === 'unreadable-directory')
     if (rootGap) return { ok: false, mechanics: [], error: `无法读取扩展包「${folder}」：${rootGap.message}` }

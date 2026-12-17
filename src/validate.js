@@ -87,21 +87,41 @@ function scanFullwidth(code) {
 
 const { parse } = createRequire(import.meta.url)('acorn')
 
+function localImports(ast) {
+  return ast.body.map(node => node.source?.value).filter(path => typeof path === 'string' && /^\.{1,2}\//.test(path))
+}
+
+export function localModuleImports(code) {
+  return localImports(parse(code, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true }))
+}
+
+// 只向工坊提供入口的静态线索，动态加载或未能解析的旧包仍须核对实际源码。
+export function entryLayoutHint(code) {
+  const detected = detectStyle(code)
+  const entryStyle = detected.module ? 'module' : detected.classic ? 'classic' : undefined
+  if (!entryStyle) return {}
+  const layoutHint = detected.importsLocal
+    ? 'ES Module 入口引用了包内模块，按实际导入关系定位文件。'
+    : (entryStyle === 'classic' ? 'game.import' : 'ES Module') + ' 入口未识别到本地静态导入，核对有无其他加载方式。'
+  return { entryStyle, layoutHint }
+}
+
 function detectStyle(code) {
   const mask = buildCodeMask(code)
   const classic = [...code.matchAll(/\bgame\s*\.\s*import\s*\(\s*['"]extension['"]/g)].some(m => !mask[m.index])
-  let module = false
+  let module = false, importsLocal = false
   // 与模块解析器使用相同语法选项；声明可位于同行任意位置，文本和注释不算声明。
   try {
     const options = { ecmaVersion: 'latest', allowHashBang: true }
     const ast = parse(code, { ...options, sourceType: 'module' })
+    importsLocal = localImports(ast).some(path => path.startsWith('./'))
     module = ast.body.some(node => node.type === 'ImportDeclaration' || node.type.startsWith('Export'))
     if (!module) {
       // import.meta、顶层 await 等也只能按模块解析；普通脚本不会因此被升级。
       try { parse(code, { ...options, sourceType: 'script' }) } catch { module = true }
     }
   } catch { /* 语法错误由选定格式的编译门禁报告。 */ }
-  return { classic, module }
+  return { classic, module, importsLocal }
 }
 
 /**
@@ -163,7 +183,7 @@ export function collectDefinedIds(code, options = {}) {
  * @param {object} input
  * @param {string} input.code - 扩展代码全文。
  * @param {'classic'|'module'} [input.style] - 显式指定时按该格式校验且不自动降级；省略时根据语法探测。
- * @param {'character'|'card'} input.kind - 任务类型。
+ * @param {'character'|'card'|'mechanic'|'mode'} input.kind - 任务类型。
  * @param {string} [input.folder] - 目标文件夹名(用于 name 一致性检查)。
  * @returns {{ok:boolean, style:string, errors:Array, warnings:Array}}
  */
@@ -235,7 +255,13 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
     else warnings.push({ message: msg + '(老式写法建议也保持一致)' })
   }
 
-  if (!/lib\s*\.\s*translate\s*\.\s*\w+\s*=|translate\s*:/.test(code)) {
+  const separateModules = effective === 'module' && detected.importsLocal
+  const missingTranslate = kind !== 'mechanic' && !/lib\s*\.\s*translate\s*\.\s*\w+\s*=|translate\s*:/.test(code)
+  const missingCharacter = kind === 'character' && (!/\bsex\s*:/.test(code) || !/\bhp\s*:/.test(code) || !/\bskills\s*:/.test(code))
+  if (separateModules && (missingTranslate || missingCharacter)) {
+    warnings.push({ message: '入口引用了包内模块。请在对应模块核对' + [missingCharacter && '武将属性与技能引用', missingTranslate && '名称和说明翻译'].filter(Boolean).join('、') + '，无需在入口重复定义。' })
+  }
+  if (missingTranslate && !separateModules) {
     warnings.push({ message: '没有发现任何 translate(翻译)定义——游戏里技能/武将/卡牌会显示原始 ID。每个 id 需要 <id> 与 <id>_info 两条。' })
   }
 
@@ -245,11 +271,9 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
     warnings.push({ message: '检测到 enable(主动技)但没有 ai 字段——AI 角色不会正确使用该技能,主动技必须写 ai。' })
   }
 
-  if (kind === 'character') {
-    if (!/\bsex\s*:/.test(code) || !/\bhp\s*:/.test(code) || !/\bskills\s*:/.test(code)) {
-      warnings.push({ message: '武将条目通常需要 sex / group / hp / skills 四个字段,请核对。' })
-    }
-  } else if (kind === 'card') {
+  if (missingCharacter && !separateModules) {
+    warnings.push({ message: '武将条目通常需要 sex / group / hp / skills 四个字段,请核对。' })
+  } else if (kind === 'card' && !separateModules) {
     if (!/\btype\s*:\s*['"]/.test(code)) {
       warnings.push({ message: '请核对卡牌 type 字段(basic/trick/equip/delay)；图片字段应按目标引擎 loader 与 renderer 配置，不要求统一添加 fullskin。' })
     }
@@ -259,7 +283,7 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
   }
 
   if (effective === 'module' && !/from\s*(['"])[^'"]*noname\.js\1/.test(code)) {
-    warnings.push({ message: '新式扩展需要 import { lib, game, ui, get, ai, _status } from "../../noname.js",当前代码没有引入。' })
+    warnings.push({ message: '未发现直接从 noname.js 导入的语句。常见入口使用 "../../noname.js"。若已核实当前游戏的 import map、模块转发或其他导入方式可用，保留原写法。' })
   }
 
   return { ok: errors.length === 0, style: effective, errors, warnings }

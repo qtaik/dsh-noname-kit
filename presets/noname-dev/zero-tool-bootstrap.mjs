@@ -18,6 +18,7 @@ export const inject = ['tools', 'systemPrompt']
 const DEFAULT_SUPPRESSED_SOURCES = ['skill-catalog', 'agent-instructions']
 
 const SHELLS = ['bash', 'pwsh']
+const LOOKUP_TOOLS = ['noname_search_reference', 'read', 'grep', 'glob', 'dev_tool_search']
 
 const RESIDENT_DISCOVERY_TOOLS = ['dev_tool_search', 'skill_search', 'skill_load']
 
@@ -109,27 +110,27 @@ export async function apply(ctx, config) {
     }
     try {
       const status = promotion.status(agent)
-      if (status.promoted || status.boundary < 0 || compactionTools.length === 0) {
-        const available = new Set(tools.map((tool) => tool.name))
-        const keep = new Set([
-          ...SHELLS.filter((name) => available.has(name)),
-          'str_replace_editor', ...RESIDENT_DISCOVERY_TOOLS,
-          ...residentTools, ...unlockedFor(agent?.session),
-        ])
-        return select(tools.filter((tool) => keep.has(tool.name)))
+      const recovery = !status.promoted && status.boundary >= 0 && compactionTools.length > 0
+      const available = new Set(tools.map(tool => tool.name))
+      const unlocked = unlockedFor(agent?.session)
+      const keep = new Set(recovery ? compactionTools : [
+        'str_replace_editor', ...RESIDENT_DISCOVERY_TOOLS, ...residentTools, ...unlocked,
+      ])
+      if (recovery) {
+        const missing = compactionTools.filter(name => name !== 'ask_user_question' &&
+          !LOOKUP_TOOLS.includes(name) && !available.has(name))
+        if (missing.length) {
+          warnOnce(name + ': missing recovery tools: ' + missing.join(', ') + ' — using the scoped catalog')
+          return select(tools)
+        }
       }
-      const available = new Set(tools.map((tool) => tool.name))
-      const selectedShells = SHELLS.filter((toolName) => available.has(toolName))
-      // The question card is optional on hosts where only text questions are available.
-      const missing = compactionTools.filter((toolName) => toolName !== 'ask_user_question' && !available.has(toolName))
-      if (selectedShells.length === 0 || missing.length > 0) {
-        warnOnce(name + ': expected at least one phase shell and every phase tool; '
-          + 'shells=' + JSON.stringify(selectedShells) + ', missing=' + JSON.stringify(missing)
-          + ' — bootstrap disabled, full catalog exposed')
-        return select(tools)
+      // Defer shells only when the host can both inspect source and discover a shell.
+      const canDiscover = typeof ctx.tools?.setRoot === 'function' || typeof ctx.tools?.schemas === 'function'
+      const defer = agent?.session && canDiscover && LOOKUP_TOOLS.every(name => keep.has(name) && available.has(name))
+      for (const shell of SHELLS) {
+        if (!defer || unlocked.includes(shell)) keep.add(shell)
       }
-      const keep = new Set([...selectedShells, ...compactionTools])
-      return select(tools.filter((tool) => keep.has(tool.name)))
+      return select(tools.filter(tool => keep.has(tool.name)))
     } catch (error) {
       warnOnce(name + ': bootstrap filter failed, exposing the full catalog: ' + String((error && error.message) || error))
       return select(tools)

@@ -750,7 +750,7 @@ window.__ModuleLoader__.load({
         charInfo: '', skills: [{ name: '', desc: '', audios: '' }], image: '', dieAudios: '', archiveIds: null, archiveFailed: false, notes: [],
         createFaction: false, factionName: '', factionImage: '', factionColor: '', usePortraitVideo: false, portraitVideo: '',
         pileJoin: false, pileRows: [{ suit: 'spade', point: '' }],
-        style: 'classic', writeMode: 'auto',
+        style: 'classic', packageLayout: 'single', layoutHint: '', writeMode: 'auto',
         reference: '', busy: false, err: '',
         extList: [], extLoading: false, extError: '', currentInfo: '',
         goal: 'create', entryId: '', entryError: '', entryList: [], entryLoading: false, editNotes: '', addSkills: false,
@@ -967,21 +967,19 @@ window.__ModuleLoader__.load({
       };
       var switchMode = function (mode) {
         invalidateEntries();
-        // 🎲 mode 类型两种目标都支持:新建 = 从零生成模式;编辑 = 修改已生成的模式包
         var goal = (form.type === 'mode' && mode === 'edit') ? 'edit' : 'create';
-        patch(Object.assign({ mode: mode, goal: goal, err: '', entryError: '', currentInfo: '', archiveIds: null, archiveFailed: false, notes: [],
+        patch(Object.assign({ mode: mode, goal: goal, err: '', entryError: '', currentInfo: '', layoutHint: '', archiveIds: null, archiveFailed: false, notes: [],
           entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
           skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (mode === 'edit' && form.extList.length === 0 && !form.extLoading) loadExtensionFolders();
       };
 
-      // 「编辑已有武将/卡牌」:列出目标包内条目(锚点/无锚老包通吃)。
+      // 按目标包列出武将、卡牌或模式。机制使用独立的机制目录。
       // 只接收与当前包、类型和条目匹配的响应，避免切换后被迟到响应覆盖。
       var loadEntries = function (folder, kind, desired) {
         var request = ++entryRequests.current.entries;
         var mode = form.mode;
-        // 自定义模式没有条目下拉。/entries 只支持武将和卡牌。
-        if (!folder || (kind !== 'character' && kind !== 'card')) { patch({ entryList: [], entryId: '', entryLoading: false, entrySkills: [], pickedSkills: [] }); return }
+        if (!folder || (kind !== 'character' && kind !== 'card' && kind !== 'mode')) { patch({ entryList: [], entryId: '', entryLoading: false, entrySkills: [], pickedSkills: [] }); return }
         patch({ entryLoading: true, entryError: '' });
         fetch('/noname-kit-api/entries?folder=' + encodeURIComponent(folder) + '&kind=' + kind).then(function (r) { return r.json() }).then(function (b) {
           setForm(function (prev) {
@@ -989,7 +987,8 @@ window.__ModuleLoader__.load({
             return Object.assign({}, prev, {
               entryLoading: false,
               entryList: b.ok ? (b.entries || []) : [],
-              entryId: desired && b.ok && b.entries?.filter(function (v) { return v.id === desired && !v.ambiguous }).length === 1 ? desired : '',
+              entryId: desired && b.ok && b.entries?.filter(function (v) { return v.id === desired && !v.ambiguous }).length === 1 ? desired
+                : !desired && kind === 'mode' && b.ok && b.entries?.length === 1 && !b.entries[0].ambiguous ? b.entries[0].id : '',
               entrySkills: [], pickedSkills: [],
               entryError: b.ok ? '' : (b.error || '条目列表加载失败')
             });
@@ -1025,7 +1024,7 @@ window.__ModuleLoader__.load({
         entryRequests.current.skills++;
         // 清空条目不会发起新请求，因此同时清除技能加载状态。
         setForm(function (prev) { return Object.assign({}, prev, { entryId: id, pickedSkills: [], entrySkills: [], editNotes: '', entrySkillsLoading: false }) });
-        if (id) loadEntrySkills(form.folder, id);
+        if (id && form.type !== 'mode') loadEntrySkills(form.folder, id);
       };
 
       var togglePicked = function (id, name) {
@@ -1046,17 +1045,17 @@ window.__ModuleLoader__.load({
 
       var switchType = function (t) {
         invalidateEntries();
-        // 🎲 mode 在编辑模式下目标恒为「编辑已有」(修改已生成的模式包)
-        var patchBody = { type: t, entryId: '', entryError: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false };
+        // 沿用模式包的默认编辑入口，用户可改选新增独立模式。
+        var patchBody = { type: t, entryList: [], entryId: '', entryError: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false };
         if (t === 'mode' && form.mode === 'edit' && form.goal !== 'edit') patchBody.goal = 'edit';
         setForm(function (prev) { return Object.assign({}, prev, patchBody) });
-        if (form.mode === 'edit' && form.goal === 'edit') loadEntries(form.folder, t);
+        if (form.mode === 'edit' && (form.goal === 'edit' || patchBody.goal === 'edit')) loadEntries(form.folder, t);
       };
 
       var pickExisting = function (folder, desired) {
         if (folder === selectedFolder && folder) return;
         invalidateEntries();
-        patch(Object.assign({ folder: folder, currentInfo: '', entryError: '', archiveIds: null, archiveFailed: false, notes: [], err: '', entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
+        patch(Object.assign({ folder: folder, currentInfo: '', layoutHint: '', entryError: '', archiveIds: null, archiveFailed: false, notes: [], err: '', entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
           skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
         if (!folder) return;
         if (form.goal === 'edit') loadEntries(folder, form.type, desired);
@@ -1069,10 +1068,11 @@ window.__ModuleLoader__.load({
         fetch('/noname-kit-api/extension?folder=' + encodeURIComponent(folder)).then(function (r) { return r.json() }).then(function (body) {
           setForm(function (prev) {
             if (!active || prev.folder !== folder) return prev;
-            if (body.error) return Object.assign({}, prev, { currentInfo: '读取失败: ' + body.error });
+            if (body.error) return Object.assign({}, prev, { layoutHint: '', currentInfo: '读取失败: ' + body.error });
             var lines = body.code ? body.code.split('\n').length : 0;
-            var style = body.code && body.code.indexOf('game.import(') >= 0 ? 'classic' : 'module';
+            var style = body.entryStyle || (body.code && body.code.indexOf('game.import(') >= 0 ? 'classic' : 'module');
             return Object.assign({}, prev, {
+              layoutHint: body.layoutHint || '',
               currentInfo: inProject
                 ? '✅ 约 ' + lines + ' 行 · ' + (style === 'module' ? 'ES Module' : 'game.import')
                 : '✅ ' + folder + ':约 ' + lines + ' 行,' + style + '写法',
@@ -1100,7 +1100,7 @@ window.__ModuleLoader__.load({
           if (mechanisms.some(function (m) { return m.id === id })) pickMechanic(id);
         } else if (form.entryId) {
           linkedEntry.current = null;
-          if (form.entryId === id) loadEntrySkills(form.folder, id);
+          if (form.entryId === id && form.type !== 'mode') loadEntrySkills(form.folder, id);
         }
       }, [form.entryId, currentCatalog, form.type, form.folder, form.goal]);
 
@@ -1115,8 +1115,10 @@ window.__ModuleLoader__.load({
           var unindexedKeys = [];
           unindexed.forEach(function (entry) { if (unindexedKeys.indexOf(entry.key) < 0) unindexedKeys.push(entry.key) });
           var incomplete = b.partial || unindexed.length || b.failed && b.failed.length;
+          var summary = incomplete ? '⚠️ 已核对可安全定位的区块索引' : b.filesChanged === 0 ? '✅ 区块索引已是最新' : '✅ 区块索引已建立'
+          var changes = b.filesChanged === 0 ? '，文件未改动' : '，写入 ' + b.totalInserted + ' 处索引标记' + (b.totalCommas ? '，补齐 ' + b.totalCommas + ' 个收尾逗号' : '') + '。已改动文件的原版已备份到同目录 backup/'
           patch({ busy: false, currentInfo: b.ok
-            ? (incomplete ? '⚠️ 已建立可安全定位的区块索引:' : '✅ 区块索引已建立:') + b.totalFiles + ' 个文件 / ' + b.totalBlocks + ' 个区块,插入 ' + b.totalInserted + ' 行锚点注释' + (b.totalCommas ? '(另补 ' + b.totalCommas + ' 个收尾逗号)' : '') + ';各文件原版已备份到同目录 backup/' + (b.filesSkipped ? '(跳过 ' + b.filesSkipped + ' 个无条目文件)' : '') + (unindexed.length ? ';另有 ' + unindexed.length + ' 处重名或无法唯一定位的定义未索引，原内容保留（' + unindexedKeys.slice(0, 6).join('、') + (unindexedKeys.length > 6 ? '…' : '') + '），这些条目请用唯一原文精确修改。' : '') + (b.failed && b.failed.length ? ';另有 ' + b.failed.length + ' 个文件未能建立索引，原内容保留。' : '')
+            ? summary + '，' + b.totalFiles + ' 个文件 / ' + b.totalBlocks + ' 个区块' + changes + (b.filesSkipped ? '(跳过 ' + b.filesSkipped + ' 个无条目文件)' : '') + (unindexed.length ? ';另有 ' + unindexed.length + ' 处重名或无法唯一定位的定义未索引，原内容保留（' + unindexedKeys.slice(0, 6).join('、') + (unindexedKeys.length > 6 ? '…' : '') + '），这些条目请用唯一原文精确修改。' : '') + (b.failed && b.failed.length ? ';另有 ' + b.failed.length + ' 个文件未能建立索引，原内容保留。' : '')
             : '❌ ' + (b.error || '建立失败') });
         }, function (e) { patch({ busy: false, currentInfo: '❌ 建立失败: ' + (e && e.message || e) }) });
       };
@@ -1189,6 +1191,7 @@ window.__ModuleLoader__.load({
         } else if (editingExisting) {
           if (!form.folder.trim()) { errSet('目标扩展文件夹不能为空'); return }
           var entryLabel = form.type === 'mode' ? '规则/条目' : (form.type === 'card' ? '卡牌' : '武将');
+          if (isMode && form.entryList.length > 1 && !form.entryId && form.entryList.some(function (item) { return !item.ambiguous })) { errSet('请先选择要修改的模式'); return }
           if (form.type !== 'mode' && !form.entryId) { errSet('请先选择要修改的' + entryLabel); return }
           var emptyNote = form.pickedSkills.filter(function (p) { return !p.note.trim() && !(p.mechanicIds || []).length }).map(function (p) { return p.name || p.id });
           if (emptyNote.length) { errSet('勾选的技能要填写修改内容或选择机制: ' + emptyNote.join('、')); return }
@@ -1264,7 +1267,7 @@ window.__ModuleLoader__.load({
           dispatch.check();
           return fetch('/noname-kit-api/tasks', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
+            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, packageLayout: packageLayout, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
           }).then(function (r) { return r.json() }).then(function (reg) {
             if (!reg.ok) { recheckIds(); throw new Error(reg.error || '任务注册失败') }
             registeredTaskId = taskId;
@@ -1331,6 +1334,24 @@ window.__ModuleLoader__.load({
           var characterOptionsBlock = [factionBlock, portraitVideoBlock, mechanicReferenceBlock,
             !generationOnly && (factionBlock || portraitVideoBlock) ? '以上勾选项属于本任务需求，交付检查一并覆盖。手动模式只生成源码成品；素材复制遵守用户已授权范围，用户要求全部手动时提供资源清单与放置位置。' : ''
           ].filter(Boolean).join('\n');
+          var layoutBlock = '';
+          if (isEdit) {
+            layoutBlock = '沿用已有包的文件结构和注册方式。先定位入口、同类定义和实际引用，按归属增改，不拆包、不合并文件。' +
+              (form.layoutHint ? '\n入口结构线索：' + form.layoutHint : '') +
+              '\n若新增类别没有先例，单文件包仍在原文件实现，模块化包按现有分层按需新增模块并接入，必要时参考 references/package-modules.md。';
+          } else if (packageLayout === 'split') {
+            var modulePlan = {
+              character: '武将、技能、翻译分别写入 character/character.js、character/skill.js、character/translate.js，由 character/index.js 汇总。',
+              card: '卡牌定义及翻译写入 card/card.js 和 card/translate.js，由 card/index.js 汇总。附属技能按需放 card/skill.js。' +
+                (pile.join ? '按已确认牌堆配置生成并引用 card/list.js。' : '不加入牌堆，不创建空牌堆文件。'),
+              mode: '在 mode/<模式ID>.js 默认导出模式对象，静态 name、注册 ID 与文件名一致。核对选将、开局和胜负结算。',
+              mechanic: '在 mechanic/' + (mechanic ? mechanic.id : '') + '.js 导出本机制，接入实际调用方。只有全局规则才在初始化时按约定安装。'
+            };
+            layoutBlock = '文件结构：模块化分文件。按需参考 references/' + (type === 'character' ? 'character' : 'package') + '-modules.md。' +
+              '\n' + modulePlan[type] + '由 extension.js 加载和注册，只创建需要的文件。' +
+              '\n确认清单列明结构。用 noname_write_extension 逐文件传 taskId、file 和写入方式，先写子模块，最后交付入口和 info.json。用静态对象和唯一 ID，名称与对应的 _info 相邻。工坊会为可定位的定义自动建立区块索引。核对导入、注册和实际调用。' +
+              (form.writeMode === 'manual' ? '按相对路径逐个给出完整文件，保留工具返回的索引标记，供手动复制。' : '');
+          } else if (packageLayout === 'single') layoutBlock = '文件结构：单文件。本次扩展源码写在 extension.js 中，另附 info.json。';
           var pileText;
           if (type === 'card' && pile.join && pile.entries) pileText = '加入牌堆,条目(每行「花色 点数」;花色只允许 spade/heart/club/diamond/none,none=无花色):\n' + pile.entries;
           else if (type === 'card') pileText = '不加入牌堆(仅作技能素材牌)';
@@ -1349,6 +1370,7 @@ window.__ModuleLoader__.load({
               gameDir ? '游戏目录（Git Bash：' + gameDirPosix + '）: ' + gameDir : '',
               '写法: ' + (isEdit ? '沿用目标扩展当前写法' : form.style === 'module' ? '新版 ES Module' : '老版 game.import'),
               '写入方式: ' + (form.writeMode === 'manual' ? '手动复制(只生成源码，不写入扩展源码)' : '自动写入'),
+              layoutBlock,
               '机制名称: ' + title,
               '机制 ID: ' + mechanic.id,
               '机制类型: ' + mechanismKinds.find(function (item) { return item.value === mechanic.kind }).text + '（' + mechanic.kind + '）',
@@ -1368,7 +1390,9 @@ window.__ModuleLoader__.load({
             text = [
               '【无名杀工坊·新任务】',
               '任务ID: ' + taskId,
-              '任务性质: 创建全新扩展包(含一个自定义游戏模式，需要从零创建 extension.js 与 info.json)',
+              isEdit ? '任务性质: 向已有扩展包添加独立模式，保留其他内容和已有模式。' : '任务性质: 创建全新扩展包(含一个自定义游戏模式，需要从零创建 extension.js 与 info.json)',
+              isEdit ? '写法: 沿用目标扩展当前写法' : '写法: 新版 ES Module',
+              layoutBlock,
               packageBlock,
               '类型: 🎲 新玩法(自定义游戏模式,用 game.addMode 注册为独立模式)',
               (form.title.trim() ? '模式名称(显示名,注册为模式翻译): ' + form.title.trim() : ''),
@@ -1393,7 +1417,7 @@ window.__ModuleLoader__.load({
               '任务性质: 编辑已有扩展包(已存在)',
               (type === 'mode' ? '包性质: 自定义模式扩展包；沿用现有内部 ID 前缀，按当前引擎核对注册、选将与规则实现。' : ''),
               '类型: ' + (type === 'mode' ? '🎲 新玩法(自定义游戏模式)' : type === 'card' ? '卡牌' : '武将'),
-              (type === 'mode' ? '编辑目标: 本次需求涉及的模式骨架与规则，保留无关玩法。' : '编辑目标条目: ' + type + ':' + form.entryId + '(所在文件 ' + entryFile + ';read/write/validate 使用对应 file 参数)' + (pickedSkillRows.length ? '；包括下方勾选技能' : '') + (newSkillRows.length ? '；新增技能加入目标条目' : '') + '。范围包含完成需求必需的直接关联代码，先核对归属与必要性，保留无关条目。'),
+              (type === 'mode' ? (form.entryId ? '编辑目标: mode:' + form.entryId + '（定义文件 ' + entryFile + '），保留其他模式。' : '编辑目标: 先核对现有模式和注册位置。无法唯一定位时先询问，保留无关玩法。') : '编辑目标条目: ' + type + ':' + form.entryId + '(所在文件 ' + entryFile + ';read/write/validate 使用对应 file 参数)' + (pickedSkillRows.length ? '；包括下方勾选技能' : '') + (newSkillRows.length ? '；新增技能加入目标条目' : '') + '。范围包含完成需求必需的直接关联代码，先核对归属与必要性，保留无关条目。'),
               (form.title.trim() ? '新名称(显示名,写入 translate;留空即不改名): ' + form.title.trim() : ''),
               '写入方式: ' + (form.writeMode === 'manual' ? '手动复制(只生成源码，不写入扩展源码)' : '自动写入'),
               '目标扩展文件夹: ' + form.folder.trim() + '(已有扩展,老式/新式写法跟随现有代码)',
@@ -1408,6 +1432,7 @@ window.__ModuleLoader__.load({
               form.image.trim() ? '── 图片 ──\n用户已提供图片路径: ' + form.image.trim() + '\n实现完成后用 noname_copy_images 复制进扩展包 image/ 目录,按目标条目ID(' + form.entryId + ')命名文件,调用时带上任务ID。' : '',
               (audioBlock || ''),
               characterOptionsBlock,
+              layoutBlock,
               '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
               (newSkillRows.length && form.idPrefix.trim() ? '内部 ID 命名规则:新增技能的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,中文显示名写入 translate。' : ''),
             ].filter(Boolean).join('\n');
@@ -1432,6 +1457,7 @@ window.__ModuleLoader__.load({
               (audioBlock || ''),
               (dieAudioBlock || ''),
               characterOptionsBlock,
+              layoutBlock,
               '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
               form.idPrefix.trim() ? '内部 ID 命名规则:新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,中文显示名写入 translate。' : '',
             ].filter(Boolean).join('\n');
@@ -1439,7 +1465,7 @@ window.__ModuleLoader__.load({
             text = [
               '【无名杀工坊·新任务】',
               '任务ID: ' + taskId,
-              '任务性质: 创建全新扩展包(需要从零创建 extension.js 与 info.json)',
+              packageLayout === 'split' ? '任务性质: 创建全新扩展包(含入口、子模块与 info.json)' : '任务性质: 创建全新扩展包(需要从零创建 extension.js 与 info.json)',
               packageBlock,
               '类型: ' + (type === 'card' ? '卡牌' : '武将(含 ' + skills.length + ' 个技能)'),
               (form.title.trim() ? '名称(显示名,写入 translate): ' + form.title.trim() : ''),
@@ -1459,6 +1485,7 @@ window.__ModuleLoader__.load({
               (audioBlock || ''),
               (dieAudioBlock || ''),
               characterOptionsBlock,
+              layoutBlock,
               '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
               form.idPrefix.trim() ? '内部 ID 命名规则:所有新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文(如 ' + form.idPrefix.trim() + 'tianfa),中文显示名写入 translate——防止跨扩展包命名冲突。' : '',
             ].filter(Boolean).join('\n');
@@ -1478,6 +1505,7 @@ window.__ModuleLoader__.load({
       };
 
       var isEdit = form.mode === 'edit';
+      var packageLayout = !isEdit && (form.type === 'mode' || form.style === 'module') ? form.packageLayout : undefined;
       var editingExisting = isEdit && form.goal === 'edit';
       var isModeCreate = form.type === 'mode' && !editingExisting;
       var isMechanic = form.type === 'mechanic';
@@ -1642,8 +1670,7 @@ window.__ModuleLoader__.load({
             inProject ? null : taskHistory())
           : newPackageFields(),
         radioGroup('类型', form.type, [{ value: 'character', text: '⚔️ 武将' }, { value: 'card', text: '🃏 卡牌' }, { value: 'mode', text: '🎲 新玩法(自定义模式)' }, { value: 'mechanic', text: '自定义机制' }], switchType),
-        // 编辑已有包里的自定义模式时，无需再选择新增或编辑目标。
-        isEdit && form.type !== 'mode' ? projectRow('nnp-task-goal',
+        isEdit ? projectRow('nnp-task-goal',
           radioGroup('目标', form.goal, [{ value: 'create', text: '✨ 创建新' }, { value: 'edit', text: '✏️ 编辑已有' }], switchGoal),
           catalogFolder ? h('div', { className: 'nnk-hint' },
             !currentCatalog || currentCatalog.loading ? '正在读取自定义机制…' : currentCatalog.error || currentCatalog.warnings.join('；'),
@@ -1651,7 +1678,7 @@ window.__ModuleLoader__.load({
         ) : null,
         isMechanic ? mechanismForm() : null,
         isModeCreate ? [
-          e('div', 'nnk-hint', '🎲 以全新扩展包交付,生成后可随时在「📂 编辑已有扩展包」里继续调整。'),
+          e('div', 'nnk-hint', isEdit ? '在所选扩展包中添加一个独立模式，保留已有玩法。' : '以新扩展包交付，之后可在「编辑已有扩展包」中调整。'),
           textField('一句话核心玩法(这是什么玩法?)', form.brief, set('brief'), { placeholder: '例: 无身份混战大逃杀,每个玩家独立求生' }),
           radioGroup('游戏人数', form.numConfig, [{ value: '2', text: '2 人' }, { value: '3', text: '3 人' }, { value: '4', text: '4 人' }, { value: '5', text: '5 人' }, { value: '6', text: '6 人' }, { value: '7', text: '7 人' }, { value: '8', text: '8 人' }, { value: 'custom', text: '自定义' }], set('numConfig')),
           form.numConfig === 'custom' ? h('div', { style: { marginBottom: '8px' } },
@@ -1664,6 +1691,13 @@ window.__ModuleLoader__.load({
           e('div', 'nnk-hint', 'AI 会核对当前引擎和规则实现，把逐条规则列入【需求理解确认】清单。你回复「确认」后开始实现。进游戏实测后，逐条规则点「确认无误」完成任务。')
         ] : null,
         editingExisting && !isMechanic ? [
+          form.type === 'mode' && form.entryList.length ? [
+            e('label', 'nnk-label', '编辑目标（游戏模式）'),
+            h('select', { className: 'nnk-input', value: form.entryId, onChange: function (ev) { pickEntry(ev.target.value) } },
+              [h('option', { key: '', value: '' }, '— 选择要修改的模式 —')].concat(form.entryList.map(function (en) {
+                return h('option', { key: en.file + ':' + en.id, value: en.id, disabled: en.ambiguous }, (en.name || en.id) + ' · ' + en.file + (en.ambiguous ? '（同名待核对）' : ''))
+              })))
+          ] : null,
           form.type !== 'mode' ? e('label', 'nnk-label', '编辑目标(选择要修改的' + (form.type === 'card' ? '卡牌' : '武将') + ')' + (form.entryLoading ? '(加载中…)' : '')) : null,
           form.type !== 'mode' ? h('select', { className: 'nnk-input', value: form.entryId, onChange: function (ev) { pickEntry(ev.target.value) } },
             [h('option', { key: '', value: '' }, '— 选择要修改的' + (form.type === 'card' ? '卡牌' : '武将') + ' —')].concat(form.entryList.map(function (en) {
@@ -1688,7 +1722,7 @@ window.__ModuleLoader__.load({
               );
             }))
           ] : null,
-          form.entryId && !form.entrySkillsLoading && !form.entrySkills.length
+          form.type !== 'mode' && form.entryId && !form.entrySkillsLoading && !form.entrySkills.length
             ? e('div', 'nnk-hint', '未从该条目解析出技能清单(技能改动可直接写进下面的改动描述,由 AI 在确认阶段澄清)')
             : null,
           h(FormField, { fieldKey: 'editNotes', label: form.type === 'mode'
@@ -1743,7 +1777,15 @@ window.__ModuleLoader__.load({
             };
           })() }))
         ]),
-        isEdit ? e('div', 'nnk-hint', '写法将自动跟随现有代码(选中扩展包后会显示检测结果)。') : (form.type === 'mode' ? e('div', 'nnk-hint', '🎲 新玩法使用新版 ES Module 写法(模式注册依赖新版引擎机制)。') : radioGroup('写法版本', form.style, [{ value: 'classic', text: '老版 game.import' }, { value: 'module', text: '新版 ES Module' }], set('style'))),
+        isEdit ? e('div', 'nnk-hint', '写法和文件结构沿用已有扩展包。') : (form.type === 'mode' ? e('div', 'nnk-hint', '🎲 新玩法使用新版 ES Module 写法(模式注册依赖新版引擎机制)。') : radioGroup('写法版本', form.style, [{ value: 'classic', text: '老版 game.import' }, { value: 'module', text: '新版 ES Module' }], set('style'))),
+        packageLayout ? h('div', { className: 'nnk-package-layout' },
+          radioGroup('文件结构', packageLayout, [{ value: 'single', text: '单文件' }, { value: 'split', text: '模块化分文件' }], set('packageLayout')),
+          e('div', 'nnk-hint', packageLayout === 'split'
+            ? { character: '武将、技能和翻译分别保存在 character/ 下。',
+                card: '卡牌和翻译保存在 card/ 下，按需添加附属技能和牌堆。',
+                mechanic: '每个机制在 mechanic/ 下单独保存，可供多个技能或玩法调用。',
+                mode: '每个玩法在 mode/ 下单独保存，由扩展入口注册。' }[form.type]
+            : '扩展源码集中写在 extension.js 中。')) : null,
         !editingExisting && form.type === 'card' ? [
           e('label', 'nnk-label', '是否加入牌堆'),
           radioGroup('加入牌堆', form.pileJoin ? 'yes' : 'no', [{ value: 'no', text: '不加入牌堆' }, { value: 'yes', text: '加入牌堆(选择花色点数)' }], function (v) { patch({ pileJoin: v === 'yes' }) }),

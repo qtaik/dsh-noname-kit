@@ -183,6 +183,19 @@ await test('real entry applicable existing-package task still cannot edit withou
   assert.equal(result.ok, false)
   assert.equal(calls.length, 0)
 })
+await test('a split layout follows only the unfinished task for this folder', async () => {
+  const splitTask = { ...manualTask, type:'card', packageLayout:'split', pile:{join:true} }
+  const req = { ...baseArgs, file:'card/skill.js' }
+  await execute(req, splitTask)
+  assert.equal(calls[0].args.splitPackage.type, 'card')
+  assert.equal(calls[0].args.splitPackage.includePile, true)
+  assert.equal(calls[0].args.file, req.file)
+  assert.equal(calls[0].args.writeMode, 'manual')
+  for (const ctx of [null, { ...splitTask, folder:'Different' }, { ...splitTask, status:'done' }]) {
+    await execute(req, ctx)
+    assert.equal(calls[0].args.splitPackage, undefined)
+  }
+})
 await test('real entry applicable generation-only task still works without game', async () => {
   const result = await execute(baseArgs, { ...manualTask, generationOnly: true }, false)
   assert.equal(result.ok, true)

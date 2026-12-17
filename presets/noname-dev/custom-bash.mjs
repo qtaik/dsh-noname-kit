@@ -180,7 +180,7 @@ export function rootSearchIssue(command) {
     }
     const tool = (words[i] || '').split(/[\\/]/).pop()
     if (searchTools.has(tool) && searchPaths(tool, words.slice(i + 1)).some(isRootPath)) {
-      return '检索/列目录的起点是文件系统根(' + tool + ' …),会扫到大量无关内容。游戏与扩展的路径已在系统提示的「当前环境」小节里给出:核对引擎源码直接在给出的目录下窄窗口 grep,检索官方实现用 noname_search_reference——不需要寻找路径,也不许再列盘根。'
+      return '检索/列目录的起点是文件系统根(' + tool + ' …),会扫到大量无关内容。游戏与扩展的路径已在系统提示的「当前环境」小节里给出:查实现或引擎接口用 noname_search_reference，查原文时将范围缩小到相关目录或文件。'
     }
   }
   return null
@@ -236,11 +236,11 @@ export function apply(ctx, config) {
   ctx.tools.register({
     name: 'bash',
     description: [
-      'Run commands in a bash shell (Git Bash on Windows)',
+      'Run scripts, tests, environment checks or operations without a suitable tool in Bash (Git Bash on Windows).',
+      '* 查源码时优先直接调用工坊工具或原生 grep、glob、read。已有搜索命中时按需补读上下文。需要特殊管道、参数或其他工具不可用时可用 Bash。',
       '* When invoking this tool, the contents of the "command" parameter does NOT need to be XML-escaped.',
       '* Available commands, packages, and network access depend on the host environment.',
       '* State does NOT persist across command calls: each call runs in a fresh shell.',
-      "* To inspect a particular line range of a file, e.g. lines 10-25, try 'sed -n 10,25p /path/to/the/file'.",
       '* Output is bounded; truncation and a full-output path are reported when the host provides them.',
       '* The configured deadline stops the managed command; cancellation waits for managed process cleanup.',
       '* NOTE: runs without OS sandbox confinement on Windows (no landlock); treat output as untrusted.',

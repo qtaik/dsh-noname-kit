@@ -155,7 +155,7 @@ await test('a literal addMode descriptor in extension content is discovered stat
   const registration = result.registrations[0]
   assert.equal(registration.descriptor.file, 'extension.js')
   assert.equal(registration.dynamic, false)
-  assert.deepEqual(keys(LITERAL_MODE, { file: 'extension.js' }), ['character:fixture_mode_hero'])
+  assert.deepEqual(keys(LITERAL_MODE, { file: 'extension.js' }), ['character:fixture_mode_hero','mode:fixture_mode'])
 })
 await test('a top-level mode descriptor binding resolves inside extension content', () => {
   const code = `const modeDescriptor = { name: "fixture_mode", card: { fixture_mode_token: {} }, start() {} };
@@ -164,7 +164,7 @@ export default function () { return { name: "Fixture", content() { game.addMode(
   const result = model(code, { file: 'extension.js' })
   assert.deepEqual(result.registrations.map(r => r.id), ['fixture_mode'])
   assert.equal(result.registrations[0].descriptor.open, code.indexOf('{'))
-  assert.deepEqual(keys(code, { file: 'extension.js' }), ['card:fixture_mode_token'])
+  assert.deepEqual(keys(code, { file: 'extension.js' }), ['card:fixture_mode_token','mode:fixture_mode'])
 })
 await test('skill business callbacks do not create discovered mode registrations', () => {
   const code = `const skills = { fixture_skill: { content() { game.addMode("fixture_false_mode", { card: { fixture_false: {} } }); } } };
@@ -304,7 +304,7 @@ await test('a statically true registration branch retains its real descriptor', 
   const result = model(code, { file: 'extension.js' })
   assert.deepEqual(result.registrations.map(r => r.id), ['fixture_controlled'])
   assert.equal(result.registrations[0].dynamic, false)
-  assert.deepEqual(keys(code, { file: 'extension.js' }), ['card:fixture_controlled_card'])
+  assert.deepEqual(keys(code, { file: 'extension.js' }), ['card:fixture_controlled_card','mode:fixture_controlled'])
 })
 await test('an unknown registration condition is reported as conditional coverage', () => {
   const code = 'export default { name: "Fixture", content() { if (unknownFlag) { ' + MODE_CALL + ' } } };\n'

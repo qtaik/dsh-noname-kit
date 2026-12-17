@@ -56,12 +56,12 @@ export function registerToolSearch(ctx, catalogFor) {
     description: [
       'Discover and unlock tools that are NOT currently available.',
       '',
-      'This session starts with a resident set: bash/pwsh, str_replace_editor, ask_user_question (when available), skill_search, skill_load, dev_tool_search, plus the resident noname dev toolchain (noname_* tools). Everything else is unlocked on demand through this tool.',
+      '当前工具列表没有所需命令行工具时，传 toolNames: ["bash"] 或 ["pwsh"]，下一步再调用。查源码时可直接用已列出的工坊工具及 grep、glob、read。',
       '',
-      'If the current task needs any of the following, call dev_tool_search FIRST — do not try to work around them with bash:',
+      'Other capabilities available on some hosts:',
       ...UNLOCKABLE_INDEX.map((line) => `- ${line}`),
       '',
-      'Usage: pass `query` to search the catalog (returns matching tool names + descriptions), then pass `toolNames` with exact names to unlock them. Unlocked tools appear from the next request on and stay unlocked for the session.',
+      'Use query to find names, or pass known names directly in toolNames. Available tools requested by name appear on the next model step for this session.',
     ].join('\n'),
     parameters: toJsonSchema({
       query: { type: 'string', required: false, description: 'search keywords (e.g. "web", "subagent")' },
@@ -100,6 +100,13 @@ export function registerToolSearch(ctx, catalogFor) {
         const result = { text: '', unlocked, unavailable }
         const lines = []
         if (unlocked.length > 0) lines.push(`Unlocked for the next request: ${unlocked.join(', ')}`)
+        if (unlocked.some(name => name === 'bash' || name === 'pwsh')) {
+          const readers = []
+          if (available.has('noname_search_reference')) readers.push('已知接口用 noname_search_reference 的 type=engine 合查')
+          if (available.has('grep')) readers.push('搜文本直接调 grep 工具（pattern、path，可选 include），无需拼 shell 命令')
+          if (available.has('read')) readers.push('补读缺口用 read（file_path、offset、limit）')
+          if (readers.length) lines.push('命令行适合脚本、环境检查和工具无法完成的操作。' + readers.join('，') + '。')
+        }
         if (unavailable.length > 0) lines.push(`Unavailable in this calling scope; not unlocked: ${unavailable.join(', ')}`)
         if (query.length > 0) {
           const normalized = query.toLocaleLowerCase()

@@ -283,8 +283,9 @@ export default function () {
     "});",
   ].join('\n')
   const compactM = blocks.migrateCode(COMPACT)
-  ok(!!compactM.error && /同一行/.test(compactM.error), '紧凑单行区段:拒绝跨容器边界的索引')
-  ok(compactM.code === undefined, '紧凑单行区段:拒绝时不返回可写代码')
+  ok(compactM.blocks === 4 && blocks.scanEffectiveAnchored(compactM.code).length === 4, '紧凑写法只索引属性本身')
+  ok(blocks.stripAnchors(compactM.code) === COMPACT && syntaxOk(compactM.code), '紧凑写法保留声明和同一行的其他代码')
+  ok(blocks.migrateCode(compactM.code).code === compactM.code, '重复建立行内索引不重复添加标记')
   ok(blocks.scanBlocks(COMPACT).blocks.length === 4, '紧凑单行区段:仍能只读识别全部四条')
   ok(syntaxOk(COMPACT), '紧凑单行区段:原文语法保持可用')
 
@@ -292,8 +293,8 @@ export default function () {
    * 逗号不得落到语句级,以保持声明语法及下一行赋值的作用域。 */
   const CONST_ONE = "const character = { Miku: ['Miku', [], 4] }\nfoo = 1"
   const constM = blocks.migrateCode(CONST_ONE)
-  ok(!!constM.error && /同一行/.test(constM.error), '单行 const 声明:拒绝把容器纳入条目索引')
-  ok(constM.code === undefined && /^foo = 1$/m.test(CONST_ONE), '单行 const 声明:拒绝时不改变后续语句')
+  ok(constM.blocks === 1 && blocks.scanEffectiveAnchored(constM.code)[0]?.key === 'character:Miku', '单行 const 只索引武将')
+  ok(blocks.stripAnchors(constM.code) === CONST_ONE && syntaxCheck(constM.code).ok, '单行 const 后续语句保持不变')
   ok(blocks.virtualCharacterBlocks(CONST_ONE).length === 1 && syntaxCheck(CONST_ONE).ok, '单行 const 声明:原文仍可读取且语法不变')
 
   // ES Module 多文件壳(英雄杀式):extension.js 无区段、条目在子目录模块——

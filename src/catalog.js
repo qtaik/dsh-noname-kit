@@ -149,7 +149,11 @@ function modelPackage(candidate, coverage) {
   let names = new Map()
   const f = candidate.files.find(file => file.file === candidate.entryFile) || candidate.files[0]
   if (f) {
-    const model = sourceModel(f.code, { file: f.file, modules, allModules: candidate.source === 'extension' })
+    // Catalog paths include extension/<folder>, unlike paths relative to a single pack.
+    const model = sourceModel(f.code, {
+      file: f.file, modules, allModules: candidate.source === 'extension',
+      engineFile: candidate.source === 'extension' ? 'noname.js' : undefined,
+    })
     names = model.displayNames
     coverage.filesRead += candidate.files.length
     if (!model.parsed && !(model.errors || []).length) issue(coverage, 'parse-failed', f.file, '无法静态解析。')
@@ -196,7 +200,7 @@ function summaries(candidate, options) {
   const categories = candidate.source === 'builtin' ? [candidate.kind] : KINDS.filter(kind => kind === 'mode' ? candidate.registrations.some(r => r.kind === 'mode' && r.id) : candidate.tables.some(t => t.kind === kind))
   return categories.filter(kind => options.kind === 'all' || options.kind === kind).map(kind => {
     const entries = candidate.tables.map(publicEntry)
-    const modes = candidate.registrations.filter(r => r.kind === 'mode' && r.id).map(r => ({ kind: 'mode', id: r.id, name: candidate.names.get(r.id) || '', file: r.descriptor?.file || r.file || candidate.entryFile, ...(r.descriptor ? { start: r.descriptor.open, end: r.descriptor.close } : {}), ...(Number.isInteger(r.start) ? { registrationStart: r.start } : {}), ...(Number.isInteger(r.end) ? { registrationEnd: r.end } : {}), readOnly: true, dynamic: !!r.dynamic }))
+    const modes = candidate.registrations.filter(r => r.kind === 'mode' && r.id).map(r => ({ kind: 'mode', id: r.id, name: r.menuName || candidate.names.get(r.id) || '', file: r.descriptor?.file || r.file || candidate.entryFile, ...(r.descriptor ? { start: r.descriptor.open, end: r.descriptor.close } : {}), ...(Number.isInteger(r.start) ? { registrationStart: r.start } : {}), ...(Number.isInteger(r.end) ? { registrationEnd: r.end } : {}), readOnly: true, dynamic: !!r.dynamic }))
     const types = ['character','card','skill','translate']
     const counts = Object.fromEntries(types.map(type => [type, new Set(entries.filter(e => e.kind === type).map(e => e.id)).size]))
     const definitionCounts = Object.fromEntries(types.map(type => [type, entries.filter(e => e.kind === type).length]))

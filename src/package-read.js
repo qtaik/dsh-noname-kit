@@ -1,10 +1,10 @@
 import { lstat, realpath, open, readdir } from 'node:fs/promises'
 import { resolve, join, relative, isAbsolute, sep } from 'node:path'
 import { createHash } from 'node:crypto'
-import { sourceModel } from './module-parser.js'
-import { scanEffectiveAnchored } from './blocks.js'
+import { sourceModel, MAX_SOURCE_BYTES } from './module-parser.js'
+import { scanEffectiveAnchored, bodyBlocks } from './blocks.js'
 
-export const PACKAGE_READ_LIMITS = Object.freeze({ fileBytes: 12 * 1024 * 1024, bytes: 64 * 1024 * 1024, files: 512, depth: 12, metadataBytes: 256 * 1024 })
+export const PACKAGE_READ_LIMITS = Object.freeze({ fileBytes: MAX_SOURCE_BYTES, bytes: 64 * 1024 * 1024, files: 512, depth: 12, metadataBytes: 256 * 1024 })
 const SKIP = new Set(['backup', 'image', 'audio', 'node_modules', '.git', 'font'])
 const slash = value => value.replaceAll('\\', '/')
 const within = (root, target) => { const rel = relative(root, target); return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep) }
@@ -113,10 +113,22 @@ export async function loadPackageSources(root) {
   return { modules, coverage }
 }
 
+// 同一模式可同时出现在模块的默认导出和入口注册中。按实际定义位置合并，保留不同来源的同名模式。
+export function modeDefinitions(model) {
+  const locations = new Map()
+  for (const r of model?.registrations || []) {
+    if (r.kind !== 'mode' || !r.id) continue
+    const d = r.descriptor?.file && r.descriptor.file !== r.file ? r.descriptor : null
+    const file = d?.file ?? r.file, start = d?.open ?? r.start ?? 0, end = d?.close ?? r.end ?? 0
+    locations.set(JSON.stringify([r.id, file, start]), { kind:'mode', id:r.id, file, start, end, conditional:r.conditional, menuName:r.menuName })
+  }
+  return [...locations.values()]
+}
+
 /** A single shared module graph supplies every block's physical file and offsets. */
 export function packageBlocks(state) {
   const { modules, coverage } = state, file = modules.has('extension.js') ? 'extension.js' : modules.keys().next().value
-  if (!file) return { ...state, blocks: [], tables: [], displayNames: new Map() }
+  if (!file) return { ...state, blocks: [], tables: [], modes: [], displayNames: new Map() }
   const model = sourceModel(modules.get(file), { file, modules, allModules: true })
   for (const error of model.errors || []) readGap(coverage, 'parse-failed', error.file || file, error.message || '无法静态解析。')
   for (const item of model.unresolved || []) readGap(coverage, 'static-unresolved', item.file || file, item.reason || '动态内容无法静态确认。')
@@ -127,7 +139,10 @@ export function packageBlocks(state) {
     unique.set(`${table.kind}:${table.file}:${table.start}:${table.end}`, table)
   }
   const tables = [...unique.values()], blocks = [], translations = new Map(), anchors = new Map()
-  for (const [name, code] of modules) anchors.set(name, scanEffectiveAnchored(code, { file: name }))
+  for (const [file, code] of modules) {
+    anchors.set(file, scanEffectiveAnchored(code, { file }))
+    for (const block of bodyBlocks(code, { file })) blocks.push({ ...block, file })
+  }
   for (const table of tables) {
     if (table.kind === 'translate') {
       const id = table.id.replace(/_info$/, ''), key = `${table.file}:${table.sectionStart}:${id}`
@@ -149,10 +164,14 @@ export function packageBlocks(state) {
   for (const block of blocks) {
     block.ambiguous = !!block.ambiguous || counts.get(block.key) > 1
     const hit = !block.ambiguous && anchors.get(block.file).find(a => a.key === block.key && block.start >= a.innerStart && block.end < a.innerEnd)
-    if (hit) block.text = hit.text
+    // 跨文件引用在入口里只读。仅当定义文件自身也验证了同一条目的边界，才允许按该文件的区块修改。
+    if (hit) {
+      block.text = hit.text
+      block.readOnly = false
+    }
     block.virtual = !hit; block.lines = block.text.split('\n').length
   }
-  return { ...state, blocks, tables, displayNames: model.displayNames }
+  return { ...state, blocks, tables, modes: modeDefinitions(model), displayNames: model.displayNames }
 }
 
 export function pageRead(items, options = {}, unit = 'characters') {

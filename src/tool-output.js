@@ -16,7 +16,7 @@ export function renderExtensionRead(_args, value) {
   if (value.notes) parts.push('历史注意点 ' + value.notes.length + ' 条：\n' + value.notes.map((text, i) => `${i + 1}. ${text}`).join('\n'))
   if (value.blocks) {
     parts.push('区块目录（当前页 ' + value.blocks.blocks.length + ' 项）：')
-    for (const block of value.blocks.blocks) parts.push(`- ${block.key}（${block.lines} 行${block.virtual ? '，虚拟' : ''}${block.ambiguous ? '，存在歧义' : ''}） @ ${block.file || value.file || 'extension.js'}`)
+    for (const block of value.blocks.blocks) parts.push(`- ${block.key}（${block.lines} 行${block.virtual ? '，虚拟' : ''}${block.readOnly ? '，只读' : ''}${block.ambiguous ? '，存在歧义' : ''}） @ ${block.file || value.file || 'extension.js'}`)
     parts.push('精确读取请传 block 和对应 file；有分页时继续读取目录，不将当前页当成全部条目。')
   }
   if (Object.hasOwn(value, 'code')) {
@@ -44,14 +44,25 @@ export function renderExtensionWrite(_args, value) {
   const cardFeedback = value.warnings?.some(item => typeof item?.code === 'string' && item.code.startsWith('card-'))
   if (value.error) parts.push('写入被拒：' + value.error)
   else if (!value.ok) parts.push('校验未通过，未写入。')
-  else if (value.wrote) parts.push(`已写入 ${value.path}${value.backup ? '（旧版备份：' + value.backup + '）' : ''}。${cardFeedback ? '尚有卡牌检查反馈，请模型先核实修正；尚未验证游戏运行。' : '请重开游戏或重载扩展查看效果。'}`)
+  else if (value.wrote) parts.push(`已写入 ${value.path}${value.backup ? '（旧版备份：' + value.backup + '）' : ''}。${cardFeedback ? '尚有卡牌检查反馈，请模型先核实修正；尚未验证游戏运行。' : '已完成静态校验。'}`)
   else parts.push('手动模式：代码已校验，尚未写入游戏文件。以下是实际生成的代码：')
   if (value.errors?.length) parts.push('错误：\n' + warnings(value.errors))
   if (value.warnings?.length) parts.push('警告：\n' + warnings(value.warnings))
   if (cardFeedback) {
     parts.push('给模型的卡牌修复反馈：先核实以上静态建议与配置的本地引擎，不要只复述警告或把排查交给用户。自动模式应保留其他原文，修正后再次写入并核对结果；手动模式应重新校验并交付修正后的完整代码或精确修改。不盲删共享翻译/素材，不改玩法；无法确认的项目明确说明，不将静态校验或写入成功说成游戏运行验证。')
   }
+  if (value.ok && !value.error) {
+    if (value.ruleFacts?.length) {
+      parts.push('成品静态摘录（部分声明和用词，未推断动态条件）\n' + value.ruleFacts.join('\n'))
+      if (value.ruleFacts.some(line => / 用词 |\bchooseTo(?:Use|Respond)\b/.test(line))) {
+        parts.push('逐种牌核对实际用法与完整说明。响应也可能是使用。按各分支的条件和结算判断，不能只看入口或关键词。')
+      }
+    }
+    parts.push('按确认清单逐项核对约定操作、应生效和应排除的情形。偏差先修正并复验，未解决的说明差异。按已有证据说明效果。省略缺乏依据的界面或事件细节，不为补充解说重读源码。')
+    if (value.wrote) parts.push('写入后若需回读该文件，首次省略旧 snapshot，后续分页沿用新快照。')
+  }
   if (value.infoError) parts.push('元数据未完整交付：' + value.infoError + '。仅确认代码文件写入，不要报告全部成功。')
+  if (value.indexedBlocks) parts.push('已为 ' + value.indexedBlocks + ' 个条目建立区块索引，后续编辑可按 file 和 block 读取。')
   if (value.infoWritten === true) parts.push('info.json 已写入。')
   if (Object.hasOwn(value, 'code')) parts.push(value.code)
   if (value.draftId) parts.push(`成品较长，当前为分页；用 noname_read_extension({folder:${JSON.stringify(_args.folder)},draftId:${JSON.stringify(value.draftId)},offset:${value.pagination?.nextOffset || 0}}) 继续，直到 pagination.complete=true。`)

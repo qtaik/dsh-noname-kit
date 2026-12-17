@@ -6,7 +6,7 @@
  * 异步条目与元信息请求可能乱序返回。响应必须比对当前包和条目状态，
  * 避免迟到的旧请求覆盖当前列表、读取提示或历史注意点。
  * 组件体内的局部递增序号会在重渲染时重置，不能充当跨渲染竞态守卫。
- * 同时验证编辑模式的新玩法分支不渲染目标选项，且提交消息与当前模式一致。
+ * 同时验证已有包新增和编辑模式时，提交消息与当前目标一致。
  *
  * 从真实源码提取表单及展示组件，以迷你 React 和可控时序 fetch 桩
  * 驱动业务状态机。展示组件使用经典外观依赖；DOM、焦点与动效不在此模拟。
@@ -303,14 +303,19 @@ try {
   await flush()
   ok(form().entrySkills.length === 0 && form().entrySkillsLoading === false, '清空条目选择后加载态不残留')
 
-  // ── 5) 🎲 模式 + 编辑模式:没有「目标」radio,提交消息不自相矛盾 ──
+  // ── 5) 已有包默认编辑模式 ──
   console.log('场景 5:模式类型在编辑模式的消息口径')
   clickRadio('类型mode')
   await flush()
-  ok(!findAll((n) => n.type === 'input' && n.props.name === '目标create')[0]
-    && !findAll((n) => n.type === 'input' && n.props.name === '目标edit')[0],
-    '模式类型下不渲染「目标」radio(亲手点不出 goal=create)')
-  ok(form().goal === 'edit', '模式类型在编辑模式下目标恒为「编辑已有」')
+  ok(findAll(n => n.type === 'input' && n.props.name === '目标create').length === 1, '已有包可以追加独立模式')
+  ok(form().goal === 'edit', '模式类型默认编辑已有模式')
+  req(r=>r.url.includes('/entries?folder=B&kind=mode')).reply({ok:true,entries:[
+    {id:'e-night',name:'夜战',file:'mode/e-night.js'}, {id:'e-day',name:'日战',file:'mode/e-day.js'}
+  ]})
+  await flush()
+  entrySelect().props.onChange({target:{value:'e-night'}})
+  await flush()
+  ok(!req(r=>r.url.includes('/entry-skills') && r.url.includes('id=e-night')), '模式选择不发出跨类型技能查询')
   fieldByLabel('任务ID').props.onChange({ target: { value: 'probe-mode-01' } })
   await flush()
   fieldByLabel('新增或调整的规则').props.onChange({ target: { value: '雪天全场武力 -1' } })
@@ -329,6 +334,8 @@ try {
   ok(msg.indexOf('编辑已有扩展包') >= 0, '消息口径 = 编辑已有扩展包')
   ok(msg.indexOf('当前不存在') < 0, '消息不再自称「目标文件夹当前不存在」')
   ok(msg.indexOf('雪天全场武力 -1') >= 0, '用户填的规则进了消息')
+  ok(msg.includes('mode:e-night') && msg.includes('mode/e-night.js') && !msg.includes('e-day') && !msg.includes('文件结构：模块化分文件'), '指定模式编辑只携带所选 ID 及对应文件')
+  assert.deepEqual(JSON.parse(postTasks.opts.body).target,{kind:'mode',id:'e-night'})
 
   // ── 6) 回归:🆕 创建新扩展包 + 🎲 新玩法 的消息口径不变 ──
   console.log('场景 6:创建新包的模式分支没被改坏')
@@ -412,6 +419,11 @@ try {
   req(r => r.url.endsWith('/blocks/migrate')).reply({ ok: true, totalFiles: 1, totalBlocks: 4, totalInserted: 8, filesSkipped: 0, failed: [] })
   await flush()
   ok(form().currentInfo.startsWith('✅') && !form().currentInfo.includes('未索引'), '完整迁移仍显示原成功提示')
+  indexButton().props.onClick()
+  await flush()
+  req(r => r.url.endsWith('/blocks/migrate')).reply({ ok: true, totalFiles: 2, filesChanged: 0, totalBlocks: 4, totalInserted: 0, failed: [] })
+  await flush()
+  ok(form().currentInfo.includes('索引已是最新') && form().currentInfo.includes('4 个区块') && !form().currentInfo.includes('备份'), '索引无变化时保留区块数且不声称已备份')
   indexButton().props.onClick()
   await flush()
   req(r => r.url.endsWith('/blocks/migrate')).reply({ ok: false, error: '无可安全索引条目' })
@@ -553,6 +565,33 @@ try {
   await toggle('使用视频作为动态立绘', true)
   ok(fieldByLabel('新势力名称').props.value.includes('星海势力') && fieldByLabel('动态立绘视频路径').props.value.includes('动态 立绘.MP4'), '重新勾选恢复原输入')
 
+  const layout = value => findAll(n => n.type === 'input' && n.props.name === '文件结构' + value)[0]
+  const hasLayout = () => !!(layout('single') || layout('split'))
+  const keepsLayout = ({ body, message }) => !('packageLayout' in body) && !message.includes('references/character-modules.md') && message.includes('沿用已有包的文件结构')
+  ok(!hasLayout() && !('packageLayout' in createdOptions.body), '老版武将任务不出现文件结构选项')
+  clickRadio('写法版本module')
+  await flush()
+  ok(layout('single').props.checked && !layout('split').props.checked, '新建模块武将包默认单文件')
+  const single = await submitTask('layout-single')
+  ok(single.body.packageLayout === 'single' && single.message.includes('文件结构：单文件') && !single.message.includes('character-modules.md'), '单文件明确写在入口，不引入分文件说明')
+  clickRadio('文件结构split')
+  await flush()
+  const split = await submitTask('layout-split')
+  assert.equal(split.body.packageLayout, 'split')
+  assert.deepEqual(split.body.packageMeta, single.body.packageMeta)
+  ok(['模块化分文件', 'references/character-modules.md', 'character/character.js', 'character/skill.js', 'character/translate.js', 'character/index.js', 'extension.js', 'info.json', '自动写入'].every(x => split.message.includes(x)) && !split.message.includes('文件结构：单文件'), '模块化分文件任务包含加载入口、汇总和三个内容模块')
+  clickRadio('写入方式manual')
+  await flush()
+  const splitManual = await submitTask('layout-manual', { generationOnly: true })
+  ok(splitManual.body.packageLayout === 'split' && splitManual.body.writeMode === 'manual' && splitManual.message.includes('按相对路径逐个给出完整文件') && splitManual.message.includes('未配置有效的本机游戏目录'), '无目录手动复制可按文件交付')
+  clickRadio('写入方式auto')
+  clickRadio('写法版本classic')
+  await flush()
+  const classicLayout = await submitTask('layout-legacy')
+  ok(!hasLayout() && !('packageLayout' in classicLayout.body) && !classicLayout.message.includes('模块化分文件'), '切回老版不发送隐藏的结构选择')
+  clickRadio('写法版本module')
+  await flush()
+
   console.log('场景 11:卡牌和模式不携带武将选项')
   clickRadio('类型card')
   await flush()
@@ -563,6 +602,8 @@ try {
   const newCard = await submitTask('options-card')
   ok(noCharacterOptions(newCard), '卡牌提交不携带已勾选的武将选项')
   const cardMeta = { ...defaultMeta, author: '卡牌作者', intro: '卡牌包介绍' }
+  ok(layout('split').props.checked && newCard.body.packageLayout === 'split' && ['card/card.js','card/index.js','card/translate.js','card/skill.js'].every(s=>newCard.message.includes(s)) && !newCard.message.includes('character/'), '切换卡牌沿用包结构，按卡牌任务分文件')
+  ok(!newCard.message.includes('card/list.js'), '不加入牌堆无需生成空牌堆文件')
   assert.deepEqual(newCard.body.packageMeta, cardMeta)
   ok(newCard.message.includes(JSON.stringify(cardMeta, null, 2)), '卡牌新包下发元数据且版本留空使用默认值')
   clickRadio('类型mode')
@@ -570,7 +611,15 @@ try {
   await change('一句话核心玩法', '各自为战')
   await change('玩法细节描述', '最后存活者获胜')
   ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘'), '切到模式后隐藏武将专用选项')
-  ok(noCharacterOptions(await submitTask('options-mode')), '模式提交不携带已勾选的武将选项')
+  ok(layout('split').props.checked, '新模式使用 ES Module，沿用所选包结构')
+  const splitMode = await submitTask('options-mode')
+  ok(noCharacterOptions(splitMode) && splitMode.body.packageLayout === 'split' && splitMode.message.includes('mode/<模式ID>.js') && !splitMode.message.includes('card/'), '模式任务只下发模式目录')
+  clickRadio('文件结构single')
+  await flush()
+  const singleMode = await submitTask('mode-single')
+  ok(singleMode.body.packageLayout === 'single' && singleMode.message.includes('文件结构：单文件') && !singleMode.message.includes('mode/'), '单文件模式没有分文件说明')
+  clickRadio('文件结构split')
+  await flush()
 
   console.log('场景 12:已有包新增武将及手动源码模式')
   clickRadio('类型character')
@@ -586,6 +635,18 @@ try {
   await flush()
   ok(!findAll(n => ['packageAuthor', 'packageIntro', 'packageVersion'].includes(n.props['data-nnk-field'])).length, '切换已有包时隐藏新包字段')
   const existingCreate = await submitTask('options-existing-new')
+  ok(!hasLayout() && keepsLayout(existingCreate), '已有包新增武将只沿用实际结构')
+  clickRadio('类型mode')
+  await flush()
+  clickRadio('目标create')
+  await flush()
+  const addMode = await submitTask('mode-existing-add')
+  ok(!hasLayout() && keepsLayout(addMode) && addMode.message.includes('向已有扩展包添加独立模式') && !addMode.message.includes('创建全新扩展包') && !addMode.body.target && !addMode.body.packageMeta, '追加独立模式保留原结构和原有游戏模式')
+  clickRadio('类型card')
+  await flush()
+  ok(!hasLayout() && keepsLayout(await submitTask('card-existing-add')), '已有包新卡牌保留原结构')
+  clickRadio('类型character')
+  await flush()
   ok(existingCreate.body.packageMeta === null && !existingCreate.message.includes('── 新扩展包信息 ──') && !existingCreate.message.includes('卡牌作者'), '已有包新增武将不登记或发送新包草稿信息')
   ok(existingCreate.body.newFaction.name === '星海势力' && existingCreate.body.portraitVideo.endsWith('.MP4'), '已有包新增武将同样登记势力和视频')
   ok(existingCreate.message.includes('编辑已有扩展包') && existingCreate.message.includes('── 新势力 ──') && existingCreate.message.includes('── 视频动态立绘 ──'), '已有包新增武将的消息包含两项新需求')
@@ -608,6 +669,7 @@ try {
   ok(!checkbox('创建新势力') && checkbox('使用视频作为动态立绘'), '编辑已有武将只显示视频选项')
   await toggle('使用视频作为动态立绘', true)
   const existingEdit = await submitTask('options-existing-edit')
+  ok(!hasLayout() && keepsLayout(existingEdit), '编辑已有武将不继承新包的结构选择')
   ok(existingEdit.body.target.id === 'e-existing' && existingEdit.body.newFaction === null && existingEdit.body.portraitVideo.endsWith('.MP4'), '编辑已有武将登记目标和视频，不携带新势力草稿')
   ok(existingEdit.body.skills.length === 2 && existingEdit.body.skills[0].name === '修改 e-existing' && existingEdit.body.skills[1].name === '视频动态立绘', '条目修改与视频要求各有任务节点')
   ok(!existingEdit.message.includes('星海势力') && !existingEdit.message.includes('星海 图.png') && existingEdit.message.includes('目标武将内部 ID: e-existing'), '编辑消息指向已有武将，不要求创建新势力')
@@ -757,7 +819,14 @@ try {
   await change('规则说明', '每轮开始时，你可以为此技能选择一个本轮的触发时机。')
   await change('判定与结算', '本轮在所选时机按技能自身的条件判定。')
   await change('技能可调参数', '该技能提供的候选触发时机')
+  clickRadio('写法版本module')
+  await flush()
+  const singleMechanic = await submitTask('mechanic-single')
+  ok(singleMechanic.body.packageLayout === 'single' && !singleMechanic.message.includes('mechanic/'), '单文件机制留在入口')
+  clickRadio('文件结构split')
+  await flush()
   const typed = await submitTask('mechanic-type')
+  ok(typed.body.packageLayout === 'split' && typed.message.includes('mechanic/cs_reserve.js') && !typed.message.includes('character/'), '每项机制按实际 ID 分文件')
   ok(typed.body.type === 'mechanic' && typed.body.mechanic.kind === 'skill-type' && typed.body.mechanic.parameters === '该技能提供的候选触发时机' && typed.body.imageSource === '' && !('imageFile' in typed.body), '技能类型带参数且无需登记图片')
   ok(typed.body.mechanic.invocation === '每轮开始时由技能持有者选择' && typed.message.includes('调用时机: 每轮开始时由技能持有者选择'), '技能类型的调用时机随任务登记并派单')
   ok(typed.message.includes('references/custom-mechanic.md') && typed.message.includes('等我回复「确认」后') && typed.message.includes('该技能提供的候选触发时机'), '机制任务消息含参考、参数和确认流程')
@@ -824,6 +893,7 @@ try {
   await change('调用时机', '')
   await change('判定与结算', '从第二轮起才摸牌')
   const modified = await submitTask('mechanic-edit')
+  ok(!hasLayout() && keepsLayout(modified), '修改已有机制保留原文件')
   ok(modified.body.target.kind === 'mechanic' && modified.body.target.id === 'cs_draw' && modified.body.mechanic.kind === 'global-rule' && modified.body.title === '轮首补给', '编辑机制沿用名称、ID 和类型，允许只填写具体改动')
   ok(modified.message.includes('extension.js:19') && modified.message.includes('本次规则改动: 从第二轮起才摸牌'), '编辑派单带原定义位置和改动内容')
 

@@ -58,6 +58,22 @@ function harness({ tools = [], skills = [] } = {}) {
   return { ctx, registered, calls, injected, agent, run }
 }
 
+await test('shell discovery recommends only accessible readers and unlocks just the requested tool', async () => {
+  for (const name of ['bash', 'pwsh']) {
+    const tools = [name, 'read', 'grep', 'noname_search_reference'].map(name => ({ name }))
+    const env = harness({ tools })
+    const result = await env.run('dev_tool_search', { toolNames: [name] })
+    assert.deepEqual(result.unlocked, [name])
+    for (const entry of ['grep', 'read', 'type=engine']) assert.ok(result.text.includes(entry))
+    const query = await env.run('dev_tool_search', { query: name })
+    assert.doesNotMatch(query.text, /type=engine/)
+    const limited = harness({ tools: [{ name }] })
+    const fallback = await limited.run('dev_tool_search', { toolNames: [name] })
+    assert.deepEqual(fallback.unlocked, [name])
+    assert.doesNotMatch(fallback.text, /grep|read|type=engine/)
+  }
+})
+
 const toolCatalog = Array.from({ length: 57 }, (_, index) => ({ name: `web_${index}`, description: 'web search' }))
 toolCatalog.push({ name: 'late_chinese_tool', description: '读取武将和技能参考' })
 const toolEnv = harness({ tools: toolCatalog })
@@ -329,6 +345,13 @@ await test('registry discovery respects the current scope and hides deferred too
 const root = new URL('../', import.meta.url)
 const composition = readFileSync(new URL('presets/noname-dev/agent.cordis.yml', root), 'utf8')
 const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8')
+const residentTools = text => text.match(/residentTools: \[([^\]]+)\]/)[1].split(',').map(name => name.trim())
+await test('both presets offer general readers and reference tools without requiring a shell', () => {
+  const names = residentTools(composition)
+  assert.deepEqual(names, residentTools(patch))
+  for (const name of ['read', 'glob', 'grep', 'noname_search_reference', 'noname_read_catalog', 'noname_read_extension']) assert.ok(names.includes(name))
+  assert.ok(!names.includes('bash') && !names.includes('pwsh'))
+})
 const compactionTools = (text) => text.match(/compactionTools: \[([^\]]+)\]/)[1].split(',').map((name) => name.trim())
 await test('both manifests retain identical discovery tools during compaction', () => {
   assert.deepEqual(compactionTools(composition), compactionTools(patch))
