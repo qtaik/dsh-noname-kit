@@ -27,6 +27,10 @@ async function checkedPath(root, target, directory = false) {
   return { info, actual }
 }
 
+export async function inspectReadFile(root, target) {
+  return (await checkedPath(root, target)).info
+}
+
 /** Preflight and reserve the byte budget before allocating or reading source text. */
 export async function readBoundedBytes(root, target, maximum) {
   const checked = await checkedPath(root, target)

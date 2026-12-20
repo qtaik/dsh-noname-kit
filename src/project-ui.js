@@ -123,7 +123,7 @@ export function indexProject(data) {
     if (!row || row.ambiguous || row.runtimeOnly || task.generationOnly || task.folder!==data.folder || task.type!==row.kind) return ''
     if (task.target) return task.target.kind===row.kind && task.target.id===row.id ? 'target' : ''
     if (row.kind==='mechanic' && task.mechanic) return task.mechanic.id===row.id?'target':''
-    if (row.kind==='character' && row.picture && task.imageFile===row.picture &&
+    if (row.kind==='character' && !row.artPath && row.picture && task.imageFile===row.picture &&
       lists.character.filter(h=>h.picture===row.picture).length===1) return 'image'
     return task.title===row.name && counts.get(JSON.stringify([row.kind,row.name]))===1?'title':''
   }
@@ -276,58 +276,53 @@ export function createProjectUI(React, parts) {
     },[host,root,search,tree])
     return keys
   }
-  function Simulation({data,onResult,onReset}) {
-    const current=data.simulation
-    const [mode,choose]=state(current?.mode||'identity')
-    const [options,change]=state(()=>Object.fromEntries((current?.controls||[]).map(c=>[c.key,c.value])))
-    const [pending,busy]=state(false), [error,report]=state('')
-    const run=ref(null)
-    effect(()=>()=>run.current?.abort(),[])
-    async function start(){
-      if(run.current)return
-      const ac=run.current=new AbortController()
-      busy(true);report('')
+  function DownloadImages({selection,onSaved}) {
+    const {folder,snapshot,editable,rows}=selection
+    const [pack,toPack]=state(editable && rows.every(r=>r.remote.cached))
+    const [pending,busy]=state(false), [report,finish]=state(null), [error,fail]=state('')
+    const job=ref(null)
+    effect(()=>()=>job.current?.abort(),[])
+    const unique=new Map(rows.filter(r=>pack||!r.remote.cached).map(r=>[r.remote.hash,r]))
+    const items=[...unique.values()].slice(0,32)
+    const errors=new Map(report?.filter(r=>!r.ok).map(r=>[r.hash,r.error]))
+    async function download(){
+      if(job.current||!items.length)return
+      const ac=job.current=new AbortController()
+      busy(true);fail('')
       try {
-        const result=await request('project/simulate',ac.signal,{
+        const {results}=await request('project/download-images',ac.signal,{
           method:'POST',headers:{'content-type':'application/json'},
-          body:JSON.stringify({folder:data.folder,snapshot:data.coverage.snapshot,mode,options}),
+          body:JSON.stringify({folder,snapshot,destination:pack?'package':'cache',
+            images:items.map(({remote:{href,ticket,cached}})=>({href,ticket,cached}))}),
         })
-        if(!ac.signal.aborted)onResult(result)
+        if(!ac.signal.aborted){
+          finish(results)
+          if(results.some(r=>r.ok))onSaved()
+        }
       } catch(e) {
-        if(!ac.signal.aborted)report(e.message)
+        if(!ac.signal.aborted)fail(e.message)
       } finally {
-        run.current=null
+        job.current=null
         if(!ac.signal.aborted)busy(false)
       }
     }
-    const field=c=>{
-      const label=plain(c.name).trim()||c.key
-      const props={'aria-label':label,disabled:pending,onChange:e=>change(v=>({...v,[c.key]:
-        typeof c.init==='boolean'?e.target.checked:e.target.value}))}
-      return h('label',{className:'nnp-option',key:c.key,title:c.key},
-        h('span',null,label),typeof c.init==='boolean'?h('input',{...props,type:'checkbox',checked:!!options[c.key]}):
-        h('select',{...props,className:'nnp-select',value:options[c.key]},c.choices.map(([v,name])=>h('option',{value:v,key:v},plain(name)))))
-    }
-    return div('simulate',
-      line(icon('folder'),h('b',null,data.folder)),
-      h('p',null,'在独立的模拟环境中执行本包加载代码，读取武将、技能、卡牌和模式。只对信任的扩展使用。'),
-      div('styles',['identity','connect'].map(m=>b(m==='identity'?'单机':'模拟联机',()=>choose(m),null,
-        mode===m?'on':'',{key:m,disabled:pending,'aria-pressed':mode===m}))),
-      h('p',null,'不启动游戏、不连接房间。模拟选项只在本次预览生效，不读取个人存档，也不写回游戏。'),
-      current?.controls.length?h('details',null,
-        h('summary',null,'扩展选项（'+current.controls.length+'）'),
-        div('sim-options',current.controls.map(field)),
-        b('恢复默认选项',()=>change(Object.fromEntries(current.controls.map(c=>[c.key,c.init]))),null,'nnp-link',{disabled:pending}))
-        :!current?quiet('首次按扩展默认设置加载。加载后可在这里调整扩展提供的开关和下拉选项。'):null,
-      current?div('sim-report',
-        h('b',null,(current.mode==='connect'?'联机':'单机')+'模拟结果'),
-        h('p',null,Object.entries(current.counts).map(([k,n])=>pages[k][0]+' '+n).join('　')),
-        quiet('按 ID 去重，包含模式条目和特殊入口。另有 '+current.absent+' 个静态 ID 在本次模拟中未注册。'),
-        h('p',null,(current.version?'引擎版本标识 '+current.version:'未读取到引擎版本，按 1.11.6 模拟')+' · 已执行 '+current.ready+' 个场景就绪回调。'),
-        current.notes.length?div('warning',current.notes.join('。')):null):null,
-      error?h('div',{role:'alert',className:'nnp-warning'},error,current?' 已保留上次结果。':' 仍可查看静态扫描结果。'):null,
-      div('sim-actions',current?b('仅看静态扫描',onReset,null,'nnp-outline',{disabled:pending}):null,space(),
-        b(pending?'加载中…':current?'重新模拟':'开始模拟',start,null,'nnp-primary',{disabled:pending})))
+    return div('downloads',
+      line(h('b',null,folder),space(),txt('本次 '+items.length+' 张')),
+      editable?h('label',null,h('input',{type:'checkbox',checked:pack,disabled:pending||!!report,onChange:e=>toPack(e.target.checked)}),' 保存到扩展包'):null,
+      pack?div('warning','将新增文件到本包的 image/nnk-downloads/，会改变联机校验结果。保留原网址，不改写游戏代码。'):
+        quiet('保存在工坊本地缓存，离线也能预览。扩展文件和联机校验结果保持不变。'),
+      items.some(r=>!r.remote.cached)?quiet('下载会访问以下图床，对方可看到你的网络地址。仅下载可信来源的图片。'):null,
+      unique.size>32?quiet('每批最多 32 张，其余图片可在本批完成后继续下载。'):null,
+      div('results',items.map(({name,remote:r})=>h('div',{key:r.hash},
+        line(txt(name),space(),quiet(r.cached?'已缓存 · '+r.host:r.host)),
+        errors.has(r.hash)?div('warning',errors.get(r.hash)):null))),
+      error?h('div',{role:'alert',className:'nnp-warning'},error):null,
+      pending?b('停止下载',()=>{
+        job.current?.abort()
+        busy(false);fail('已停止下载。已保存的图片会保留。');onSaved()
+      },null,'nnp-outline'):null,
+      report?h('div',{role:'status'},'已保存 '+(report.length-errors.size)+' 张，失败 '+errors.size+' 张。'):
+        b(pending?'正在保存…':pack?'确认保存到扩展包':'确认下载到缓存',download,null,'nnp-primary',{disabled:pending||!items.length}))
   }
 
   function Workbench(props) {
@@ -362,7 +357,11 @@ export function createProjectUI(React, parts) {
     const [heroLoad,receiveHero]=state(null)
     const [heroLocation,jumpHero]=state(null)
     const folderKey=JSON.stringify([settings.dir,folder])
-    const data=project?.key===folderKey && project.revision===revision?(project.preview||project.data):empty
+    const current=project?.key===folderKey && project.revision===revision ? project : null
+    const base=current?.data
+    const supplement=!!base?.supplement && props.autoSupplement!==false
+    const data=(supplement && current.preview)||base||empty
+    const pending=supplement && !current.preview && !current.problem
     const index=memo(()=>indexProject(data),[data])
     const {lists,skills,related,rules,links,factions,entries,byKey,issues}=index
     const heroRow=byKey.get(heroKey)
@@ -383,8 +382,8 @@ export function createProjectUI(React, parts) {
     const heroes=lists.character
     const actual=heroTab?'character':tab
     const textQuery=lower(values.q.trim())
-    const byOrigin=r=>!data.simulation||!Object.hasOwn(data.simulation.counts,actual)||
-      (values.origin==='extra'?r.runtimeOnly:values.origin==='absent'?!r.scopes:values.origin==='loaded'?!!r.scopes:true)
+    const origins=data.simulation && Object.hasOwn(data.simulation.counts,actual)
+    const byOrigin=r=>!origins||(values.origin==='extra'?r.runtimeOnly:values.origin==='static'?!r.runtimeOnly:true)
     const searched=(lists[actual]||[]).filter(r=>byOrigin(r)&&(!textQuery||index.search.get(r).includes(textQuery)))
     const pool=heroTab?searched.filter(r=>covers(r,values.filter)):
       cardTab && values.filter!=='all'?searched.filter(r=>r.art===values.filter):searched
@@ -392,16 +391,13 @@ export function createProjectUI(React, parts) {
     const selected=rule||visible.find(r=>keyFor(r)===values.chosen)||visible[0]
     const mine=tasks.filter(t=>t.folder===folder&&!t.generationOnly)
     const warnings=[...data.warnings,...data.coverage.gaps.map(x=>(x.file?x.file+' · ':'')+x.message)]
+    if(supplement && current.problem)warnings.push('自动补充未完成，已保留静态结果。'+current.problem)
+    if(data.simulation)warnings.push(...data.simulation.notes)
     const placeholder=settings.pending?'正在读取游戏目录…':!settings.dir?'请先设置游戏目录，也可以手动创建新扩展包。':!folder?'请选择已有扩展包，或创建新扩展包。':data===empty?'正在读取项目…':''
     const graphic=(row)=>h(Picture,{key:JSON.stringify([folder,row.picture,revision]),folder,row,version:revision})
     const label=t=>t==='heroCode'&&heroRow?heroRow.name+' · 源码':pages[t]?.[0]||rules.get(t.slice(5))?.name||t.slice(5)
     const close=()=>popup('')
     const newTasks=()=>reloadTasks(n=>n+1)
-    function preview(result){
-      setProject(prev=>prev===project?{...prev,preview:result}:prev)
-      setViews(current=>Object.fromEntries(Object.entries(current).map(([k,v])=>[k,{...v,origin:'all'}])))
-      close()
-    }
     function refresh() {fail('');readSettings(n=>n+1);newTasks()}
     effect(()=>{
       const ac=new AbortController()
@@ -432,6 +428,25 @@ export function createProjectUI(React, parts) {
       }).catch(err=>{if(!ac.signal.aborted)fail(err.message)})
       return ()=>ac.abort()
     },[folderKey,revision])
+    effect(()=>{
+      if(!supplement || current.preview || current.problem)return
+      const ac=new AbortController()
+      const apply=changes=>{
+        if(!ac.signal.aborted)setProject(prev=>prev?.data===base?{...prev,...changes}:prev)
+      }
+      // 快速切换项目时不启动旧项目的进程。结果只属于发起请求的那次静态扫描。
+      const timer=setTimeout(async()=>{
+        try {
+          const preview=await request('project/simulate',ac.signal,{
+            method:'POST',headers:{'content-type':'application/json'},
+            body:JSON.stringify({folder:base.folder,snapshot:base.coverage.snapshot,mode:'identity',automatic:true}),
+          })
+          if(preview.folder!==base.folder||preview.coverage?.snapshot!==base.coverage.snapshot)throw Error('项目已变化，请刷新。')
+          apply({preview})
+        } catch(e) { apply({problem:e.message}) }
+      },160)
+      return ()=>{clearTimeout(timer);ac.abort()}
+    },[base,supplement,current?.preview,current?.problem])
     effect(()=>{
       receiveHero(null)
       if(!heroQuery)return
@@ -467,7 +482,7 @@ export function createProjectUI(React, parts) {
     },[dialog])
     React.useLayoutEffect(()=>{
       if (view.current) view.current.scrollTop=views[tab]?.scroll||0
-    },[tab,data])
+    },[tab,base])
     function saveView(){
       const scroll=view.current?.scrollTop||0
       setViews(v=>({...v,[tab]:{...values,scroll}}))
@@ -659,34 +674,21 @@ export function createProjectUI(React, parts) {
       const col={skill:['技能','所属条目','内部 ID'],mechanic:['机制','类型','关联技能'],mode:['游戏模式','文件','内部 ID']}
       return table(col[tab],visible.map(r=>[keyFor(r),()=>inspect(r,true),[line(mark(tab),txt(r.name)),tab==='skill'?related(r).map(x=>x.name).join('、')||'—':tab==='mechanic'?category[r.category]:r.type||r.file, tab==='mechanic'?links(r).length:r.id],r===selected]))
     }
-    function simulationBar(){
-      const s=data.simulation
-      if(!s||!Object.hasOwn(s.counts,actual))return null
-      const rows=lists[actual], extra=rows.filter(r=>r.runtimeOnly).length
-      const absent=rows.filter(r=>!r.scopes).length
-      const name=s.mode==='connect'?'模拟联机':'单机模拟'
-      return div('sim-bar',
-        b('模拟结果与设置',()=>menu('simulation'),line(icon('check'),name,icon('down')),'nnp-link'),
-        quiet('注册 '+s.counts[actual]+' 个'+label(actual)+' ID'),
-        s.notes.length?b('查看模拟提示',()=>menu('simulation'),line(icon('warn'),s.notes.length),'nnp-sim-note'):null,space(),
-        h('select',{className:'nnp-select','aria-label':'筛选识别来源',value:values.origin||'all',
-          onChange:e=>update({...defaultTab(),list:values.list,origin:e.target.value})},
-          h('option',{value:'all'},'全部来源'),
-          h('option',{value:'loaded'},'本次已注册'),
-          h('option',{value:'extra'},'仅模拟发现 · '+extra),
-          h('option',{value:'absent'},'本次未注册 · '+absent)))
-    }
     function toolbar(){
       const button=(id,t,n,tint)=>b(t,()=>update({group:id,chosen:null}),line(id&&heroTab?dot(id,tint):null,t,quiet(n)),'nnp-filter'+(id===values.group?' on':''),{key:id})
       const totals=new Map()
       if(cardTab)for(const r of lists.card)totals.set(groupOf(r),0)
       for(const r of pool)totals.set(groupOf(r),(totals.get(groupOf(r))||0)+1)
       const groups=cardTab?[...totals.keys()].map(id=>({id,name:cardType(id)})):factions
-      const reset=values.group||values.filter!=='all'||values.q||data.simulation&&values.origin&&values.origin!=='all'
+      const reset=values.group||values.filter!=='all'||values.q||origins&&values.origin&&values.origin!=='all'
       return div('toolbar',div('tools',
         h('h2',null,tab==='home'?'武将图鉴':label(tab)),
         !galleryTab?tag(visible.length):null,space(),
         h('label',{className:'nnp-input'},icon('search'),h('input',{placeholder:heroTab?'搜索武将、技能、机制':'搜索名称或 ID',value:values.q,onChange:e=>update({q:e.target.value,chosen:null})})),
+        origins && (values.origin!=='all'||lists[actual].some(r=>r.runtimeOnly))?h('select',{
+          className:'nnp-select','aria-label':'筛选识别来源',value:values.origin||'all',
+          onChange:e=>update({origin:e.target.value,chosen:null,group:''})},
+          h('option',{value:'all'},'全部来源'),h('option',{value:'static'},'静态识别'),h('option',{value:'extra'},'动态补充')):null,
         galleryTab?h('select',{className:'nnp-select','aria-label':cardTab?'筛选卡牌':'筛选武将',value:values.filter,onChange:e=>update({filter:e.target.value,chosen:null})},
           Object.entries(cardTab?cardChoices:choices).map(([k,label])=>h('option',{key:k,value:k},label))):null,
         galleryTab?div('styles',ib('grid','图鉴视图',()=>update({list:false}),values.list?'':'on'),ib('rows','列表视图',()=>update({list:true}),values.list?'on':'')):null,
@@ -697,6 +699,13 @@ export function createProjectUI(React, parts) {
     function banner() {
       return div('banner',line(h('span',{className:'nnp-seal'},Array.from(folder)[0]),h('h1',null,folder),quiet(data.version),space(),b('新建',()=>menu('new'),line(icon('plus'),'新建'),'nnp-add')),
         div('metrics',types.map(k=>b(label(k),()=>go(k),line(h('strong',null,lists[k].length),label(k)),'',{key:k}))))
+    }
+    function downloadButton(rows) {
+      const available=rows.filter(r=>r.remote&&(!r.remote.cached||data.editable))
+      if(!available.length)return null
+      const title=available.every(r=>r.remote.cached)?'保存缓存图到扩展包':'下载网络图片'
+      return b(title,()=>popup({downloads:{rows:available,folder,editable:data.editable,snapshot:data.coverage.snapshot}}),
+        line(icon('image'),title),'nnp-outline')
     }
     function collection(){
       if(original||tab==='tasks')return null
@@ -718,6 +727,7 @@ export function createProjectUI(React, parts) {
       if(tab==='media') {
         const files=data.media.filter(f=>lower(f).includes(textQuery))
         return div('files',div('tools',h('h2',null,'素材资源'),tag(files.length),space(),
+          downloadButton(data.entries),
           h('input',{className:'nnp-select',placeholder:'按文件名查找',value:values.q,onChange:e=>update({q:e.target.value})})),
           !files.length?none('未识别到匹配的素材文件。'):files.map(file=>{
             const image=/\.(?:jpg|jpeg|webp|png|gif)$/i.test(file)
@@ -725,8 +735,8 @@ export function createProjectUI(React, parts) {
             return b(file,()=>hero?inspect(hero):popup({image,file}),line(image?div('thumb',graphic({picture:file})):icon('music'),txt(file),space(),quiet(hero?.name)),'nnp-file',{key:file})
           }))
       }
-      return h(React.Fragment,null,tab==='home'?banner():null,simulationBar(),
-        warnings.length?b('查看扫描提示',()=>menu('warnings'),line(icon('warn'),txt(data.simulation?'静态扫描仍有 '+warnings.length+' 条提示，点击查看。':'有 '+warnings.length+' 条扫描提示，仅展示可识别内容。')),'nnp-warning'):null,
+      return h(React.Fragment,null,tab==='home'?banner():null,
+        warnings.length?b('查看扫描提示',()=>menu('warnings'),line(icon('warn'),txt('有 '+warnings.length+' 条扫描提示，点击查看。')),'nnp-warning'):null,
         ruleTab?line(h('h2',null,label(tab)),tag(rule?links(rule).length:0),space(),b('全部机制',()=>go('mechanic'),null,'nnp-link')):toolbar(),
         ruleTab?list():!visible.length?none('没有符合条件的条目。'):galleryTab&&!values.list?div(cardTab?'gallery nnp-playing':'gallery',visible.map(tile)):list())
     }
@@ -753,7 +763,7 @@ export function createProjectUI(React, parts) {
         heroDoc.warnings.length?div('warning',heroDoc.warnings.join(' ')):null)
     }
     function cardPreview(row){
-      return row.picture?b('放大查看 '+row.name+' 的卡图',()=>popup({image:true,file:row.picture}),graphic(row),'nnp-avatar nnp-card-art')
+      return row.picture?b('放大查看 '+row.name+' 的卡图',()=>popup({image:true,file:row.picture,title:row.artPath||row.picture}),graphic(row),'nnp-avatar nnp-card-art')
         :div('avatar nnp-card-art',graphic(row))
     }
     function details(){
@@ -765,7 +775,8 @@ export function createProjectUI(React, parts) {
       const r=selected
       if(!r||original||!data.folder||['source','media','tasks'].includes(tab))return div('info',line(mark('home'),h('b',null,folder||'无名杀工坊')),
         section('快捷入口',div('links',b('选择扩展包',()=>menu('folders')),b('开发任务',()=>showTask(null)),b('工坊设置',()=>go('settings')),b('切到 AI 对话',()=>showSide(true),null,'nnp-link'))),
-        section('项目读取',quiet('默认扫描源码和本包素材。用「模拟加载」可核对动态注册内容，刷新项目后返回静态扫描。')))
+        section('项目读取',quiet(data.simulation?'已按单机默认设置补充动态注册内容，新增 '+data.simulation.extra+' 个条目。':
+          pending?'正在补充动态注册内容…':props.autoSupplement===false?'当前仅扫描源码和本地素材，可在工坊设置中开启自动补充。':'修改扩展后可刷新项目，重新读取源码和本地素材。')))
       const hero=r.kind==='character', playing=r.kind==='card'
       const tasksForRow=mine.map(t=>[t,index.forTask(r,t)]).filter(([,match])=>!!match)
       const canEdit=data.editable&&!r.ambiguous&&!r.runtimeOnly&&!(r.scopes?.length>1)&&r.kind!=='skill'
@@ -775,7 +786,7 @@ export function createProjectUI(React, parts) {
             hero?line(tag(r.faction||'待核对'),quiet(Object.hasOwn(sex,r.sex)?sex[r.sex]:r.sex||'—'),h(Life,{row:r}),quiet(r.maxHp!=null?r.hp+' / '+r.maxHp:r.hp??'—'))
               :playing?tag(cardType(r.type)):quiet(category[r.category]||r.type||label(r.kind)))),
         data.simulation&&r.kind!=='mechanic'?div('sim-meta',
-          r.scopes?line(tag(r.runtimeOnly?'仅模拟发现':'模拟已注册'),txt(r.scopes.join('、'))):quiet('仅静态识别，本次模拟未注册。'),
+          r.scopes?line(tag(r.runtimeOnly?'动态补充':'已注册'),txt(r.scopes.join('、'))):quiet('仅静态识别，单机默认设置下未注册。'),
           r.special?quiet('带有首领或隐藏标记，可能不会出现在普通选将中。'):null,
           r.scopes?.length>1?quiet('多个环境中有同名定义，保留静态资料。'):null):null,
         r.runtimeOnly?quiet('未定位到唯一源码，暂不提供编辑。'):div('actions',canEdit?b('编辑'+label(r.kind),()=>edit(r.kind,r),line(icon('edit'),'编辑'+label(r.kind)),'nnp-primary'):null,
@@ -791,9 +802,10 @@ export function createProjectUI(React, parts) {
         r.kind==='skill'?section('所属条目',div('links',related(r).map(x=>link(x)),r.mechanismIds.map(id=>link(rules.get(id),'自定义机制')),line('配音',space(),badgeMedia(r.voice)),r.audioFiles.map(f=>h('div',{key:f,className:'nnp-id'},f)))):null,
         r.kind==='mechanic'?section('关联技能',div('links',links(r).map(skill)),links(r).length):null,
         playing?section('素材',div('links',line(icon('image'),'卡图',space(),badgeMedia(r.art)),
-          r.picture?div('id',r.picture):null,r.artNote?quiet(r.artNote):r.art==='unknown'?quiet('无法从本包源码确定卡图，请核对图片引用。'):null)):null,
-        hero?section('素材',div('links',line(icon('image'),'武将立绘',space(),badgeMedia(r.art)),r.picture?div('id',r.picture):null,
-          r.artNote?quiet(r.artNote):null,
+          r.artPath||r.picture?div('id',r.artPath||r.picture):null,r.artNote?quiet(r.artNote):r.art==='unknown'?quiet('无法从本包源码确定卡图，请核对图片引用。'):null,
+          downloadButton([r]))):null,
+        hero?section('素材',div('links',line(icon('image'),'武将立绘',space(),badgeMedia(r.art)),r.artPath||r.picture?div('id',r.artPath||r.picture):null,
+          r.artNote?quiet(r.artNote):null,downloadButton([r]),
           line(icon('music'),'技能配音',space(),badgeMedia(r.voice)),r.voice==='none'?quiet('技能未声明配音，是否补充由你决定。'):null)):null,
         section('相关任务',tasksForRow.length?tasksForRow.map(([t,why])=>b(t.displayName||t.id,()=>showTask(t),
           line(icon('list'),txt(t.displayName||t.id),space(),quiet(why==='title'?'同名待核对':why==='image'?'同立绘':t.status==='open'?'进行中':'已完成')),'nnp-ref',{key:t.id})):
@@ -807,14 +819,14 @@ export function createProjectUI(React, parts) {
       const input=placeholder=>h('input',{className:'nnp-select',ref:searchBox,autoFocus:true,placeholder,value:quick,onChange:e=>setQuick(e.target.value),
         onKeyDown:e=>{if(e.key==='Enter'&&!e.nativeEvent.isComposing)e.currentTarget.nextElementSibling?.querySelector('button')?.click()}})
       let title,body
-      if(dialog==='simulation'){
-        title='模拟加载'
-        body=data.folder?h(Simulation,{key:folderKey+revision,data,onResult:preview,onReset:()=>preview(null)}):none('请先读取项目。')
-      }else if(dialog==='folders'){
+      if(dialog==='folders'){
         title='选择已有扩展包'
         body=div('chooser',input('搜索扩展包'),div('results',settings.folders.filter(f=>lower(f).includes(q)).map(f=>
           b(f,()=>switchPackage(f),line(icon('folder'),txt(f),space(),f===folder?icon('check'):null),'nnp-ref',{key:f}))),
           line(b('创建新扩展包',()=>edit('character',null,''),null,'nnp-link'),space(),b('工坊设置',()=>go('settings'))))
+      }else if(dialog.downloads){
+        title='下载网络图片'
+        body=h(DownloadImages,{selection:dialog.downloads,onSaved:()=>revise(n=>n+1)})
       }else if(dialog==='warnings'){
         title='扫描提示'
         body=div('results',warnings.map((x,j)=>h('p',{key:j},x)))
@@ -830,7 +842,7 @@ export function createProjectUI(React, parts) {
           data.editable?['character','card','mechanic'].map(k=>b('新建'+label(k),()=>edit(k),line(mark(k),'在「'+folder+'」新建'+label(k)),'nnp-ref',{key:k})):null,
           b('新建游戏模式',()=>edit('mode',null,''),line(mark('mode'),'新建游戏模式'),'nnp-ref'))
       }else{
-        title=dialog.file
+        title=dialog.title||dialog.file
         body=dialog.image?div('media-preview',graphic({picture:dialog.file})):div('id','extension/'+folder+'/'+dialog.file)
       }
       return h('div',{className:'nnp-shade',onClick:e=>{if(e.target===e.currentTarget)close()}},
@@ -879,7 +891,7 @@ export function createProjectUI(React, parts) {
             b(label(k),()=>go(k),line(mark(k.startsWith('rule:')?'mechanic':k),txt(label(k)))),k!=='home'?ib('x','关闭'+label(k),()=>forget(k)):null)),
             space(),ib('plus','新建条目',()=>menu('new'))),
           div('crumb',b('项目概览',()=>go('home'),line(icon('folder'),txt(folder||'工坊'))),icon('right'),txt(label(tab)),space(),
-            data.folder?b(data.simulation?'模拟设置':'模拟加载',()=>menu('simulation'),line(icon('cube'),data.simulation?'模拟设置':'模拟加载'),'nnp-sim-launch'+(data.simulation?' on':'')):null,
+            pending?h('span',{role:'status',className:'nnp-quiet'},'正在补充项目内容…'):null,
             ib('log','最近查看',()=>pane('recent'))),
           h('div',{className:'nnp-area',hidden:taskMain||original,ref:view},collection()),
           target?h('div',{hidden:tab!=='new',className:'nnp-legacy nnp-compose',onChangeCapture:()=>{draft.current=true}},

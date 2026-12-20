@@ -40,6 +40,27 @@ function translationLabel(value) {
   if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked
   return null
 }
+// 提示链接要保留为表达式。仅识别静态字符串和 get.poptip("标识") 的组合，不执行扩展代码。
+function isPoptipText(value) {
+  const pending = [value]
+  let linked = false
+  while (pending.length) {
+    const node = pending.pop()
+    if (node.type === 'Literal' && typeof node.value === 'string') continue
+    if (node.type === 'BinaryExpression' && node.operator === '+') {
+      pending.push(node.left, node.right)
+    } else if (node.type === 'TemplateLiteral') {
+      for (const expr of node.expressions) pending.push(expr)
+    } else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
+        !node.callee.computed && node.callee.object.type === 'Identifier' && node.callee.object.name === 'get' &&
+        node.callee.property.name === 'poptip' && node.arguments.length === 1 && node.arguments[0].type === 'Literal' &&
+        typeof node.arguments[0].value === 'string') {
+      linked = true
+    } else return false
+  }
+  return linked
+}
+
 // Some old packs move card.card.translate to card.translate at startup.
 // Keep these labels local to the project view, outside the editable translation tables.
 function nestedCardText(table) {
@@ -962,7 +983,9 @@ export function sourceModel(code, options = {}) {
         readOnly: !!data.readOnly || indirect, indirect, skillIds: data.skillIds, skillsDynamic: data.skillsDynamic,
         ...(data.literalValue !== undefined ? { literalValue: data.literalValue }
           : kind === 'translate' && prop.value.type === 'TemplateLiteral' && !prop.value.expressions.length
-            ? { literalValue: translationLabel(prop.value) } : {}), text: m.code.slice(prop.start, prop.end) })
+            ? { literalValue: translationLabel(prop.value) }
+            : kind === 'translate' && id.endsWith('_info') && isPoptipText(prop.value)
+              ? { poptipSource: m.code.slice(prop.value.start, prop.value.end) } : {}), text: m.code.slice(prop.start, prop.end) })
     }
     activeTables.delete(token)
   }
@@ -1175,6 +1198,26 @@ export function sourceModel(code, options = {}) {
     }
     // 这一路径只补足项目和任务的读取，不扩大单文件可写区块。
     for (let i = first; i < tables.length; i++) tables[i].readOnly = tables[i].indirect = true
+    // 一个包可以同时有完整的静态表和额外的加载期注册。只向工作台报告需要核对，不把调用当成可编辑定义。
+    if (options.projectDynamic) {
+      const tables = new Set(['lib.character','lib.skill','lib.card'])
+      const add = new Set(['game.addCharacter','game.addCharacterPack','game.addSkill','game.addCard','game.addCardPack'])
+      const active = (m,scope,node,host) => (scope.fn ? seen.has(key(m,scope.fn)) : m.file===file) &&
+        hostBinding(m,scope,host,true) && registrationFlow(m,node).reachable
+      for (const m of models.values()) {
+        const writes = m.assignments.some(node=>tables.has(members(node.left.object)?.join('.')) &&
+          active(m,m.nodeScopes.get(node),node,'lib'))
+        if (writes || m.calls.some(({node,scope})=>{
+          const method = members(node.callee)?.join('.')
+          if (add.has(method)) return active(m,scope,node,'game')
+          return method==='Object.assign' && tables.has(members(node.arguments[0])?.join('.')) &&
+            intrinsic(m,node,'Object') && active(m,scope,node,'lib')
+        })) {
+          options.projectDynamic()
+          break
+        }
+      }
+    }
     if (!options.projectGroupFallback) return
     // lib.translate[id] = lib.translate[id] || '名称' 只能补充同一势力的缺省译名。
     for (const m of models.values()) for (const node of m.assignments) {
@@ -1277,12 +1320,22 @@ export function sourceModel(code, options = {}) {
     if (chain?.length === 3 && ['pack', 'lib'].includes(chain[0]) && ['skill', 'character', 'card'].includes(chain[1]) && isEntryId(chain[2])) assignedIds.push(chain[2])
   }
   const ownObjects = new Map()
-  for (const [open, node] of main.objects) ownObjects.set(open, {
-    close: node.end - 1, properties: node.properties.map(p => {
+  for (const [open, node] of main.objects) {
+    const object = { close: node.end - 1, properties: [] }
+    for (const p of node.properties) {
       const data = propertyData(p, main)
-      return data && derivedProperties.has(main.file + ':' + p.start) ? { ...data, readOnly: true, indirect: true } : data
-    }).filter(Boolean),
-  })
+      if (data) {
+        object.properties.push(derivedProperties.has(main.file + ':' + p.start) ? { ...data, readOnly: true, indirect: true } : data)
+      } else if (p.type === 'Property' && p.method && !p.computed) {
+        // 简写方法不作可编辑条目，核对字段是否缺失时仍须计入。
+        object.methods ??= []
+        object.methods.push(p.key.name ?? p.key.value)
+      } else {
+        object.unknownKeys = true
+      }
+    }
+    ownObjects.set(open, object)
+  }
   const ownSections = new Map()
   for (const [kind, values] of sections) ownSections.set(kind, new Map([...values].filter(([,s]) => s.file === file).map(([,s]) => [s.open, { open: s.open, close: s.close }])))
   const errors = [...models.values()].filter(m => !m.ast).map(m => ({ file: m.file, message: m.error }))

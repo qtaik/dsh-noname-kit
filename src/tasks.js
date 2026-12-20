@@ -295,6 +295,41 @@ export async function getTask(dshHome, taskId) {
   return registry.tasks.find((t) => t.id === taskId) || null
 }
 
+/** 确认后再加锁。只有源码写入或手动成品校验成功，才用新文案替换任务约定。 */
+export async function commitSkillTexts(dshHome, expected, changes, deliver) {
+  return withJsonFileLock(tasksPath(dshHome), async () => {
+    const registry = await readRegistry(dshHome)
+    const task = registry.tasks.find(t => t.id === expected.id)
+    if (task?.status !== 'open' || JSON.stringify(task) !== JSON.stringify(expected)) {
+      return { ok: false, wrote: false, error: '确认期间任务已变化，请刷新任务后重新核对。' }
+    }
+    const rows = task.cardSkills || task.skills
+    for (const change of changes) {
+      const matches = rows.filter(s => s.skillId ? s.skillId === change.id : s.name === change.name)
+      if (matches.length !== 1 || matches[0].name !== change.name) {
+        return { ok: false, wrote: false, error: '任务技能无法唯一对应，请核对技能 ID 和名称。' }
+      }
+      const row = matches[0]
+      row.desc = change.proposed
+      row.textMode = 'exact'
+      row.skillId = change.id
+      if (change.poptip) row.poptip = true
+      else delete row.poptip
+    }
+    const result = await deliver(task)
+    if (!result.ok) return result
+    touch(task)
+    try {
+      await writeRegistry(dshHome, registry)
+      return { ...result, revisedSkillTexts: changes.length }
+    } catch (error) {
+      return { ...result, warnings: [...(result.warnings || []), {
+        message: (result.wrote ? '源码已写入' : '手动成品已生成') + '，任务文案未能同步，请勿重复写入。' + error.message,
+      }] }
+    }
+  })
+}
+
 /** 列表名称独立于任务 ID 和游戏内名称，整理任务时保持原有排序。 */
 export async function renameTask(dshHome, input) {
   const { taskId, displayName } = input ?? {}

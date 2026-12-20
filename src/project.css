@@ -675,26 +675,15 @@ html:not([data-platform]) [data-sidebar-drawer][data-sidebar-collapsed] > div > 
 .nnp-shade { position:absolute;inset:0;z-index:50;display:flex;align-items:flex-start;justify-content:center;padding-top:7%;background:light-dark(#1a2e493b,#0005) }
 .nnp-modal { border:1px solid var(--nnp-border);border-radius:7px;box-shadow:0 18px 48px light-dark(#20345530,#0007);background:light-dark(#fff,#222428);color:var(--nnp-ink);padding:14px;width:min(93%,505px);max-height:83%;overflow:auto;overflow-wrap:anywhere }
 .nnp-modal>.nnp-tools { margin-bottom:12px }
-.nnp-root .nnp-btn.nnp-sim-launch { flex:none; padding:2px 7px; color:var(--nnp-accent) }
-.nnp-root .nnp-btn.nnp-sim-launch.on { background:var(--nnp-selected); color:var(--nnp-selected-ink) }
-.nnp-sim-bar,.nnp-sim-actions,.nnp-flags { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
-.nnp-sim-bar { padding:5px 9px; background:var(--nnp-field); border:1px solid var(--nnp-line); border-radius:4px; margin:4px 0 7px }
-.nnp-root .nnp-sim-bar .nnp-select { font-size:12px; max-width:100%; padding:4px 6px }
-.nnp-root .nnp-sim-bar .nnp-sim-note { color:var(--nnp-gold); font-size:12px }
-.nnp-simulate { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
-.nnp-simulate .nnp-styles>.nnp-btn { flex:1; padding:6px }
-.nnp-simulate .nnp-btn:disabled { opacity:.65; cursor:wait }
-.nnp-simulate summary { cursor:pointer; color:var(--nnp-accent) }
-.nnp-sim-options { max-height:28vh; overflow:auto; padding:3px 8px; margin:6px 0; background:var(--nnp-field); border-radius:4px }
-.nnp-sim-options .nnp-option { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:7px 0; border-bottom:1px solid var(--nnp-line) }
-.nnp-sim-options .nnp-option:last-child { border:0 }
-.nnp-sim-options .nnp-option .nnp-select { width:45%; flex:none; padding:4px 6px }
-.nnp-option input { accent-color:var(--nnp-blue) }
-.nnp-sim-report,.nnp-sim-meta { padding:9px 11px; background:var(--nnp-field); border-radius:4px }
-.nnp-sim-meta { margin:10px 0; font-size:12px; color:var(--nnp-muted) }
+.nnp-flags { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
+.nnp-downloads { display:grid; gap:12px; grid-template-columns:minmax(0,1fr) }
+.nnp-downloads input { accent-color:var(--nnp-blue) }
+.nnp-downloads .nnp-results { display:grid; gap:8px; max-height:36vh; background:var(--nnp-field) }
+.nnp-downloads .nnp-quiet { overflow-wrap:anywhere }
+.nnp-sim-meta { padding:9px 11px; background:var(--nnp-field); border-radius:4px }
+.nnp-sim-meta { padding:9px 11px; background:var(--nnp-field); border-radius:4px; margin:10px 0; font-size:12px; color:var(--nnp-muted) }
 .nnp-sim-meta .nnp-tag { color:var(--nnp-teal); flex:none }
 .nnp-flags .nnp-tag { font:12px/1.6 Consolas,monospace; color:var(--nnp-ink); overflow-wrap:anywhere }
-.nnp-sim-actions { border-top:1px solid var(--nnp-line); padding-top:12px; margin-top:3px }
 .nnp-modal .nnp-select { width:100%;padding:8px 10px }
 .nnp-results { max-height:45vh;overflow:auto;padding:6px }
 .nnp-media-preview img { display:block;width:100%;height:auto;max-height:65vh;object-fit:contain }

@@ -1322,7 +1322,7 @@ window.__ModuleLoader__.load({
             }).join('\n');
           }
           var skillTextRule = pickedSkillRows.length || newSkillRows.length
-            ? '局内原文按 JSON 字符串解码后原样写入对应的 _info，保留标点、空格和换行。注释只用于理解实现，不写入局内文本、动态描述或提示。两者冲突先问我。每次写入都带上本任务的 taskId。'
+            ? '局内原文按 JSON 字符串解码后原样写入对应的 _info，保留标点、空格和换行。注释只用于理解实现，不写入局内文本、动态描述或提示。两者冲突先问我。每次写入都带上本任务的 taskId。后续我明确要求改文案时，用 reviseSkillText=true 提交新稿供我核对。'
             : '';
           var mechanicReferences = skills.filter(function (s) { return s.mechanicIds && s.mechanicIds.length }).map(function (s) {
             return '- ' + s.name + '：' + s.mechanicIds.map(function (id) {
@@ -1388,7 +1388,7 @@ window.__ModuleLoader__.load({
             };
             layoutBlock = '文件结构：模块化分文件。按需参考 references/' + (type === 'character' ? 'character' : 'package') + '-modules.md。' +
               '\n' + modulePlan[type] + '由 extension.js 加载和注册，只创建需要的文件。' +
-              '\n确认清单列明结构。用 noname_write_extension 逐文件传 taskId、file 和写入方式，先写子模块，最后交付入口和 info.json。用静态对象和唯一 ID，名称与对应的 _info 相邻。工坊会为可定位的定义自动建立区块索引。核对导入、注册和实际调用。' +
+              '\n确认清单列明结构。用 noname_write_extension 逐文件传 taskId 和写入方式，code 填完整源码，file 填包内相对路径。先写子模块，最后交付入口和 info.json。用静态对象和唯一 ID，名称与对应的 _info 相邻。工坊会为可定位的定义自动建立区块索引。核对导入、注册和实际调用。' +
               (form.writeMode === 'manual' ? '按相对路径逐个给出完整文件，保留工具返回的索引标记，供手动复制。' : '');
           } else if (packageLayout === 'single') layoutBlock = '文件结构：单文件。本次扩展源码写在 extension.js 中，另附 info.json。';
           var pileText;
@@ -4265,6 +4265,10 @@ window.__ModuleLoader__.load({
 
     function WriteCard(props) {
       var parsed = parseBlock(props.block);
+      var revised = parsed.args?.reviseSkillText === true && parsed.settled && !parsed.isError && /局内技能文本，任务已同步/.test(parsed.text);
+      React.useEffect(function () {
+        if (revised) taskTextListeners.forEach(function (refresh) { refresh() });
+      }, [revised]);
       if (!parsed.settled) return e('div', 'nnk-hint', '⏳ 正在校验并写入扩展…');
       if (parsed.isError) return e('div', 'nnk-err', '❌ 写入返回异常,详见文本结果。');
       var text = parsed.text || '';
@@ -4414,29 +4418,48 @@ window.__ModuleLoader__.load({
       };
     }
 
-    // 两个入口可同时打开。只同步名称，避免刷新列表打断另一边正在输入的反馈。
+    // 同步已打开的列表，后台更新不打断正在输入的反馈。
     var taskNameListeners = new Set();
+    var taskTextListeners = new Set();
 
     /** 任务列表内容(浮窗与工坊子页共用):进行中/已完成分区、反馈、删除。 */
     function TaskListContent(props) {
       var sessions = props && props.sessions;
       var uiSession = props && props.uiSession;
-      var data = React.useState({ list: [], loading: false, loadError: '', expanded: null, fbFor: null, issue: '', busy: false, err: '', msg: '', imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageBusy: false, imageErr: '' });
+      var data = React.useState({ list: [], loading: false, loadError: '', details: new Map(), sending: null, err: '', msg: '', imageFor: null, imageSource: '', imageName: '', imageNameEdited: false, imageBusy: false, imageErr: '' });
       var box = data[0], setBox = data[1];
       var imageRequest = React.useRef(null), audioRequest = React.useRef(false);
       var renameRequest = React.useRef(false);
       var setD = function (patch) { setBox(function (prev) { return Object.assign({}, prev, patch) }) };
+      var setDetail = function (id, patch) {
+        setBox(function (prev) {
+          var details = new Map(prev.details);
+          var current = details.get(id) || {};
+          var changes = typeof patch === 'function' ? patch(current) : patch;
+          if (!changes) return prev;
+          details.set(id, Object.assign({}, current, changes));
+          return Object.assign({}, prev, { details: details, msg: '' });
+        });
+      };
 
       var listRequest = React.useRef(0);
-      var load = function () {
+      var load = function (background) {
         var seq = ++listRequest.current;
-        setD({ loading: true });
+        if (!background) setD({ loading: true });
         fetch('/noname-kit-api/tasks').then(function (r) {
           if (r.ok === false) throw new Error('任务列表获取失败');
           return r.json();
         }).then(function (body) {
           if (!Array.isArray(body?.tasks)) throw new Error('任务列表格式错误');
-          if (seq === listRequest.current) setD({ loading: false, list: body.tasks, loadError: '' });
+          if (seq !== listRequest.current) return;
+          setBox(function (prev) {
+            // 只在完整列表刷新成功后移除已删除任务的展开状态和草稿。
+            var details = new Map();
+            body.tasks.forEach(function (task) {
+              if (prev.details.has(task.id)) details.set(task.id, prev.details.get(task.id));
+            });
+            return Object.assign({}, prev, { loading: false, list: body.tasks, loadError: '', details: details });
+          });
         }).catch(function () {
           if (seq === listRequest.current) setD({ loading: false, loadError: '任务列表获取失败' });
         });
@@ -4452,7 +4475,9 @@ window.__ModuleLoader__.load({
           });
         }
         taskNameListeners.add(updateName);
-        return function () { taskNameListeners.delete(updateName) };
+        function updateText() { load(true) }
+        taskTextListeners.add(updateText);
+        return function () { taskNameListeners.delete(updateName); taskTextListeners.delete(updateText) };
       }, []);
 
       React.useEffect(function () {
@@ -4462,7 +4487,7 @@ window.__ModuleLoader__.load({
         if (props?.refreshKey) load();
       }, [props?.refreshKey]);
       React.useEffect(function () {
-        if (props?.focusTask) setD({ expanded: props.focusTask.id });
+        if (props?.focusTask) setDetail(props.focusTask.id, { expanded: true });
       }, [props?.focusTask]);
 
       var SKILL_BADGE = { open: ['nnk-status-open', '🟡待实现'], written: ['nnk-status-written', '🟠待测试'], confirmed: ['nnk-status-done', '✅已确认'] };
@@ -4568,24 +4593,26 @@ window.__ModuleLoader__.load({
           setD({ audioBusy: false });
         }
       };
-      var feedbackSubmit = function (task, skill) {
-        var issue = box.issue.trim();
+      var feedbackSubmit = function (task, draft) {
+        var skill = draft.skill, issue = draft.issue.trim();
         if (!issue) { setD({ err: '问题描述不能为空' }); return }
         var dispatch;
         try {
           dispatch = props.prepareDispatch ? props.prepareDispatch() : prepareTaskDispatch(sessions, readCurrentSessionId(sessions, uiSession));
         } catch (error) { setD({ err: error.message }); return }
-        setD({ busy: true, err: '' });
+        setD({ sending: task.id, err: '' });
         fetch('/noname-kit-api/tasks/feedback', {
           method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ taskId: task.id, skill: skill || '', issue: issue }),
         }).then(function (r) { return r.json() }).then(function (fb) {
           if (!fb.ok) throw new Error(fb.error || '记录失败');
-          var specs = (task.cardSkills || task.skills || []).filter(function (s) {
+          // 列表打开后可能在对话里改过文案，反馈以服务端刚保存的任务为准。
+          var specs = (fb.task.cardSkills || fb.task.skills || []).filter(function (s) {
             return s.textMode && (!skill || task.type === 'card' || s.name === skill);
           }).map(function (s) {
             return [s.name + (s.skillId ? ' (' + s.skillId + ')' : ''),
-              s.textMode === 'exact' ? '局内技能文本（逐字保留）：' + JSON.stringify(s.desc) : '保留已确认的局内技能文本。',
+              s.poptip ? '局内文本含提示引用，保留原表达式：' + s.desc :
+                s.textMode === 'exact' ? '局内技能文本（逐字保留）：' + JSON.stringify(s.desc) : '保留已确认的局内技能文本。',
               s.implementationNote ? '注释（只供实现，不显示在局内）：' + JSON.stringify(s.implementationNote) : ''
             ].filter(Boolean).join('\n');
           });
@@ -4595,7 +4622,7 @@ window.__ModuleLoader__.load({
             '目标扩展文件夹: ' + task.folder,
             task.mechanic ? '自定义机制: ' + task.mechanic.id + '（' + task.mechanic.kind + '）。核对机制定义及其相关调用方，参考 references/custom-mechanic.md。' : '',
             skill ? '问题技能: ' + skill : '',
-            specs.length ? specs.join('\n') + '\n修复时带上本任务的 taskId，原文与本轮要求冲突先问我。' : '',
+            specs.length ? specs.join('\n') + '\n写入带上本任务的 taskId。仅当我明确要求修改受保护的文案时，带 reviseSkillText=true 提交新稿供我核对。改玩法须另行确认。' : '',
             '当前轮次: 第 ' + fb.task.rounds + ' 轮',
             '── 问题描述/游戏内表现/报错 ──',
             issue,
@@ -4612,9 +4639,12 @@ window.__ModuleLoader__.load({
             return '反馈已记录，但未能发给 AI。' + (error && error.message || String(error));
           });
         }).then(function (sendErr) {
-          setD({ busy: false, issue: '', fbFor: null, err: sendErr || '' });
+          setDetail(task.id, function (current) {
+            return current.feedback === draft ? { feedback: null } : null;
+          });
+          setD({ sending: null, err: sendErr || '' });
           load();
-        }).catch(function (error) { setD({ busy: false, err: error && error.message || String(error) }) });
+        }).catch(function (error) { setD({ sending: null, err: error && error.message || String(error) }) });
       };
       var markDone = function (task) {
         // 手动完成允许越过自动完成条件，因此缺图或技能未确认时先展示确认。
@@ -4698,8 +4728,18 @@ window.__ModuleLoader__.load({
       };
 
       var renderRow = function (task, isDoneSection) {
-        var expanded = box.expanded === task.id;
-        var fbTarget = box.fbFor && box.fbFor.id === task.id ? box.fbFor : null;
+        var detail = box.details.get(task.id) || {};
+        var expanded = !!detail.expanded;
+        var fbTarget = detail.feedback;
+        var toggleDetails = function () {
+          setDetail(task.id, function (current) { return { expanded: !current.expanded } });
+        };
+        var toggleFeedback = function (skill) {
+          setDetail(task.id, function (current) {
+            if (current.feedback?.skill === skill) return current.expanded ? { feedback: null } : { expanded: true };
+            return { expanded: true, feedback: { skill: skill, issue: '' } };
+          });
+        };
         var skills = Array.isArray(task.skills) ? task.skills : [];
         var isModeTask = task.type === 'mode';
         var isMechanicTask = task.type === 'mechanic';
@@ -4717,11 +4757,11 @@ window.__ModuleLoader__.load({
             ? e('div', 'nnk-taskmeta nnk-ui-text', (isMechanicTask ? '机制确认进度: ' : isModeTask ? '规则确认进度: ' : '技能确认进度: ') + skills.filter(function (s) { return s.status === 'confirmed' }).length + '/' + skills.length + (isModeTask ? ' · 模式任务:不涉及图片' : (needsImage && !task.imageFile ? (task.target ? ' · 编辑任务:不涉及图片' : ' · 📷 缺图片(不登记图片不会自动完成)') : '')) + (audioNeed(task) ? ' · 🔊 缺配音(已登记的配音复制齐才会自动完成)' : ''))
             : null,
           h('div', { className: 'nnk-task-actions' },
-            h('button', { className: 'nnk-smallbtn', 'aria-expanded': expanded, onClick: function () { setD({ expanded: expanded ? null : task.id, fbFor: null, msg: '' }) } }, expanded ? '收起' : (isMechanicTask ? '展开机制' : skills.length ? '展开技能树' : '展开')),
+            h('button', { className: 'nnk-smallbtn', 'aria-expanded': expanded, onClick: toggleDetails }, expanded ? '收起' : (isMechanicTask ? '展开机制' : skills.length ? '展开技能树' : '展开')),
             h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!box.renameBusy || box.renameFor === task.id, onClick: function () {
               setD({ renameFor: task.id, draftName: task.displayName || '', renameErr: '', err: '', msg: '' });
             } }, '重命名'),
-            !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: task.id, fbFor: fbTarget && !fbTarget.skill ? null : { id: task.id, skill: '' }, issue: '', msg: '' }) } }, '🔁 反馈') : null,
+            !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { toggleFeedback('') } }, '🔁 反馈') : null,
             !isDoneSection && !task.imageFile && needsImage ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy, onClick: function () { addImage(task) } }, '📷 补图') : null,
             !isDoneSection && audioNeed(task) ? h('button', { className: 'nnk-smallbtn', disabled: !!box.audioBusy, onClick: function () { openAudio(task) } }, '🔊 补配音') : null,
             !isDoneSection ? h('button', { className: 'nnk-smallbtn', disabled: box.imageBusy && box.imageFor === task.id, onClick: function () { markDone(task) } }, '✅ 标记完成') : null,
@@ -4792,13 +4832,14 @@ window.__ModuleLoader__.load({
                 s.rounds ? e('span', 'nnk-hint', '返工 ' + s.rounds + ' 轮') : null,
                 h('span', { style: { flex: '1' } }),
                 !isDoneSection && s.status !== 'confirmed' ? h('button', { className: 'nnk-smallbtn', onClick: function () { confirmSkill(task, s.name) } }, '✅ 确认无误') : null,
-                !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { setD({ expanded: task.id, fbFor: fbTarget && fbTarget.skill === s.name ? null : { id: task.id, skill: s.name }, issue: '', msg: '' }) } }, '🔁 反馈') : null
+                !isDoneSection ? h('button', { className: 'nnk-smallbtn', onClick: function () { toggleFeedback(s.name) } }, '🔁 反馈') : null
               ),
               !s.textMode && s.desc ? h('div', { className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true }, s.desc) : null,
               (task.cardSkills || (s.textMode ? [s] : [])).map(function (row) {
                 return h('div', { key: row.skillId || row.name, className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true },
                   task.cardSkills ? h('b', {}, row.name + '\n') : null,
-                  row.textMode === 'exact' ? '局内技能文本：' + row.desc : row.textMode === 'keep' ? '保留原有局内文本' : '局内文本由 AI 拟写后确认',
+                  row.poptip ? '局内文本（提示引用表达式）：' + row.desc :
+                    row.textMode === 'exact' ? '局内技能文本：' + row.desc : row.textMode === 'keep' ? '保留原有局内文本' : '局内文本由 AI 拟写后确认',
                   row.implementationNote ? h('div', { 'data-nnk-literal': true }, '注释（仅供实现）：' + row.implementationNote) : null);
               }),
               s.feedbacks && s.feedbacks.length ? s.feedbacks.map(function (f, j) {
@@ -4809,11 +4850,11 @@ window.__ModuleLoader__.load({
           expanded && fbTarget && !isDoneSection ? h('div', { className: 'nnk-task-feedback' },
             e('div', 'nnk-hint', '向' + (fbTarget.skill ? '技能「' + fbTarget.skill + '」' : '任务「' + task.id + '」') + '反馈。提交后会发给当前会话的 AI。已确认方案内的修复继续进行，涉及玩法变更或范围扩大时需先确认。'),
             h('textarea', {
-              className: 'nnk-mini', value: box.issue,
+              className: 'nnk-mini', value: fbTarget.issue,
               placeholder: '现象 / game.log 输出 / 报错',
-              onChange: function (ev) { setD({ issue: ev.target.value }) },
+              onChange: function (ev) { setDetail(task.id, { feedback: { skill: fbTarget.skill, issue: ev.target.value } }) },
             }),
-            h('button', { className: 'nnk-smallbtn', disabled: box.busy, onClick: function () { feedbackSubmit(task, fbTarget.skill) } }, box.busy ? '提交中…' : '提交反馈')
+            h('button', { className: 'nnk-smallbtn', disabled: box.sending !== null, onClick: function () { feedbackSubmit(task, fbTarget) } }, box.sending === task.id ? '提交中…' : '提交反馈')
           ) : null,
           expanded && task.feedbacks && task.feedbacks.length
             ? task.feedbacks.map(function (fb, i) {
@@ -5079,7 +5120,17 @@ window.__ModuleLoader__.load({
       workshopBus.set(false);
       return true;
     }
+    var supplementPreference = 'dsh-noname-kit.project.autoSupplement';
+    var supplementListeners = new Set();
+    function subscribeSupplement(fn) {
+      supplementListeners.add(fn);
+      return function () { supplementListeners.delete(fn) };
+    }
+    function readSupplement() {
+      try { return localStorage.getItem(supplementPreference) !== '0' } catch (error) { return true }
+    }
     function ProjectPreference(props) {
+      var supplement = React.useSyncExternalStore(subscribeSupplement, readSupplement);
       var state = React.useState(preferProject);
       if (!projectLayout) return null;
       return h('section', { className: 'nnk-settings-section' },
@@ -5090,6 +5141,12 @@ window.__ModuleLoader__.load({
             state[1](checked);
           } }), ' 用项目工作台打开工坊'),
         e('div', 'nnk-hint', '仅在无名杀开发模式下生效。关闭后，工坊按钮继续打开原来的浮窗。'),
+        h('label', { className: 'nnk-label' },
+          h('input', { type: 'checkbox', checked: supplement, onChange: function (ev) {
+            try { localStorage.setItem(supplementPreference, ev.target.checked ? '1' : '0') } catch (error) { return }
+            supplementListeners.forEach(function (fn) { fn() });
+          } }), ' 自动补充未识别的项目内容'),
+        e('div', 'nnk-hint', '工作台先扫描源码。遇到缺项时，在隔离进程中按单机默认设置运行扩展加载代码。关闭后只做静态扫描。'),
         props.shortcutHelp,
         !props.inside && projectSession(props) ? h('button', { type: 'button', className: 'nnk-smallbtn', onClick: function () { openProject(props) } }, '打开项目工作台') : null);
     }
@@ -5097,6 +5154,7 @@ window.__ModuleLoader__.load({
       return props.renderSlot('conversation.session', { view: 'chat' });
     }
     function ProjectSession(props) {
+      var supplement = React.useSyncExternalStore(subscribeSupplement, readSupplement);
       var host = props.host;
       var sid = props.sessionId;
       var ready = React.useState(null);
@@ -5146,7 +5204,7 @@ window.__ModuleLoader__.load({
       var chat = props.renderFactorySlot('conversation.content', {
         variant:'embedded', phase:'active', hero:false,
       }, { slots:{ views:ProjectChatView } });
-      return React.createElement(ready[0], { key:sid, sessionId:sid, host:host, chat:chat, startInChat:host.taskChat === sid, onExit:exit, prepareDispatch:prepareDispatch });
+      return React.createElement(ready[0], { key:sid, sessionId:sid, host:host, chat:chat, autoSupplement:supplement, startInChat:host.taskChat === sid, onExit:exit, prepareDispatch:prepareDispatch });
     }
     function registerProject(ctx, slots, sessions, uiSession, taskNavigation) {
       if (typeof slots.registerFactory !== 'function' || typeof ctx.inject !== 'function') return;

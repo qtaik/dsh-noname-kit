@@ -26,7 +26,7 @@ export function simulationSettings(request) {
     Object.entries(options).some(([k, v]) => !id(k) || !scalar(v))
   )
     throw Error('模拟选项无效。')
-  return { mode, options, snapshot }
+  return { mode, options, snapshot, automatic: request.automatic === true }
 }
 
 // 只把已读取的代码、相对路径和小型配置文本送入子进程。脚本不能按需向宿主请求文件。
@@ -167,8 +167,8 @@ export async function simulatePackage(dir, root, folder, modules, request, signa
   }
 }
 
-// 模拟表只提供展示字段。来源、行号、写入目标和素材读取范围始终由静态索引决定。
-export function combineRegistrations(entries, result) {
+// 动态结果只补充展示字段。源码位置和编辑目标始终由静态索引决定。
+export function combineRegistrations(entries, result, automatic = false) {
   const { rows, ...summary } = result
   const registered = new Map(),
     sources = new Map()
@@ -215,8 +215,9 @@ export function combineRegistrations(entries, result) {
     // 不把一个模式的实现、标签或立绘套到同名的其他定义上。
     if (scopes.size > 1 || matches.length > 1) continue
     const row = matches[0]
-    row.name = short(item.name) || row.name
-    row.description = short(item.description, 3500) || row.description
+    const preserve = automatic && !row.runtimeOnly
+    if (!preserve || row.name === identifier) row.name = short(item.name) || row.name
+    if (!preserve || !row.description) row.description = short(item.description, 3500) || row.description
     if (kind === 'skill') {
       const flags = values => (Array.isArray(values) ? values.slice(0, 64).filter(id) : [])
       row.flags = [...flags(item.flags), ...flags(item.ai).map(k => 'ai.' + k)]
@@ -228,38 +229,43 @@ export function combineRegistrations(entries, result) {
         row.audio = item.audio
     }
     if (kind === 'character' || kind === 'card') {
-      if (Array.isArray(item.skills)) {
+      if (Array.isArray(item.skills) && (!preserve || row.dynamic || !row.skills.length)) {
         const ids = item.skills.slice(0, 128).filter(id)
-        row.skills = [...new Set(ids)]
+        row.skills = [...new Set(preserve ? [...ids, ...row.skills] : ids)]
         row.dynamic = item.partial === true || ids.length !== item.skills.length
       } else if (row.runtimeOnly) row.dynamic = false
-      if (typeof item.img === 'string' && item.img && item.img.length <= 1024) {
+      // 加载脚本可能把自带图片换成网络地址。保留该引用，离线预览仍可回退到本包图片。
+      const fixedLocal = preserve && row.picture && row.img && !row.styleImage
+      if (typeof item.img === 'string' && item.img && item.img.length <= 1024 && (!fixedLocal || /^https?:\/\//i.test(item.img))) {
         row.img = item.img
         row.customImage = true
         delete row.styleImage
       }
     }
     if (kind === 'character') {
-      if (short(item.group)) {
+      if (short(item.group) && (!preserve || !row.group || row.group === item.group)) {
         if (row.group !== item.group) {
           row.group = short(item.group)
           row.faction = row.group
           delete row.factionColor
           delete row.factionShort
         }
-        row.faction = short(item.faction) || row.faction
+        if (!preserve || row.faction === row.group) row.faction = short(item.faction) || row.faction
       }
-      row.sex = short(item.sex) || row.sex
+      if (!preserve || !row.sex) row.sex = short(item.sex) || row.sex
       for (const key of ['hp', 'maxHp']) {
+        if (preserve && row[key] != null) continue
         if (Number.isFinite(item[key]) || short(item[key], 40))
           row[key] = typeof item[key] === 'number' ? item[key] : short(item[key], 40)
       }
       row.special = item.special === true
     }
     if (kind === 'card') {
-      row.type = short(item.type) || row.type
+      if (!preserve || !row.type) row.type = short(item.type) || row.type
+      if (preserve && row.picture && !row.styleImage) continue
       if (item.assetImage === true) row.assetImage = true
       if (id(item.cardimage) && item.cardimage !== identifier) row.cardimage = item.cardimage
+      if (id(item.modeimage)) row.modeimage = item.modeimage
       if (!row.img && (item.fullskin === true || item.fullimage === true))
         row.defaultImage = identifier + (item.fullskin === true ? '.png' : '.jpg')
     }

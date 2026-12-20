@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { workshopHandler } from './fixtures/workshop-handler.mjs'
-import { createTask, getTask, listTasks, renameTask, markSkillsWritten, setSkillStatus, setTaskImage, skillFeedback } from '../src/tasks.js'
+import { createTask, getTask, listTasks, renameTask, markSkillsWritten, setSkillStatus, setTaskImage, skillFeedback, commitSkillTexts } from '../src/tasks.js'
+import { renderExtensionWrite } from '../src/tool-output.js'
 
 let passed = 0
 function check(value, label) { assert.ok(value, label); passed++; console.log('  ✓ ' + label) }
@@ -145,11 +146,12 @@ try {
   }
 
   const client = await readFile(new URL('../client.js', import.meta.url), 'utf8')
-  const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
+  const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'WriteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
   const requests = [], prompts = [], boundIds = []
   let currentId = '当前会话', currentPreset = 'standard', afterFeedback
   let pendingRequests = 0, listOffline = false
   const uiId = '反馈界面-06'
+  const listedIds = new Set([uiId])
   const description = [
     '出牌阶段限一次，你可以选择一名其他角色，展示其一张手牌，然后选择一项。',
     '一、将一张与展示牌颜色相同的手牌交给该角色，然后你和该角色各摸一张牌。',
@@ -172,7 +174,7 @@ try {
       let value
       if (url === '/noname-kit-api/tasks') {
         if (listOffline) throw new Error('offline')
-        value = { tasks: (await listTasks(home)).filter(task => task.id === uiId) }
+        value = { tasks: (await listTasks(home)).filter(task => listedIds.has(task.id)) }
       }
       else if (url === '/noname-kit-api/tasks/rename') {
         await renameHandler({
@@ -189,7 +191,7 @@ try {
       return { json: async () => plain(value) }
     } finally { pendingRequests-- }
   }
-  const components = new Function('React', 'fetch', 'console', 'taskNameListeners', parts + '\nreturn { CompleteCard, TaskListContent };')(React, fetchStub, console, new Set())
+  const components = new Function('React', 'fetch', 'console', 'taskNameListeners', 'taskTextListeners', parts + '\nreturn { CompleteCard, WriteCard, TaskListContent };')(React, fetchStub, console, new Set(), new Set())
   const settledBlock = text => ({ call: { argsRaw: '{}' }, content: [{ type: 'text', text }] })
   const card = (text, extra = {}) => components.CompleteCard({ block: { ...settledBlock(text), ...extra } })
   const noOpCard = card(noOpText)
@@ -338,6 +340,75 @@ try {
   check(updated.feedbacks.some(feedback => feedback.issue === lateIssue) && prompts.length === 1
     && textOf(tree).includes('反馈已记录') && textOf(tree).includes('无名杀开发模式'),
     '登记期间预设变更时保留已存反馈，拒绝派单并告知发送失败')
+
+  const panel = options => renderOtherPanel({ projectEmpty, ...options })
+  const row = id => nodes(panel(), node => classHas(node, 'nnk-taskrow') && textOf(node).includes(id))[0]
+  const trees = () => nodes(panel(), node => classHas(node, 'nnk-task-skills')).length
+  const feedbackBox = id => nodes(row(id), node => node.type === 'textarea')[0]
+  async function reload(refreshKey) {
+    panel({ refreshKey })
+    await flush()
+  }
+  listedIds.add(taskId)
+  await reload(3)
+  button(row(uiId), '收起').props.onClick()
+  const first = button(row(uiId), '展开技能树')
+  const second = button(row(taskId), '展开技能树')
+  first.props.onClick()
+  second.props.onClick()
+  check(trees() === 2 && [uiId, taskId].every(id => button(row(id), '收起').props['aria-expanded']),
+    '连续展开两个任务时，同时显示两棵技能树')
+  const taskActions = id => nodes(row(id), node => classHas(node, 'nnk-task-actions'))[0]
+  button(taskActions(uiId), '🔁 反馈').props.onClick()
+  feedbackBox(uiId).props.onChange({ target: { value: '第一份草稿' } })
+  button(row(taskId), '收起').props.onClick()
+  check(trees() === 1 && textOf(row(uiId)).includes(description) && !button(row(taskId), '展开技能树').props['aria-expanded']
+    && feedbackBox(uiId)?.props.value === '第一份草稿', '收起另一项不影响当前技能树和未提交的反馈')
+  button(taskActions(taskId), '🔁 反馈').props.onClick()
+  feedbackBox(taskId).props.onChange({ target: { value: '第二份草稿' } })
+  await reload(4)
+  check(trees() === 2 && feedbackBox(uiId)?.props.value === '第一份草稿' && feedbackBox(taskId)?.props.value === '第二份草稿',
+    '从任务反馈展开并刷新列表后，各任务的反馈草稿相互独立')
+  button(row(taskId), '收起').props.onClick()
+  button(taskActions(taskId), '🔁 反馈').props.onClick()
+  check(feedbackBox(taskId)?.props.value === '第二份草稿', '收起后从反馈按钮重新展开仍可继续编辑')
+  currentPreset = 'noname-dev'
+  afterFeedback = undefined
+  button(row(taskId), '提交反馈').props.onClick()
+  await flush()
+  check((await getTask(home, taskId)).feedbacks.at(-1).issue === '第二份草稿' && !feedbackBox(taskId)
+    && feedbackBox(uiId)?.props.value === '第一份草稿' && trees() === 2, '提交一份反馈只清除对应草稿，两棵技能树保持展开')
+  button(taskActions(taskId), '🔁 反馈').props.onClick()
+  feedbackBox(taskId).props.onChange({ target: { value: '即将移除的任务' } })
+  button(row(taskId), '收起').props.onClick()
+  panel({ focusTask: { id: taskId }, taskFilter: task => task.id === taskId })
+  check(trees() === 2, '从工作台定位单项后返回全部任务时，保留之前展开的任务')
+  listedIds.delete(taskId)
+  await reload(5)
+  listedIds.add(taskId)
+  await reload(6)
+  check(trees() === 1 && !button(row(taskId), '展开技能树').props['aria-expanded'] && feedbackBox(uiId)?.props.value === '第一份草稿',
+    '移除任务后清除对应的展开状态，保留其他任务的草稿')
+  button(row(taskId), '展开技能树').props.onClick()
+  check(!feedbackBox(taskId), '列表重新出现同 ID 时不恢复已移除任务的草稿')
+  const newDescription = '出牌阶段限一次，你可以选择一名有手牌的其他角色。'
+  const revision = await commitSkillTexts(home, await getTask(home, uiId), [
+    { name: '问题技能', id: 'edited_skill', proposed: newDescription },
+  ], async () => ({ ok: true, wrote: true, path: 'extension.js' }))
+  const staleSubmit = button(row(uiId), '提交反馈').props.onClick
+  current = { hooks: [], cursor: 0 }
+  const args = { taskId: uiId, reviseSkillText: true }
+  components.WriteCard({ block: { call: { argsRaw: JSON.stringify(args) }, content: renderExtensionWrite(args, revision) } })
+  current = null
+  effects.splice(0).forEach(effect => effect())
+  await flush()
+  check(textOf(row(uiId)).includes(newDescription) && !textOf(row(uiId)).includes(description)
+    && feedbackBox(uiId)?.props.value === '第一份草稿', '改稿成功后已打开的任务列表同步新版文案并保留反馈草稿')
+  staleSubmit()
+  await flush()
+  const latest = outputText(prompts.at(-1).content)
+  check(latest.includes(JSON.stringify(newDescription)) && !latest.includes(JSON.stringify(description))
+    && latest.includes('reviseSkillText=true'), '即使从旧列表提交反馈，也只把最新确认的原文发给 AI')
   console.log('全部通过:' + passed + ' 项')
 } finally {
   await rm(home, { recursive: true, force: true })

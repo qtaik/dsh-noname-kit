@@ -522,6 +522,7 @@ function simulateEngine(input) {
               row.img = text(def.image ?? def.img, 1024)
               row.assetImage = def.image === true
               row.cardimage = text(def.cardimage)
+              row.modeimage = text(def.modeimage)
               row.fullskin = def.fullskin === true
               row.fullimage = def.fullimage === true
             }

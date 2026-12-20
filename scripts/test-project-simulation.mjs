@@ -65,6 +65,7 @@ await put(
 )
 await put('image/ink/unit_0.png', Buffer.from('89504e470d0a1a0a', 'hex'))
 const initial = await scan()
+assert.equal(initial.supplement,true)
 await check('静态扫描不运行代码，显式模拟执行目录枚举、动态导入、跨表翻译和场景回调', async () => {
   assert.equal(initial.coverage.runtimeEvaluated, false)
   assert.equal(get(initial, 'unit_0'), undefined)
@@ -212,6 +213,9 @@ await check('只有本机同源的 JSON 请求能触发模拟，普通扫描不�
   }
   const route = 'project/simulate'
   const headers = { 'content-type': 'application/json' }
+  assert.equal(await request('GET', 'project/download-images'), 404)
+  assert.equal(await request('POST', 'project/download-images'), 415)
+  assert.equal(await request('POST', 'project/download-images', { ...headers, 'sec-fetch-site': 'cross-site' }), 403)
   assert.equal(await request('GET', 'project?folder=' + encodeURIComponent(folder)), 200)
   assert.equal(await request('GET', route), 404)
   assert.equal(await request('POST', route), 415)
@@ -245,5 +249,48 @@ await check('死循环可中断，下一包仍可运行', async () => {
   await assert.rejects(run(), /超时|中断|interrupted/)
   await put('extension.js', "export default {name:'临时试验包'}")
   assert.equal((await run()).simulation.counts.character, 0)
+})
+await check('已明确的缺图不触发补充，动态路径可以补齐且不能改写已识别的源码资料', async () => {
+  const example = img => "export default {name:'临时试验包',package:{character:{character:{" +
+    "hero:{sex:'male',group:'wu',hp:4,skills:[],img:" + img + "}},translate:{hero:'行者'}}}," +
+    "arenaReady(){lib.character.hero.hp=1;lib.translate.hero='替换'}}"
+  await put('extension.js',example("'image/character/absent.jpg'"))
+  const known = await scan()
+  assert.equal(get(known,'hero').art,'unknown')
+  assert.equal(known.supplement,false)
+  await put('extension.js',example("['ext:临时试验包/image','ink/unit_0.png'].join('/')"))
+  const partial = await scan()
+  assert.equal(partial.supplement,true)
+  const enriched = await simulateProject(dir,folder,{mode:'identity',automatic:true,snapshot:partial.coverage.snapshot})
+  const row = get(enriched,'hero')
+  assert.equal(enriched.supplement,false)
+  assert.equal(row.picture,'image/ink/unit_0.png')
+  assert.equal(row.name,'行者')
+  assert.equal(row.hp,4)
+  assert.equal(row.start,get(partial,'hero').start)
+})
+await check('完整静态表旁的动态注册也能补齐，未调用函数和失效分支不会触发执行',async()=>{
+  const mixed = body=>"export default {name:'临时试验包',package:{character:{character:{hero:['male','wu',4,[]]},translate:{hero:'行者'}}},"+
+    "precontent(){function unused(){game.addCard('wrong',{})} if(false)lib.skill.none={};"+body+"}}"
+  await put('extension.js',mixed(''))
+  assert.equal((await scan()).supplement,false)
+  for(const body of ["game.addSkill('extra',{},'额外')","const id='extra'; lib.skill[id]={}"]){
+    await put('extension.js',mixed(body))
+    const partial=await scan()
+    assert.equal(partial.supplement,true)
+    const merged=await run('identity',{},partial)
+    assert.equal(get(merged,'extra').runtimeOnly,true)
+    assert.equal(get(merged,'wrong'),undefined)
+    assert.equal(get(merged,'none'),undefined)
+  }
+})
+await check('加载时改用图床的武将保留本包预览和网络图片来源',async()=>{
+  await put('extension.js',"export default {name:'临时试验包',package:{character:{character:{hero:{group:'wu',sex:'male',hp:4,skills:[],img:'ext:临时试验包/image/ink/unit_0.png'}}}},"+
+    "arenaReady(){lib.character.hero.img='https://img.example.org/hero.jpg'}}")
+  const {coverage}=await scan()
+  const row=get(await simulateProject(dir,folder,{mode:'identity',automatic:true,snapshot:coverage.snapshot}),'hero')
+  assert.equal(row.picture,'image/ink/unit_0.png')
+  assert.equal(row.remote.host,'img.example.org')
+  assert.match(row.artNote,/网络图片/)
 })
 console.log(passed + ' simulation checks passed')

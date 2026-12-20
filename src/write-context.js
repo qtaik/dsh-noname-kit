@@ -10,8 +10,10 @@ export function resolveWriteContext({ args, task, active, platform = process.pla
   // 只把可比对的文本传给写入工具，避免将注释和任务反馈带入源码处理。
   const skillTexts = Array.isArray(rows) ? rows
     .filter(s => s?.textMode === 'exact' || s?.textMode === 'keep')
-    .map(({ name, skillId, textMode, desc }) => ({ name, skillId, textMode, desc })) : []
-  const checkedArgs = skillTexts.length ? { ...resolvedArgs, skillTexts } : resolvedArgs
+    .map(({ name, skillId, textMode, desc, poptip }) => ({ name, skillId, textMode, desc, poptip: poptip === true })) : []
+  const checkedArgs = { ...resolvedArgs }
+  delete checkedArgs.skillTexts
+  if (skillTexts.length) checkedArgs.skillTexts = skillTexts
   const generationOnly = applicableTask?.generationOnly === true || !active
   // Missing, completed or unrelated task IDs do not turn a standalone draft into an existing-task edit.
   const blocked = generationOnly && (resolvedArgs.writeMode !== 'manual' || (applicableTask && !applicableTask.generationOnly))

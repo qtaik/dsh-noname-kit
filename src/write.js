@@ -7,7 +7,7 @@ import { join, resolve, basename, relative, sep, dirname, parse, posix } from 'n
 import { validateFileCode, syntaxCheck, collectDefinedIds, localModuleImports, entryLayoutHint } from './validate.js'
 import { inspectMechanics, listMechanics, hasMechanicCandidates } from './mechanics.js'
 import { checkChangedCards } from './card-checks.js'
-import { changedRuleFacts, checkSkillTexts } from './rule-review.js'
+import { changedRuleFacts, checkSkillTexts, onlySkillTextChanges } from './rule-review.js'
 import { normalizeEntryFile } from './entry-file.js'
 import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, BLOCK_KINDS, bodyBlocks } from './blocks.js'
 
@@ -258,16 +258,16 @@ async function checkPackageModules(root, code, manual, { type, mechanicId, inclu
  * @returns 失败时返回 errors/warnings；写入成功时返回 path、backup 和 infoWritten。
  * manual 模式返回校验后的代码。新增机制 ID 会和包内已有定义核对。
  */
-export async function writeExtension(nonameDir, args) {
+export async function writeExtension(nonameDir, args, textReview) {
   if (nonameDir === null) {
     if (args.writeMode !== 'manual') throw new Error('请配置有效的游戏目录后再自动写入。')
     assertFolderName(args.folder)
-    return writeExtensionInner(null, args)
+    return writeExtensionInner(null, args, textReview)
   }
   assertNoLinkPath(nonameDir)
-  return withBatchWrite(nonameDir, () => writeExtensionInner(nonameDir, args))
+  return withBatchWrite(nonameDir, () => writeExtensionInner(nonameDir, args, textReview))
 }
-async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
+async function writeExtensionInner(nonameDir, args, textReview, mechanismLocked = false) {
   const { folder, file, code, blocks, edits, deletes, editScope, style, kind, infoJson, idPrefix, writeMode } = args
   const blockMode = Array.isArray(blocks) || Array.isArray(edits) || Array.isArray(deletes)
   const full = nonameDir === null ? null : safeFolderPath(nonameDir, folder).full
@@ -316,7 +316,7 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
     }
   }
 
-  const verdict = validateFileCode({ code: finalCode, file: entryPath.rel, style, kind, folder, idPrefix })
+  const verdict = validateFileCode({ code: finalCode, file: entryPath.rel, style, kind, folder, idPrefix }, oldCode)
   if (!verdict.ok) return { ...verdict, wrote: false }
 
   // 新包首写时在内存中建立索引。已有包只由用户手动迁移，手动复制返回同样的带索引源码。
@@ -384,7 +384,7 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
     if (added.length) {
       // Re-read and reassemble inside the package queue, so concurrent creation
       // sees the preceding writer's completed file rather than an earlier snapshot.
-      if (!mechanismLocked) return withMechanicWriteLock(full, () => writeExtensionInner(nonameDir, args, true))
+      if (!mechanismLocked) return withMechanicWriteLock(full, () => writeExtensionInner(nonameDir, args, textReview, true))
       let packageExists = false
       try { packageExists = (await stat(full)).isDirectory() } catch (error) { if (error.code !== 'ENOENT') throw error }
       if (packageExists) {
@@ -401,9 +401,25 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
     }
   }
 
-  if (args.skillTexts?.length) {
+  if (textReview?.expected && (oldCode !== textReview.expected.before || finalCode !== textReview.expected.after ||
+      entryPath.rel !== textReview.expected.file)) {
+    return { ok: false, wrote: false, error: '确认期间源码或拟写内容已变化，请重新读取后再核对文案。' }
+  }
+  if (args.skillTexts?.length || textReview?.preview) {
     const wording = checkSkillTexts(oldCode, finalCode, entryPath.rel, args.skillTexts)
     verdict.warnings.push(...wording.warnings)
+    // 先返回组装后的候选，释放写入锁再等用户答复。确认后仍从磁盘重读并通过全部校验。
+    if (textReview?.preview) {
+      const changes = wording.revisions
+      if (!changes.length || changes.length !== wording.errors.length || wording.warnings.length ||
+          new Set(changes.map(change => change.id)).size !== changes.length) {
+        return { ok: false, wrote: false, error: '未找到可唯一核对的受保护文案修改。请核对任务、技能 ID 和 _info，不能删除、清空或使用无法核对的动态表达式。', warnings: verdict.warnings }
+      }
+      if (hasInfoJson || (oldCode === null ? writeMode !== 'manual' : !onlySkillTextChanges(oldCode, finalCode, entryPath.rel, changes))) {
+        return { ok: false, wrote: false, error: '文案确认只用于修改已有的受保护 _info。请用 edits 单独提交这些文本，其他改动按原流程处理。' }
+      }
+      return { ok: false, wrote: false, preview: { before: oldCode, after: finalCode, file: entryPath.rel, changes } }
+    }
     if (wording.errors.length) return { ...verdict, ok: false, wrote: false, errors: wording.errors }
   }
 
@@ -451,8 +467,8 @@ async function writeExtensionInner(nonameDir, args, mechanismLocked = false) {
     } catch (error) {
       return { ...verdict, wrote: true, path: relative(nonameDir, target).split(sep).join('/'), backup, infoError: `info.json 写入失败(磁盘空间/权限?): ${error.message}` }
     }
-  } else {
-    // 没提供 info.json 时,若也不存在则写一份最小可用的
+  } else if (!textReview?.expected) {
+    // 普通写入可补齐缺失的 info.json，文案改稿只动确认过的文件。
     try { await readFile(join(full, 'info.json'), 'utf8') } catch {
       await writeFile(join(full, 'info.json'), JSON.stringify({ name: folder, author: '', diskURL: '', forumURL: '', version: '1.0' }, null, 2), 'utf8')
       infoWritten = true

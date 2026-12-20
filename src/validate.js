@@ -11,6 +11,7 @@ import { STRUCTURAL_NAMES, findAllSections, sectionProperties } from './blocks.j
 import { isEntryId } from './entry-id.js'
 import { sourceStructure } from './module-parser.js'
 import { entryFileType } from './entry-file.js'
+import { triggerWarnings } from './rule-review.js'
 import { inspectMechanics, hasMechanicCandidates } from './mechanics.js'
 
 /** 代码区(字符串/注释之外)不允许出现的全角标点。 */
@@ -187,7 +188,7 @@ export function collectDefinedIds(code, options = {}) {
  * @param {string} [input.folder] - 目标文件夹名(用于 name 一致性检查)。
  * @returns {{ok:boolean, style:string, errors:Array, warnings:Array}}
  */
-export function validateExtensionCode({ code, file, style, kind, folder, idPrefix }) {
+export function validateExtensionCode({ code, file, style, kind, folder, idPrefix }, before = null) {
   const errors = []
   const warnings = []
   if (typeof code !== 'string' || code.trim().length === 0) {
@@ -286,16 +287,17 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
     warnings.push({ message: '未发现直接从 noname.js 导入的语句。常见入口使用 "../../noname.js"。若已核实当前游戏的 import map、模块转发或其他导入方式可用，保留原写法。' })
   }
 
+  if (!errors.length) warnings.push(...triggerWarnings(before, code, file || 'extension.js'))
   return { ok: errors.length === 0, style: effective, errors, warnings }
 }
 
 /** Validate the actual file type; never require entry-only fields in a module. */
-export function validateFileCode(input) {
+export function validateFileCode(input, before = null) {
   let target
   try { target = entryFileType(input.file) } catch (error) {
     return { ok: false, errors: [{ message: error.message }], warnings: [] }
   }
-  if (target.fileType === 'entry') return { ...validateExtensionCode({ ...input, file: target.file }), ...target }
+  if (target.fileType === 'entry') return { ...validateExtensionCode({ ...input, file: target.file }, before), ...target }
   const style = target.fileType === 'json' ? 'json' : 'module'
   const verdict = { ok: true, style, errors: [], warnings: [], ...target }
   if (typeof input.code !== 'string') {
@@ -311,6 +313,7 @@ export function validateFileCode(input) {
     }
   }
   verdict.ok = verdict.errors.length === 0
+  if (verdict.ok && style === 'module') verdict.warnings.push(...triggerWarnings(before, input.code, target.file))
   return verdict
 }
 

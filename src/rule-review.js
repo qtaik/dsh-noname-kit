@@ -11,10 +11,25 @@ function skillDescriptions(model) {
   return byId
 }
 
+// 确认框只展示目标翻译，因此存量文件其余部分必须逐段保持原样。
+export function onlySkillTextChanges(before, after, file, changes) {
+  const oldInfo = skillDescriptions(sourceStructure(before, { file }))
+  const newInfo = skillDescriptions(sourceStructure(after, { file }))
+  const pairs = changes.map(({ id }) => [oldInfo.get(id), newInfo.get(id)])
+  if (pairs.some(([old, next]) => !old || !next)) return false
+  let a = 0, b = 0
+  for (const [old, next] of pairs.sort((x, y) => x[0].start - y[0].start)) {
+    if (old.start < a || next.start < b || before.slice(a, old.start) !== after.slice(b, next.start)) return false
+    a = old.end + 1
+    b = next.end + 1
+  }
+  return before.slice(a) === after.slice(b)
+}
+
 // 只检查本次组装改到的翻译。已有技能按内部 ID 对应，新技能只认唯一的显示名。
 export function checkSkillTexts(before, after, file, specs) {
-  const errors = [], warnings = []
-  if (!specs?.length || before === after) return { errors, warnings }
+  const errors = [], warnings = [], revisions = []
+  if (!specs?.length || before === after) return { errors, warnings, revisions }
   const prior = before ? sourceStructure(before, { file }) : null
   const current = sourceStructure(after, { file })
   const oldInfo = skillDescriptions(prior), newInfo = skillDescriptions(current)
@@ -32,26 +47,33 @@ export function checkSkillTexts(before, after, file, specs) {
     const matches = spec.skillId ? [spec.skillId] : names.get(spec.name)
     if (!matches?.some(changed)) continue
     const id = matches[0], old = oldInfo.get(id), next = newInfo.get(id)
-    const original = spec.textMode === 'keep' ? old?.literalValue : spec.desc
+    const previous = old?.literalValue ?? old?.poptipSource
+    const original = spec.textMode === 'keep' ? previous : spec.desc
+    const wasPoptip = spec.textMode === 'keep' ? !!old?.poptipSource : !!spec.poptip
+    const proposed = next?.literalValue ?? next?.poptipSource
     if (matches.length !== 1 || old === null || next === null || typeof original !== 'string' ||
-        (next && typeof next.literalValue !== 'string')) {
-      warnings.push({ message: '「' + spec.name + '」的局内文本无法唯一静态核对，请检查实际生效的翻译和动态描述，勿带入实现注释。' })
+        (next && typeof proposed !== 'string')) {
+      const report = wasPoptip ? errors : warnings
+      report.push({ message: '「' + spec.name + '」的局内文本无法唯一静态核对，请检查实际生效的翻译和动态描述，勿带入实现注释。' })
       continue
     }
-    if (next?.literalValue !== original) {
+    if (proposed !== original || !!next?.poptipSource !== wasPoptip) {
+      const editable = !!proposed?.trim() && (!old || typeof previous === 'string')
+      if (editable) revisions.push({ name: spec.name, id, original, previous, proposed, poptip: !!next.poptipSource })
       errors.push({ message: '「' + spec.name + '」的 ' + id + '_info 与' +
-        (spec.textMode === 'keep' ? '原有局内文本' : '表单指定的局内原文') +
-        '不一致。请逐字保留原文、标点、空格和换行，注释只供实现。' })
+        (spec.textMode === 'keep' ? '原有局内文本' : '任务约定的局内原文') +
+        '不一致。请逐字保留原文、标点、空格和换行，注释只供实现。' +
+        (editable ? '用户明确要求改文案时，保留 taskId，带 reviseSkillText=true 提交，工坊会请用户确认新旧文本。' : '') })
     }
   }
-  return { errors, warnings }
+  return { errors, warnings, revisions }
 }
 
 // These are literal declarations for comparison with the user's rules.
 // Dynamic conditions, modifiers and inherited defaults still require source review.
 const fields = new Set([
   'enable', 'position', 'selectCard', 'selectTarget', 'usable', 'round',
-  'forced', 'direct', 'frequent', 'limited', 'discard', 'lose', 'multitarget',
+  'forced', 'locked', 'direct', 'frequent', 'limited', 'discard', 'lose', 'multitarget',
   'notarget', 'toself', 'modTarget', 'targetFixed', 'complexCard', 'complexTarget',
 ])
 
@@ -70,6 +92,70 @@ function literal(code, prop) {
     if (!items.at(-1)) items.pop()
     if (items.length && items.length <= 6 && items.every(item => scalar.test(item))) return '[' + items.join(',') + ']'
   }
+}
+
+// 只核对有直接声明的技能。子技能可以有不同的发动方式，不继承主技能的文案。
+function* skillObjects(model) {
+  const objects = new Map()
+  for (const obj of model.objects.values()) objects.set(obj.close, obj)
+  for (const entry of model.tables) {
+    if (entry.kind !== 'skill' || entry.indirect || entry.valueType !== 'ObjectExpression') continue
+    const object = objects.get(entry.end)
+    if (!object) continue
+    yield { id: entry.id, entry, object }
+    for (const prop of object.properties) {
+      if (prop.name !== 'subSkill' || prop.valueType !== 'ObjectExpression') continue
+      for (const child of objects.get(prop.end)?.properties || []) {
+        const nested = objects.get(child.end)
+        if (child.valueType === 'ObjectExpression' && nested) {
+          yield { id: entry.id + '.' + child.name, entry: child, object: nested }
+        }
+      }
+    }
+  }
+}
+
+export function triggerWarnings(before, code, file) {
+  if (before === code || !code.includes('trigger') || !/locked|锁定技/.test(code)) return []
+  try {
+    return reviewTriggers(before, code, file)
+  } catch {
+    return [{ message: '未能静态核对触发技的发动方式，请按当前引擎核实是否允许取消发动。' }]
+  }
+}
+
+function reviewTriggers(before, code, file) {
+  const model = sourceStructure(code, { file })
+  const descriptions = skillDescriptions(model)
+  const previous = new Map()
+  if (before) {
+    for (const { id, entry } of skillObjects(sourceStructure(before, { file }))) {
+      previous.set(id, before.slice(entry.start, entry.end + 1))
+    }
+  }
+  const risks = []
+  for (const { id, entry, object } of skillObjects(model)) {
+    if (object.unknownKeys || previous.get(id) === code.slice(entry.start, entry.end + 1)) continue
+    const props = new Map(object.properties.map(p => [p.name, p]))
+    for (const name of object.methods || []) props.set(name, { valueType: 'FunctionExpression' })
+    if (props.size !== object.properties.length + (object.methods?.length || 0)) continue
+    if (props.get('trigger')?.valueType !== 'ObjectExpression' || !props.has('content')) continue
+    if (props.has('inherit') || props.has('cost') || props.has('enable')) continue
+    // 自行处理选择、静默触发或开关值运行时才确定的声明不推断默认询问。
+    if (['forced', 'direct', 'silent'].some(key => props.has(key) && literal(code, props.get(key)) !== 'false')) continue
+    const info = descriptions.get(id)
+    const desc = info?.literalValue ?? info?.poptipSource?.slice(1)
+    // 混合技能的锁定前缀可能只描述常驻效果，不据此要求另一段也自动发动。
+    const locked = props.get('locked')
+    if (locked) {
+      if (literal(code, locked) !== 'true') continue
+    } else if (props.has('mod') || !/^\s*锁定技(?:[，。；：、,.:;\s]|$)/u.test(desc || '')) continue
+    if (/(?:^|[，。；：,;:])\s*你可(?!能)/u.test(desc || '')) continue
+    risks.push(id.slice(0, 96))
+  }
+  if (!risks.length) return []
+  const names = risks.slice(0, 5).join('、') + (risks.length > 5 ? '等 ' + risks.length + ' 项' : '')
+  return [{ message: '请核对「' + names + '」的发动方式。仅有锁定属性仍可能询问是否发动。若约定必须发动，按当前引擎核对 forced: true 并修正，保留结算中的选择。允许放弃发动时保留原交互。' }]
 }
 
 function describe(code, objects, entry) {

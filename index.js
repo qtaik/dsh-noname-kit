@@ -19,9 +19,11 @@ import { referenceSnapshot, searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
+import { downloadProjectImages } from './src/project-download.js'
 import { readProject, simulateProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
 import { assertNoLinkPath, writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
+import { reviseSkillText } from './src/skill-text-revision.js'
 import { listMechanics } from './src/mechanics.js'
 import { readHistory, archiveTask, listExtensionHistories, recordBackup, deleteNote } from './src/history.js'
 import { copyImages } from './src/images.js'
@@ -228,6 +230,8 @@ export function apply(ctx, config) {
     },
   }))
 
+  const askSkillTextRevision = request => ctx.get?.('userQuestions')?.ask(request)
+
   // 工具在无名杀预设内注册，继续共享工坊的动态配置和任务状态。
   const registerDeveloperTools = (ctx) => {
   ctx.tools.register(defineTool({
@@ -283,7 +287,7 @@ export function apply(ctx, config) {
     description: 'Validate complete file content without writing. file defaults to extension.js (entry syntax and extension structure); other .js files use module syntax checks; .json files use JSON parsing. Pass the actual package-relative file path. noname_write_extension uses the same checks after assembling blocks/edits, so do not reconstruct a whole file or repeatedly validate individual skill fragments just for preflight.',
     parameters: {
       code: { type: 'string', required: true, description: 'Complete content of the file being checked, not an isolated skill property.' },
-      file: { type: 'string', description: 'Package-relative .js or .json path. Defaults to extension.js; e.g. skill.js, character/character.js or info.json.' },
+      file: { type: 'string', description: 'Path only, e.g. skill.js, character/character.js or info.json. Defaults to extension.js. Put file contents in code.' },
       style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
       kind: { type: 'string', enum: ['character', 'card', 'mechanic', 'mode'], description: 'Optional task category for structure hints. Use the actual package-relative file for each module.' },
       folder: { type: 'string', description: 'Target folder, for name-consistency check.' },
@@ -434,17 +438,18 @@ export function apply(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'noname_write_extension',
-    description: 'Assemble and validate a package-relative JavaScript file, then back up and write it, or return the assembled code in manual mode. Without a configured game directory, submit complete files in manual mode for a new extension. Entry files receive extension checks; other .js files receive module syntax checks. Submit only the target and its necessary, previously read dependencies using blocks or unique edits; unchanged regions are retained. Full-text overwrites of existing files require editScope and preserve bytes outside it. Before submitting, compare each confirmed rule with the actual conditions, including what must be excluded. Use returned ruleFacts as partial literal evidence only. Check dynamic branches and affected behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
+    description: 'Write one JavaScript file. For a new extension.js pass folder and code (the complete JavaScript). Omit file for this entry. For a module also set file to its package-relative path. Validate before writing and back up existing files. Manual mode returns the assembled source. Without a game directory use manual mode for new extensions. Entry files receive extension checks; other .js files receive module syntax checks. For existing files use indexed blocks or unique edits for unindexed regions. Change only the target and necessary, previously read dependencies. Full-text overwrites of existing files require editScope and preserve bytes outside it. Before submitting, compare each confirmed rule with the actual conditions, including what must be excluded. Use returned ruleFacts as partial literal evidence only. Check dynamic branches and affected behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
     parameters: {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
-      file: { type: 'string', description: 'Relative .js path inside the extension package for multi-file packs (e.g. character/character.js, card/card.js, mechanic/my_rule.js or mode/my_mode.js). Defaults to extension.js. Use indexed blocks directly. For unindexed entries use unique edits or the workshop indexing button.' },
-      code: { type: 'string', description: 'Complete content of the selected file. Required in full-text mode; omit in block mode.' },
+      code: { type: 'string', description: 'Full JavaScript source text. Required for a new file or full replacement. Omit for blocks, edits or deletes.' },
+      file: { type: 'string', description: 'Path only, e.g. "character/skill.js". Defaults to "extension.js". Never put source text here.' },
       style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
       kind: { type: 'string', enum: ['character', 'card', 'mechanic', 'mode'], description: 'Optional task category for structure hints. Use the actual package-relative file for each module.' },
       infoJson: { type: 'string', description: 'Companion info.json content, parsed before any source write. This does not enable arbitrary JSON file writes.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
       writeMode: { type: 'string', enum: ['auto', 'manual'], description: 'auto=write; manual=return code only. A matching unfinished task for this folder keeps its workshop-registered mode (user form choice); a missing or unrelated task does not override this parameter.' },
       taskId: { type: 'string', description: 'Pass the task ID on every file. A matching unfinished task for this folder supplies its write mode, generation-only policy, package layout and exact skill text for static translation checks. Keep implementation notes out of player-facing text. New split-package modules receive safe block markers on first write. Submit modules before extension.js. A missing or unrelated task never changes the requested folder or write mode.' },
+      reviseSkillText: { type: 'boolean', description: 'Only when the user explicitly asks to revise protected skill text. Keep taskId and use edits for the affected _info entries together, separate from logic or metadata changes. The workshop shows the old and new text for approval before delivery. Omit for initial work and ordinary fixes.' },
       blocks: { type: 'array', description: 'Block-assembly mode: submit complete new blocks for the IDs you change; everything else is kept from the old file by the tool.', items: { type: 'object', additionalProperties: false, properties: {
         id: { type: 'string', required: true, description: 'Bare ID without the kind prefix. For mode:cs_night pass kind=mode and id=cs_night.' },
         kind: { type: 'string', enum: ['skill', 'card', 'character', 'translate', 'mechanic', 'mode'], required: true, description: 'Block type.' },
@@ -474,6 +479,7 @@ export function apply(ctx, config) {
         code: { type: 'string'},
         ruleFacts: { type: 'array', items: { type: 'string' } },
         indexedBlocks: { type: 'integer' },
+        revisedSkillTexts: { type: 'integer' },
         infoWritten: { type: 'boolean' },
         infoError: { type: 'string'},
         draftId: { type: 'string' },
@@ -489,7 +495,13 @@ export function apply(ctx, config) {
         const writeContext = resolveWriteContext({ args, task, active })
         args = writeContext.args
         if (writeContext.error) return { ok: false, wrote: false, error: writeContext.error }
-        const result = await writeExtension(writeContext.generationOnly ? null : nonameDir, args)
+        const root = writeContext.generationOnly ? null : nonameDir
+        const result = args.reviseSkillText === true
+          ? await reviseSkillText({
+            home: dshHomeDir, root, task, args, exec, ask: askSkillTextRevision,
+            isCurrent: () => root === null || (active && nonameDir === root),
+          })
+          : await writeExtension(root, args)
         if (result.wrote && result.backup) {
           try { await recordBackup(nonameDir, args.folder, result.backup) }
           catch (error) { result.warnings = [...(result.warnings || []), { message: '代码已写入且备份文件已创建，但备份登记失败：' + error.message }] }
@@ -858,17 +870,19 @@ export function apply(ctx, config) {
           })
           return res.end(bytes)
         }
-        if (req.method === 'POST' && url.pathname === '/noname-kit-api/project/simulate') {
+        if (req.method === 'POST' && ['/noname-kit-api/project/simulate', '/noname-kit-api/project/download-images'].includes(url.pathname)) {
           if (!active) return json(503, { error: '请先配置游戏目录。' })
-          if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') return json(403, { error: '请从本机工作台启动模拟。' })
-          if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { error: '请选择有效的模拟选项。' })
+          if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') return json(403, { error: '请从本机工作台操作。' })
+          if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { error: '请使用有效的 JSON 数据。' })
           const body = await readBody()
           if (res.destroyed) return
           const closed = new AbortController()
           const cancel = () => closed.abort()
           res.once('close', cancel)
           try {
-            const project = await simulateProject(nonameDir, body.folder, body, closed.signal)
+            const project = url.pathname.endsWith('/download-images')
+              ? await downloadProjectImages(nonameDir, dshHomeDir, body, closed.signal)
+              : await simulateProject(nonameDir, body.folder, body, closed.signal, dshHomeDir)
             if (!res.destroyed) return json(200, project)
           } catch (error) {
             if (!res.destroyed) return json(400, { error: error.message })
@@ -890,7 +904,7 @@ export function apply(ctx, config) {
           if (!active) return json(503, { ok: false, error: '请先在工坊设置中配置游戏目录。' })
           const folder = url.searchParams.get('folder'), file = url.searchParams.get('file')
           try {
-            if (route === 'project') return json(200, await readProject(nonameDir, folder))
+            if (route === 'project') return json(200, await readProject(nonameDir, folder, dshHomeDir))
             if (route === 'project/character-source') {
               return json(200, await readHeroSource(nonameDir, folder, {
                 id: url.searchParams.get('id'), file, start: Number(url.searchParams.get('start')),
@@ -899,7 +913,7 @@ export function apply(ctx, config) {
             }
             if (route === 'project/source') return json(200, await readProjectSource(nonameDir, folder, file, url.searchParams.has('line') ? Number(url.searchParams.get('line')) : null))
             if (route === 'project/image') {
-              const { bytes, type } = await readProjectImage(nonameDir, folder, file)
+              const { bytes, type } = await readProjectImage(nonameDir, folder, file, dshHomeDir)
               res.writeHead(200, { ...headers, 'content-type': type, 'content-length': bytes.length })
               return res.end(bytes)
             }

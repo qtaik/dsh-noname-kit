@@ -63,6 +63,7 @@ export function renderExtensionWrite(_args, value) {
   }
   if (value.infoError) parts.push('元数据未完整交付：' + value.infoError + '。仅确认代码文件写入，不要报告全部成功。')
   if (value.indexedBlocks) parts.push('已为 ' + value.indexedBlocks + ' 个条目建立区块索引，后续编辑可按 file 和 block 读取。')
+  if (value.revisedSkillTexts) parts.push('用户已确认 ' + value.revisedSkillTexts + ' 条局内技能文本，任务已同步。后续按新版逐字保留。')
   if (value.infoWritten === true) parts.push('info.json 已写入。')
   if (Object.hasOwn(value, 'code')) parts.push(value.code)
   if (value.draftId) parts.push(`成品较长，当前为分页；用 noname_read_extension({folder:${JSON.stringify(_args.folder)},draftId:${JSON.stringify(value.draftId)},offset:${value.pagination?.nextOffset || 0}}) 继续，直到 pagination.complete=true。`)

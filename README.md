@@ -31,16 +31,16 @@ dsh plugin --profile web add dsh-noname-kit
 桌面版自带运行时。命令行请使用与 DSH 版本匹配的 Node.js 和 pnpm。DSH 0.3.0-rc.1 至 0.3.0-rc.4 支持 Node.js 24.22.3 起的 24.x，或 26.13.1 及以上版本。
 
 <details>
-<summary>从 1.x 升级到 2.2.0，仍提示「已是最新」怎么办？</summary>
+<summary>从 1.x 升级到 2.3.0，仍提示「已是最新」怎么办？</summary>
 
-在 DSH「插件」页打开 `dsh-noname-kit`，优先点击「更新到 2.2.0」。如果没有更新按钮或仍停在 1.x，请按下面对应的步骤手动更新。桌面版和 Web 版使用不同的插件配置。
+在 DSH「插件」页打开 `dsh-noname-kit`，优先点击「更新到 2.3.0」。如果没有更新按钮或仍停在 1.x，请按下面对应的步骤手动更新。桌面版和 Web 版使用不同的插件配置。
 
 **Windows 桌面版**
 
 完全退出 DSH，包括系统托盘中的程序。打开 `DeepSeek Harness.exe` 所在文件夹，在资源管理器地址栏输入 `powershell` 并回车，然后执行以下命令。
 
 ```powershell
-.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-noname-kit@2.2.0
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-noname-kit@2.3.0
 ```
 
 **Web 版**
@@ -48,10 +48,10 @@ dsh plugin --profile web add dsh-noname-kit
 停止 DSH Web 服务后，在终端执行以下命令。
 
 ```sh
-dsh plugin --profile web add dsh-noname-kit@2.2.0
+dsh plugin --profile web add dsh-noname-kit@2.3.0
 ```
 
-重新启动 DSH，打开工坊「设置 → 版本与一致性」，确认当前版本为 2.2.0。
+重新启动 DSH，打开工坊「设置 → 版本与一致性」，确认当前版本为 2.3.0。
 
 </details>
 
@@ -89,7 +89,9 @@ dsh plugin --profile web add dsh-noname-kit@2.2.0
 
 点击工作台后，按 `Ctrl+P` 搜索项目，`Ctrl+B` 展开或收起项目树，`Ctrl+J` 切换底部面板。阅读源码时，用 `Ctrl+F` 查找，`Ctrl+G` 跳转到行，`Alt+Z` 切换自动换行。右侧 AI 对话区沿用 DSH 的快捷键。若在 DSH 中改过键位，可在「工坊设置」里展开「工作台快捷键」查看实际组合。
 
-工作台默认只扫描源码。遇到加载时才生成的武将、技能或立绘路径，可以对信任的扩展使用[模拟加载](docs/usage.md#模拟加载)，对比单机与联机配置下的注册结果。无需启动游戏或安装联机助手。
+工作台先扫描源码，遇到动态生成的武将、技能或图片路径时，会在隔离环境中[自动补充未识别的内容](docs/usage.md#自动补充项目内容)。无需启动游戏或安装联机助手，也可以在工坊设置中关闭。
+
+武将立绘和卡图可以引用游戏本体、模式和其他已安装扩展的图片。网络图片需要手动下载，可保存在工坊缓存或扩展包中。
 
 在「万象归略」的图鉴中选中略曹植，右侧就会列出「七步」「斗酒」「才尽」和相关素材。
 

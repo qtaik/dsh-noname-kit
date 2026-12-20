@@ -119,6 +119,10 @@ function capture(name) {
   return tool
 }
 const writer = capture('noname_write_extension'), reader = capture('noname_read_extension'), images = capture('noname_copy_images')
+const params = Object.keys(writer.parameters)
+check(params.indexOf('code') >= 0 && params.indexOf('code') < params.indexOf('file') &&
+  !writer.parameters.file.required && !writer.parameters.code.required &&
+  writer.parameters.blocks.items.properties.code.required, 'writer presents source before the optional path while retaining block writes')
 const warningSchema = writer.output.schema.properties.warnings.items
 check(warningSchema.additionalProperties === false && ['message', 'code', 'cardId', 'file'].every(key => warningSchema.properties[key]?.type === 'string'), 'write output schema declares structured advisory metadata without losing legacy messages')
 const code = 'const complete_code = true;\r\n'.repeat(1000)

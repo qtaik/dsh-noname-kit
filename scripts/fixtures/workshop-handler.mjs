@@ -27,7 +27,7 @@ const script = new Script('(' + body + ')', { filename: entry.href, lineOffset: 
 
 export function workshopHandler(context) {
   return script.runInNewContext({
-    URL, Buffer, Date, console, readFileSync, createHash, iconResource: undefined,
+    URL, Buffer, Date, console, readFileSync, createHash, iconResource: undefined, dshHomeDir: undefined,
     entryMeta: Object.freeze({ url: entry.href }), ...context,
   })
 }

@@ -14,6 +14,57 @@ const moduleCode = 'export const skills = { cs_a: { value: 1 } };\r\n'
 const entryCode = `game.import('extension', function () { return { name: '${folder}', content: function () {}, package: { skill: { skill: {}, translate: {} } } }; });`
 const entryOptions = { code: entryCode, folder, style: 'classic' }
 
+const triggered = 'trigger: { player: "phaseBegin" }, content() { player.draw() }'
+const suspect = entryCode.replace('skill: {}, translate: {}', `skill: { sample: { locked: true, ${triggered} } }, translate: {}`)
+const asks = result => result.warnings.filter(w => w.message.includes('询问是否发动')).map(w => w.message)
+await test('manual draft and preflight flag a locked trigger without rewriting its effect', async () => {
+  const preflight = validateFileCode({ code: suspect })
+  const draft = await writeExtension(null, { folder, code: suspect, writeMode: 'manual' })
+  assert.ok(preflight.ok && draft.ok && !draft.wrote)
+  assert.equal(draft.code, suspect)
+  assert.deepEqual(asks(preflight), asks(draft))
+  assert.match(asks(draft)[0], /sample.*forced: true/)
+  assert.ok(draft.ruleFacts.some(line => line.includes('locked=true')))
+  assert.deepEqual(asks(validateFileCode({ code: suspect.replace('locked: true', 'forced: true') })), [])
+})
+await test('an explicit locked description can identify an omitted flag without matching unrelated prose', () => {
+  const code = `export const skills = { a: { ${triggered} }, b: { ${triggered} }, c: { ${triggered} } }
+    export const translate = { a_info: "锁定技，准备阶段摸牌。", b_info: "可获得一个锁定技。", c_info: "非锁定技。" }`
+  assert.match(asks(validateFileCode({ code, file: 'skill.js' }))[0], /「a」/)
+})
+await test('optional, passive, custom and unresolved trigger paths are not forced', () => {
+  const code = `export default {
+    optional: { frequent: true, ${triggered} }, passive: { locked:true, mod: { maxHandcard() {} } },
+    active: { locked:true, enable:"phaseUse", content(){} }, mandatory: { forced: true, locked:true, ${triggered} },
+    custom: { locked:true, async cost() {}, ${triggered} }, silent: { locked:true, silent:true, ${triggered} },
+    direct: { locked:true, direct:true, ${triggered} }, inherited: { locked:true, inherit:"parent", ${triggered} },
+    spread: { ...other, locked:true, ${triggered} }, computed: { [key]: true, locked:true, ${triggered} },
+    dynamic: { forced: resolveFlag(), locked:true, ${triggered} }, duplicate: { locked:true, locked:false, ${triggered} }
+  }`
+  const result = validateFileCode({ file: 'skill.js', code })
+  assert.ok(result.ok)
+  assert.deepEqual(asks(result), [])
+})
+await test('a locked modifier or an expressly optional trigger does not imply a mandatory activation', () => {
+  const code = `export const skills = {
+    passive: { mod: { maxHandcard() {} }, frequent: true, ${triggered} },
+    optional: { locked:true, ${triggered} },
+    mixed: { locked:true, ${triggered} }
+  }
+  export const translate = {
+    passive_info: "锁定技，你的手牌上限加一。回合开始时，你摸一张牌。",
+    optional_info: "锁定技，回合开始时，你可摸一张牌。",
+    mixed_info: "锁定技，回合开始时，你摸一张牌，然后你可以弃一张牌。"
+  }`
+  assert.match(asks(validateFileCode({ file:'skill.js', code }))[0], /「mixed」/)
+})
+await test('a subskill is reviewed independently of its parent and siblings', () => {
+  const code = `export const skills = { outer: { locked:true, subSkill: {
+    normal: { ${triggered} }, inner: { locked:true, ${triggered} }
+  } } }`
+  assert.match(asks(validateFileCode({ file: 'skill.js', code }))[0], /「outer.inner」/)
+})
+
 await test('default path keeps full entry validation', () => {
   assert.equal(validateFileCode(entryOptions).ok, true)
   assert.equal(validateFileCode({ code: moduleCode }).ok, false)
@@ -65,6 +116,18 @@ assert.ok(resolve(game).startsWith(tempBase + sep))
 const packagePath = join(game, 'extension', folder)
 try {
   await mkdir(join(game, 'extension'))
+  await test('misplaced source is rejected without echoing it or assuming the entry path', async () => {
+    for (const file of [entryCode, moduleCode, 'export const sample = "long_source_marker";'.repeat(500)]) {
+      const helpful = message => message.length < 180 && message.includes('file') && message.includes('code') &&
+        message.includes('extension.js') && !message.includes(file) && !message.includes('long_source_marker')
+      const check = validateFileCode({ file, code: entryCode })
+      assert.equal(check.ok, false)
+      assert.ok(helpful(check.errors[0].message))
+      await assert.rejects(writeExtension(game, { folder, file, infoJson: '{}' }), error => helpful(error.message))
+      await assert.rejects(writeExtension(null, { folder, file, code: entryCode, writeMode: 'manual' }), error => helpful(error.message))
+    }
+    assert.equal(existsSync(packagePath), false)
+  })
   await test('invalid new entry creates no package directory', async () => {
     const result = await writeExtension(game, { folder, code: moduleCode })
     assert.equal(result.wrote, false); assert.equal(existsSync(packagePath), false)
@@ -107,6 +170,11 @@ try {
     assert.deepEqual(await readFile(join(packagePath, 'info.json')), beforeInfo)
     assert.equal(existsSync(join(packagePath, 'backup')), false)
   })
+  await test('an invalid file argument cannot redirect edits to the default entry', async () => {
+    await assert.rejects(writeExtension(game, { folder, file: moduleCode, edits: edit }), /file.*code/)
+    assert.deepEqual(await readFile(join(packagePath, 'extension.js')), beforeEntry)
+    assert.equal(existsSync(join(packagePath, 'backup')), false)
+  })
   await test('manual existing edit leaves source and metadata untouched', async () => {
     const result = await writeExtension(game, { folder, edits: edit, writeMode: 'manual', infoJson: '{"name":"manual"}' })
     assert.equal(result.ok, true); assert.equal(result.wrote, false); assert.match(result.code, /return 1/)
@@ -121,6 +189,20 @@ try {
     assert.deepEqual(await readFile(join(packagePath, 'modules/skill.js')), Buffer.from(moduleCode))
     assert.deepEqual(await readFile(join(packagePath, 'info.json')), beforeInfo)
     assert.equal((await readdir(packagePath)).some(name => name.includes('.nnk-tmp-')), false)
+  })
+  await test('assembled skill edits identify a new prompt risk without flagging an unchanged skill', async () => {
+    const file = 'modules/skills.js'
+    const code = `export default { prior: { locked: true, ${triggered} }, current: { locked: true, forced: true, ${triggered} } }`
+    const initial = await writeExtension(game, { folder, file, code })
+    assert.ok(initial.wrote)
+    assert.match(asks(initial)[0], /「prior」/)
+    const changed = await writeExtension(game, { folder, file, edits: [{find:'forced: true', replace:'forced: false'}] })
+    assert.ok(changed.wrote)
+    assert.match(asks(changed)[0], /「current」/)
+    const corrected = await writeExtension(game, { folder, file, edits: [{find:'forced: false', replace:'forced: true'}] })
+    assert.ok(corrected.wrote)
+    assert.deepEqual(asks(corrected), [])
+    assert.equal(await readFile(join(packagePath, file), 'utf8'), code)
   })
   console.log(`全部通过:${passed} 项`)
 } finally { await rm(game, { recursive: true, force: true }) }
