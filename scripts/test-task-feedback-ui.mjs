@@ -158,7 +158,7 @@ try {
     '二、弃置一张与展示牌颜色不同的手牌，令该角色本回合不能使用或打出展示牌。',
     '若该角色没有手牌，则本次选择取消，不消耗发动次数。',
   ].join('\n')
-  await createTask(home, { id: uiId, folder: '当前包', image: 'test.png', skills: [
+  await createTask(home, { id: uiId, folder: '当前包', title: '测试武将', image: 'test.png', skills: [
     { name: '其他已确认', textMode: 'exact', desc: '不能随其他技能反馈的原文', implementationNote: '仅属于其他技能' },
     { name: '问题技能', desc: description, textMode: 'exact', implementationNote: '只在有手牌时开放选人' },
     { name: '另一个已确认', desc: '旧版任务说明' },
@@ -409,6 +409,7 @@ try {
   const latest = outputText(prompts.at(-1).content)
   check(latest.includes(JSON.stringify(newDescription)) && !latest.includes(JSON.stringify(description))
     && latest.includes('reviseSkillText=true'), '即使从旧列表提交反馈，也只把最新确认的原文发给 AI')
+  check(latest.includes('测试武将') && latest.includes('edited_skill') && latest.includes('poptip'), '改稿后的反馈带上武将和已绑定的技能 ID，提醒保留提示引用')
   console.log('全部通过:' + passed + ' 项')
 } finally {
   await rm(home, { recursive: true, force: true })

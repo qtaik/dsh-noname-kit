@@ -1,4 +1,4 @@
-import { sourceStructure } from './module-parser.js'
+import { savedPoptips, sourceStructure } from './module-parser.js'
 
 function skillDescriptions(model) {
   const byId = new Map()
@@ -11,10 +11,32 @@ function skillDescriptions(model) {
   return byId
 }
 
+// 有些模块只导出普通对象，须沿入口的导入关系才能认出翻译表。
+// 只比较单文件未识别的 _info 属性，其他代码的改动不触发二次解析。
+function unclassifiedInfo(model, code) {
+  const known = new Set(model?.tables.filter(t => t.kind === 'translate').map(t => t.start))
+  const values = []
+  for (const obj of model?.objects.values() || []) {
+    for (const prop of obj.properties) {
+      if (prop.name.endsWith('_info') && !known.has(prop.start)) values.push(code.slice(prop.start, prop.end + 1))
+    }
+  }
+  return JSON.stringify(values)
+}
+
+function localSource(code, file, graph) {
+  if (code == null) return null
+  const local = sourceStructure(code, { file, textReview: true })
+  if (!graph) return local
+  const starts = new Set(local.tables.filter(row => row.kind === 'translate').map(row => row.start))
+  const imported = graph.tables.filter(row => row.file === file && row.kind === 'translate' && !starts.has(row.start))
+  return { ...local, tables: local.tables.concat(imported) }
+}
+
 // 确认框只展示目标翻译，因此存量文件其余部分必须逐段保持原样。
-export function onlySkillTextChanges(before, after, file, changes) {
-  const oldInfo = skillDescriptions(sourceStructure(before, { file }))
-  const newInfo = skillDescriptions(sourceStructure(after, { file }))
+export function onlySkillTextChanges(before, after, file, changes, { owners, candidate } = {}) {
+  const oldInfo = skillDescriptions(localSource(before, file, owners))
+  const newInfo = skillDescriptions(localSource(after, file, candidate))
   const pairs = changes.map(({ id }) => [oldInfo.get(id), newInfo.get(id)])
   if (pairs.some(([old, next]) => !old || !next)) return false
   let a = 0, b = 0
@@ -26,47 +48,127 @@ export function onlySkillTextChanges(before, after, file, changes) {
   return before.slice(a) === after.slice(b)
 }
 
-// 只检查本次组装改到的翻译。已有技能按内部 ID 对应，新技能只认唯一的显示名。
-export function checkSkillTexts(before, after, file, specs) {
+// 已有条目按内部 ID 定位。未绑定技能 ID 的任务还需核对武将或卡牌实际持有的技能。
+function ownerSkills(model, owner) {
+  if (!model || !owner) return
+  const rows = model.tables.filter(row => row.kind === owner.kind && (owner.id
+    ? row.id === owner.id
+    : model.displayNames.get(row.id)?.normalize('NFKC').trim() === owner.title.normalize('NFKC').trim()))
+  if (rows.length === 1 && !rows[0].skillsDynamic) return rows[0].skillIds
+}
+
+// 同一引用可以出现多次，换引号、重排或改用拼接不应被误判为删引用。
+function removedPoptips(old, next) {
+  const remaining = new Map(), removed = []
+  for (const { key } of next || []) remaining.set(key, (remaining.get(key) || 0) + 1)
+  for (const { key, label } of old || []) {
+    if (remaining.get(key)) remaining.set(key, remaining.get(key) - 1)
+    else removed.push(label)
+  }
+  return removed
+}
+
+export function checkSkillTexts(before, after, file, specs, { owners, candidate, localOnly = false, approved = false, preview = false } = {}) {
   const errors = [], warnings = [], revisions = []
   if (!specs?.length || before === after) return { errors, warnings, revisions }
-  const prior = before ? sourceStructure(before, { file }) : null
-  const current = sourceStructure(after, { file })
-  const oldInfo = skillDescriptions(prior), newInfo = skillDescriptions(current)
-  const ids = new Set([...oldInfo.keys(), ...newInfo.keys()])
-  const names = new Map()
-  for (const id of ids) {
-    const label = current.displayNames.get(id) ?? prior?.displayNames.get(id)
-    if (!label) continue
-    const key = label.normalize('NFKC').trim()
-    if (!names.has(key)) names.set(key, [])
-    names.get(key).push(id)
+  const prior = localSource(before, file, owners)
+  const current = localSource(after, file, candidate)
+  if (!owners && !localOnly && unclassifiedInfo(prior, before) !== unclassifiedInfo(current, after)) {
+    return { errors, warnings, revisions, needsOwners: true, needsTables: true }
   }
-  const changed = id => oldInfo.get(id)?.text !== newInfo.get(id)?.text || oldInfo.get(id) === null || newInfo.get(id) === null
+  const oldInfo = skillDescriptions(prior), newInfo = skillDescriptions(current)
+  const changed = id => {
+    const old = oldInfo.get(id), next = newInfo.get(id)
+    if (old !== null && next !== null) return old?.text !== next?.text
+    const rows = model => model?.tables.filter(t => t.kind === 'translate' && t.id === id + '_info').map(t => t.text)
+    return JSON.stringify(rows(prior)) !== JSON.stringify(rows(current))
+  }
+  const localIds = new Set([...oldInfo.keys(), ...newInfo.keys()])
+  const edits = new Set([...localIds].filter(changed))
+  if (!edits.size) return { errors, warnings, revisions }
+
+  const normalize = name => name?.normalize('NFKC').trim().slice(0, 60)
+  const packageInfo = skillDescriptions(owners)
+  const names = new Map()
+  // 名称、描述和归属可能分属三个文件。旧名和新名都参与匹配，防止改名跳过原任务。
+  for (const id of new Set([...localIds, ...packageInfo.keys()])) {
+    for (const model of [owners, candidate, prior, current]) {
+      const key = normalize(model?.displayNames.get(id))
+      if (!key) continue
+      if (!names.has(key)) names.set(key, new Set())
+      names.get(key).add(id)
+    }
+  }
+  const selected = new Set(specs.map(spec => spec.skillId).filter(Boolean))
+  const needsOwners = !owners && !approved && [...edits].some(id =>
+    preview || selected.has(id) || !current.displayNames.get(id) || specs.some(spec => names.get(spec.name)?.has(id)))
   for (const spec of specs) {
-    const matches = spec.skillId ? [spec.skillId] : names.get(spec.name)
-    if (!matches?.some(changed)) continue
-    const id = matches[0], old = oldInfo.get(id), next = newInfo.get(id)
-    const previous = old?.literalValue ?? old?.poptipSource
-    const original = spec.textMode === 'keep' ? previous : spec.desc
-    const wasPoptip = spec.textMode === 'keep' ? !!old?.poptipSource : !!spec.poptip
-    const proposed = next?.literalValue ?? next?.poptipSource
-    if (matches.length !== 1 || old === null || next === null || typeof original !== 'string' ||
-        (next && typeof proposed !== 'string')) {
-      const report = wasPoptip ? errors : warnings
-      report.push({ message: '「' + spec.name + '」的局内文本无法唯一静态核对，请检查实际生效的翻译和动态描述，勿带入实现注释。' })
+    const matches = spec.skillId ? [spec.skillId] : [...(names.get(spec.name) || [])]
+    if (spec.skillId) {
+      const other = [spec.name, ...[owners, candidate, prior, current].map(model => normalize(model?.displayNames.get(spec.skillId)))]
+        .some(label => [...(names.get(label) || [])].some(id => edits.has(id) && oldInfo.has(id) && !selected.has(id)))
+      if (other) {
+        errors.push({ message: '「' + spec.name + '」已绑定 ' + spec.skillId + '，请保留未选中的同名技能原文。' })
+        continue
+      }
+    }
+    const touched = matches.filter(id => edits.has(id))
+    if (!touched.length) continue
+    const draft = spec.textMode === 'draft'
+    let confirmId = false
+    const id = touched[0], old = oldInfo.get(id), next = newInfo.get(id)
+    if (!spec.skillId) {
+      const skills = ownerSkills(owners || prior || current, spec.owner)
+      const owned = skills && matches.filter(key => skills.includes(key))
+      if (touched.length > 1 || (old && owned && !owned.includes(id))) {
+        const report = prior || spec.poptip ? errors : warnings
+        report.push({ message: '「' + spec.name + '」无法唯一静态核对本次改动。请按任务所属武将或卡牌的技能 ID，只提交对应的一条 _info，保留其他同名技能。' })
+        continue
+      }
+      confirmId = !!old && matches.length > 1 && owned?.length !== 1
+    }
+    const existing = packageInfo.get(id)
+    if (existing === null || (existing && existing.file !== file)) {
+      errors.push({ message: id + '_info 在扩展包内有多个定义位置，请先核对实际使用的文件。' })
       continue
     }
-    if (proposed !== original || !!next?.poptipSource !== wasPoptip) {
+    // 拟稿可自由改字，已有引用或无法静态识别的表达式仍需核对。
+    if (draft && !preview && !confirmId && (old === undefined || typeof old?.literalValue === 'string')) continue
+    const previous = old?.literalValue ?? old?.poptipSource
+    const useSource = spec.textMode === 'keep' || draft
+    const original = useSource ? previous : spec.desc
+    const wasPoptip = useSource ? !!old?.poptipSource : !!spec.poptip
+    const proposed = next?.literalValue ?? next?.poptipSource
+    if (old === null || next === null || typeof original !== 'string' ||
+        (old && typeof previous !== 'string') || (next && typeof proposed !== 'string')) {
+      const report = wasPoptip || old !== undefined ? errors : warnings
+      report.push({ message: '「' + spec.name + '」的局内文本无法唯一静态核对，请检查 ' + id + '_info 的重复定义或动态表达式。保留原有提示引用，勿用表单纯文本覆盖。' })
+      continue
+    }
+    const removed = removedPoptips(old?.poptipRefs, next?.poptipRefs)
+    // 手动模式下文件可能尚未更新，任务上次确认的链接也要保护。
+    if (spec.poptip && spec.desc !== old?.poptipSource) {
+      for (const label of removedPoptips(savedPoptips(spec.desc), next?.poptipRefs)) {
+        if (!removed.includes(label)) removed.push(label)
+      }
+    }
+    const losesLinks = removed.length > 0 && !approved
+    if (draft && !preview && !losesLinks && !confirmId) continue
+    if (proposed !== original || !!next?.poptipSource !== wasPoptip || losesLinks || confirmId) {
       const editable = !!proposed?.trim() && (!old || typeof previous === 'string')
-      if (editable) revisions.push({ name: spec.name, id, original, previous, proposed, poptip: !!next.poptipSource })
-      errors.push({ message: '「' + spec.name + '」的 ' + id + '_info 与' +
-        (spec.textMode === 'keep' ? '原有局内文本' : '任务约定的局内原文') +
-        '不一致。请逐字保留原文、标点、空格和换行，注释只供实现。' +
-        (editable ? '用户明确要求改文案时，保留 taskId，带 reviseSkillText=true 提交，工坊会请用户确认新旧文本。' : '') })
+      if (editable) revisions.push({
+        name: spec.name, id, original, wasPoptip, previous, previousPoptip: !!old?.poptipSource,
+        proposed, poptip: !!next.poptipSource, removed, confirmId,
+      })
+      const reason = losesLinks ? '与已有 poptip 引用不一致。请在原表达式上修改文字，保留每处引用。'
+        : confirmId ? '有同名技能，须由用户核对目标 ID。'
+        : '与' + (useSource ? '原有局内文本' : '任务约定的局内原文') + '不一致。请逐字保留原文、标点、空格和换行，注释只供实现。'
+      const request = losesLinks ? '移除或替换引用' : '改文案'
+      errors.push({ message: '「' + spec.name + '」的 ' + id + '_info ' + reason +
+        (editable ? '用户明确要求' + request + '时，保留 taskId，带 reviseSkillText=true 提交，工坊会请用户确认新旧文本。' : '') })
     }
   }
-  return { errors, warnings, revisions }
+  return { errors, warnings, revisions, needsOwners }
 }
 
 // These are literal declarations for comparison with the user's rules.

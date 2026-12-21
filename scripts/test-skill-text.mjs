@@ -4,11 +4,11 @@ import { mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import paths from './fixtures/test-paths.cjs'
-import { createTask, getTask, skillFeedback } from '../src/tasks.js'
+import { createTask, getTask, markSkillsWritten, skillFeedback } from '../src/tasks.js'
 import { reviseSkillText } from '../src/skill-text-revision.js'
 import { renderExtensionWrite } from '../src/tool-output.js'
 import { resolveWriteContext } from '../src/write-context.js'
-import { writeExtension } from '../src/write.js'
+import { listEntrySkills, writeExtension } from '../src/write.js'
 import { migrateCode } from '../src/blocks.js'
 
 const home = await mkdtemp(paths.tempPrefix('skill-text-'))
@@ -96,11 +96,10 @@ test('已有包按翻译区块修改时检查组装后的文本，未选技能�
   assert.equal(await readFile(target, 'utf8'), base)
 })
 
-test('旧任务、同名其他包、已完成任务和拟稿都不误锁', async () => {
+test('旧任务、同名其他包、已完成任务都不误锁', async () => {
   const previous = await register('旧任务', { name: '借锋', desc: '麻烦帮忙设计一下' })
-  const draft = await register('待拟', { ...row, desc: '', textMode: 'draft' })
   const current = await register('新原文', row)
-  for (const options of [context(previous), context(draft), context(current, { folder: '其他包' }),
+  for (const options of [context(previous), context(current, { folder: '其他包' }),
     context({ ...current, status: 'done' }), context(current, { taskId: undefined })]) {
     assert.equal(options.skillTexts, undefined)
     assert.equal((await writeExtension(null, { ...options, writeMode: 'manual', code: translations('拟好的文本') })).ok, true)
@@ -137,8 +136,8 @@ async function fixture(id, specs = [row], overrides = {}) {
   const dir = join(game, 'extension', folder, 'character')
   await mkdir(dir, { recursive: true })
   const target = join(dir, 'translate.js')
-  await writeFile(target, translations(original))
-  const { generationOnly = false, ...settings } = overrides
+  const { generationOnly = false, seedTranslations = true, ...settings } = overrides
+  if (seedTranslations) await writeFile(target, translations(original))
   const created = await createTask(home, { id, folder, type: 'character', skills: specs, writeMode: 'auto', ...settings }, { generationOnly })
   assert.ok(created.ok, created.error)
   const task = created.task
@@ -166,6 +165,282 @@ async function fixture(id, specs = [row], overrides = {}) {
   return { send, current, read, questions, backups, game, target, controller, host, answer(fn) { respond = fn } }
 }
 const replaceText = (from, to) => ({ find: JSON.stringify(from), replace: JSON.stringify(to) })
+
+// 两个角色共用一个技能显示名，任务由新建表单登记，尚未绑定技能 ID。
+const linkedText = '`限定技，你获得${get.poptip("cs_extra")}。`'
+const updatedText = linkedText.replace('你获得', '你回复1点体力，然后获得')
+const plain = '限定技，你获得【其他】。'
+const homonym = { name: '共鸣', textMode: 'exact', desc: plain, implementationNote: '仅检查本局牌堆。' }
+const twins = 'export default { first:"甲将", second:"乙将", a:"共鸣", a_info:"其他描述。", b:"共鸣", b_info:' + linkedText + ' };'
+const owners = 'export default { first:["male","wei",3,["a"]], second:{ sex:"female", group:"shu", hp:4, skills:["b"] } };'
+const changeLinked = [{ find: linkedText, replace: updatedText }]
+const stripLinked = [{ find: linkedText, replace: JSON.stringify(plain) }]
+const chooseLast = q => ({ answers: [{ id: q.id, selected: [q.options.at(-1).label] }] })
+async function sameName(id, settings = { title: '乙将' }, spec = homonym) {
+  const f = await fixture(id, [spec], settings)
+  const dir = join(f.game, 'extension', folder, 'character')
+  const characters = join(dir, 'character.js'), logic = join(dir, 'skill.js')
+  await writeFile(characters, owners)
+  await writeFile(logic, 'export default { a:{}, b:{ limited:true } };')
+  await writeFile(f.target, twins)
+  return { ...f, characters, logic }
+}
+
+test('分文件的同名技能按任务武将核对，确认后只改对应描述并绑定内部 ID', async () => {
+  const otherTask = await register('同名-27', { ...homonym, skillId: 'a' }, { title: '甲将' })
+  const f = await sameName('同名-28')
+  const originalLogic = await readFile(f.logic, 'utf8')
+  const wrong = [replaceText('其他描述。', '错误一方。')]
+  assert.equal((await f.send(wrong)).ok, false)
+  assert.equal((await f.send([...changeLinked, ...wrong])).ok, false)
+  assert.equal((await f.send(stripLinked, { reviseSkillText: false })).ok, false)
+  assert.equal(f.questions.length, 0)
+  assert.equal(f.backups.length, 0)
+  assert.equal(await f.read(), twins)
+  const response = await f.send(changeLinked)
+  assert.ok(response.wrote, JSON.stringify(response))
+  assert.equal(f.questions.length, 1)
+  assert.ok(f.questions[0].detail.includes('b_info') && f.questions[0].detail.includes('乙将'))
+  assert.ok(!f.questions[0].detail.includes(homonym.implementationNote))
+  assert.equal(await f.read(), twins.replace(linkedText, updatedText))
+  assert.equal(await readFile(f.characters, 'utf8'), owners)
+  assert.equal(await readFile(f.logic, 'utf8'), originalLogic)
+  assert.equal(await readFile(join(f.game, f.backups[0]), 'utf8'), twins)
+  const skill = (await f.current()).skills[0]
+  assert.equal(skill.skillId, 'b')
+  assert.equal(skill.poptip, true)
+  assert.equal(skill.desc, updatedText)
+  assert.deepEqual(await getTask(home, '同名-27'), otherTask)
+  assert.equal((await f.send(wrong)).ok, false)
+  assert.ok((await f.send([{ find: updatedText, replace: updatedText.replace('回复1', '回复2') }])).wrote)
+})
+
+test('跨文件同名不能认领别人的技能，名称与描述分开时仍能改稿并保护引用', async () => {
+  const f = await sameName('分表同名')
+  const dir = join(f.game, 'extension', folder, 'other')
+  await mkdir(dir)
+  const other = join(dir, 'translate.js')
+  await writeFile(other, 'export default { second:"乙将", b:"共鸣", b_info:"文字" }')
+  const first = 'export default { first:"甲将", a:"共鸣", a_info:"其他描述。" }'
+  await writeFile(f.target, first)
+  const wrong = [replaceText('其他描述。', '不能改成这句。')]
+  assert.equal((await f.send(wrong)).ok, false)
+  assert.equal((await f.send(wrong, { reviseSkillText: false })).ok, false)
+  assert.equal(await f.read(), first)
+  assert.equal((await f.current()).skills[0].skillId, undefined)
+  const info = 'export default { b_info:' + linkedText + ' }'
+  await writeFile(f.target, info)
+  assert.equal((await f.send(changeLinked)).ok, false, '同一 ID 在两个文件有定义')
+  await writeFile(other, 'export default { second:"乙将", b:"共鸣" }')
+  assert.equal((await f.send(stripLinked, { reviseSkillText: false })).ok, false)
+  assert.equal(f.questions.length, 0)
+  assert.equal(f.backups.length, 0)
+  assert.ok((await f.send(changeLinked)).wrote)
+  assert.equal(await f.read(), info.replace(linkedText, updatedText))
+  assert.equal((await f.current()).skills[0].skillId, 'b')
+  assert.equal(f.questions.length, 1)
+})
+
+test('入口导入普通名称的翻译模块时，沿真实导入关系核对改稿范围', async () => {
+  const f = await fixture('导入翻译表', [homonym], { seedTranslations: false })
+  const dir = join(f.game, 'extension', folder)
+  const entry = join(dir, 'extension.js')
+  const data = join(dir, 'data.js')
+  const source = 'export default { b:"共鸣", b_info:' + linkedText + ' };'
+  await writeFile(data, source)
+  const registration = 'import words from "./data.js"; export default {name:"文案验证",package:{skill:{skill:{b:{}},translate:words}}}'
+  await writeFile(entry, registration)
+  const options = { file: 'data.js' }
+  assert.equal((await f.send(stripLinked, { ...options, reviseSkillText: false })).ok, false)
+  assert.equal((await f.send([...changeLinked, replaceText('共鸣', '偷改名称')], options)).ok, false)
+  assert.equal(f.questions.length, 0)
+  assert.equal(await readFile(data, 'utf8'), source)
+  assert.ok((await f.send(changeLinked, options)).wrote)
+  assert.equal((await f.current()).skills[0].skillId, 'b')
+  assert.equal(await readFile(data, 'utf8'), source.replace(linkedText, updatedText))
+  assert.equal(await readFile(entry, 'utf8'), registration)
+})
+
+test('老式入口直接赋值的描述只能改右侧，技能内部和同名局部变量不参与认领', async () => {
+  const f = await fixture('初始赋值', [homonym], { seedTranslations: false })
+  const entry = join(f.game, 'extension', folder, 'extension.js')
+  const source = 'game.import("extension",function(lib,game){return {name:"文案验证",content(){lib.translate.b="共鸣";' +
+    'lib.translate["b_info"]=' + linkedText + ';},precontent(){const lib={translate:{}};lib.translate.b_info="局部变量";},' +
+    'package:{skill:{skill:{b:{content(){lib.translate.b_info="技能生效时";}}},translate:{}}}}})'
+  await writeFile(entry, source)
+  const options = { file: 'extension.js' }
+  assert.equal((await f.send(stripLinked, { ...options, reviseSkillText: false })).ok, false)
+  assert.equal((await f.send([...changeLinked, replaceText('技能生效时', '改逻辑')], options)).ok, false)
+  assert.equal(f.questions.length, 0)
+  assert.equal(await readFile(entry, 'utf8'), source)
+  assert.ok((await f.send(changeLinked, options)).wrote)
+  assert.equal((await f.current()).skills[0].skillId, 'b')
+  assert.equal(await readFile(entry, 'utf8'), source.replace(linkedText, updatedText))
+})
+
+test('绑定后普通写入也不能覆盖同名的另一条描述，拟稿不能抹掉动态引用', async () => {
+  const f = await sameName('同名未选中', {}, { ...homonym, skillId: 'b' })
+  const source = twins.replace('"其他描述。"', linkedText)
+  await writeFile(f.target, source)
+  const wrong = [{ find: 'a_info:' + linkedText, replace: 'a_info:"被删了"' }]
+  assert.equal((await f.send(wrong, { reviseSkillText: false })).ok, false)
+  assert.equal(await f.read(), source)
+  const g = await sameName('动态引用拟稿', { title: '乙将' }, { ...homonym, desc: '', textMode: 'draft' })
+  const dynamic = linkedText.replace('"cs_extra"', 'variable')
+  await writeFile(g.target, twins.replace(linkedText, dynamic))
+  assert.equal((await g.send([{ find: dynamic, replace: JSON.stringify(plain) }], { reviseSkillText: false })).ok, false)
+  assert.equal(await g.read(), twins.replace(linkedText, dynamic))
+})
+
+test('一个武将同时选择同名技能时，修改、提交进度和反馈按不同节点处理', async () => {
+  const taskId = '同将同名'
+  const f = await fixture(taskId, ['a', 'b'].map(skillId => ({ ...homonym, skillId })), { target: { kind: 'character', id: 'second' } })
+  await writeFile(f.target, twins)
+  const dir = join(f.game, 'extension', folder, 'character')
+  await writeFile(join(dir, 'character.js'), owners.replace('skills:["b"]', 'skills:["a","b"]'))
+  const names = (await f.current()).skills.map(s => s.name)
+  assert.deepEqual(names, ['共鸣 (a)', '共鸣 (b)'])
+  assert.ok((await f.send(changeLinked)).wrote)
+  assert.equal(await f.read(), twins.replace(linkedText, updatedText))
+  assert.ok((await markSkillsWritten(home, { taskId, skills: names })).ok)
+  assert.ok((await skillFeedback(home, { taskId, skill: names[1], issue: '修改第二项' })).ok)
+  const [a, b] = (await f.current()).skills
+  assert.equal(a.desc, plain)
+  assert.equal(b.desc, updatedText)
+  assert.equal(a.feedbacks.length, 0)
+  assert.equal(b.feedbacks.length, 1)
+})
+
+test('武将和卡牌共用内部 ID 时按类型分别列技能，旧调用不猜选', async () => {
+  const f = await sameName('条目重名')
+  const dir = join(f.game, 'extension', folder, 'card')
+  await mkdir(dir)
+  await writeFile(join(dir, 'card.js'), 'export default { second: {type:"trick", skills:["x","x"]} }')
+  const list = kind => listEntrySkills(f.game, folder, 'second', kind)
+  assert.deepEqual((await list('character')).skills.map(s => s.id), ['b'])
+  assert.deepEqual((await list('card')).skills.map(s => s.id), ['x'])
+  assert.equal((await list()).ok, false)
+  assert.equal((await list('skill')).ok, false)
+})
+
+test('同名改稿确认期间若其他文件交换了技能归属则撤销写入', async () => {
+  const f = await sameName('改稿时交换', { target: { kind: 'character', id: 'second' } })
+  f.answer(async q => {
+    await writeFile(f.characters, owners.replace('["a"]', '["b"]').replace('skills:["b"]', 'skills:["a"]'))
+    return approve(q)
+  })
+  const result = await f.send(changeLinked)
+  assert.equal(f.questions.length, 1)
+  assert.equal(result.ok, false)
+  assert.equal(await f.read(), twins)
+  assert.equal((await f.current()).skills[0].skillId, undefined)
+  assert.equal(f.backups.length, 0)
+})
+
+test('缺少归属信息的老任务只可由用户明确选定同名目标，不能一次认领两个 ID', async () => {
+  const f = await sameName('旧表单同名', {})
+  assert.equal((await f.send([...changeLinked, replaceText('其他描述。', '错改。')])).ok, false)
+  assert.equal(f.questions.length, 0)
+  assert.equal((await f.send(changeLinked)).ok, false)
+  assert.equal(f.questions.length, 1)
+  assert.ok(f.questions[0].detail.includes('b_info'))
+  assert.equal(await f.read(), twins)
+  f.answer(chooseLast)
+  assert.ok((await f.send(changeLinked)).wrote)
+  assert.equal((await f.current()).skills[0].skillId, 'b')
+})
+
+test('文件里的提示引用优先保留，恢复表单纯文字或换成另一个引用都需明确授权', async () => {
+  const f = await sameName('旧引用', {}, { ...homonym, skillId: 'b' })
+  const before = await f.current()
+  for (const edits of [stripLinked, [{ find: linkedText, replace: linkedText.replace('cs_extra', 'cs_wrong') }]]) {
+    assert.equal((await f.send(edits, { reviseSkillText: false })).ok, false)
+    assert.equal((await f.send(edits)).ok, false)
+    const question = f.questions.at(-1)
+    assert.ok(question.detail.includes('cs_extra'))
+    assert.match(question.question, /移除.*引用/)
+    assert.match(question.options.at(-1).label, /移除.*引用/)
+    assert.equal(f.backups.length, 0)
+    assert.equal(await f.read(), twins)
+    assert.deepEqual(await f.current(), before)
+  }
+  f.answer(chooseLast)
+  const result = await f.send(stripLinked)
+  assert.ok(result.wrote, JSON.stringify(result))
+  assert.equal(await f.read(), twins.replace(linkedText, JSON.stringify(plain)))
+  assert.equal((await f.current()).skills[0].poptip, undefined)
+})
+
+test('按调用次数保留静态对象和重复引用，等价引号与拼接不算删除，不执行动态参数', async () => {
+  const f = await sameName('多处引用', {}, { ...homonym, skillId: 'b' })
+  const one = 'get.poptip({id:"mark", name:"印", info:"记号", type:"character"})'
+  const both = '`你获得${' + one + '}和${get.poptip("mark")}、${get.poptip("mark")}。`'
+  const more = '"先摸牌，再获得" + ' + one + ' + "和" + get.poptip(\'mark\') + "、" + get.poptip("mark") + "。"'
+  await writeFile(f.target, twins.replace(linkedText, both))
+  const result = await f.send([{ find: both, replace: more }])
+  assert.ok(result.wrote, JSON.stringify(result))
+  assert.equal((await f.send([{ find: more, replace: more.replace(' + "、" + get.poptip("mark")', '') }])).ok, false)
+  assert.match(f.questions.at(-1).options.at(-1).label, /移除.*引用/)
+  const count = f.questions.length
+  assert.equal((await f.send([{ find: more, replace: more.replace('info:"记号"', 'info:run()') }])).ok, false)
+  assert.equal(f.questions.length, count)
+  assert.equal(await f.read(), twins.replace(linkedText, more))
+})
+
+test('AI 拟稿不锁定一般文字，写进文件的提示引用仍受保护', async () => {
+  const task = await register('拟稿未落盘', { ...row, desc: '', textMode: 'draft' })
+  assert.ok((await writeExtension(null, context(task, { code: translations('由模型拟稿') }))).ok)
+  const f = await sameName('拟稿后修改', {}, { ...homonym, skillId: 'b', textMode: 'keep', desc: '' })
+  assert.equal((await f.send(stripLinked, { reviseSkillText: false })).ok, false)
+  assert.ok((await f.send(changeLinked)).wrote)
+  const g = await sameName('拟稿引用', { title: '乙将' }, { ...homonym, desc: '', textMode: 'draft' })
+  assert.equal((await g.send(stripLinked, { reviseSkillText: false })).ok, false)
+  assert.ok((await g.send(changeLinked, { reviseSkillText: false })).wrote)
+  assert.equal(await g.read(), twins.replace(linkedText, updatedText))
+  assert.equal((await g.current()).skills[0].textMode, 'draft')
+  const review = await g.send([{ find: updatedText, replace: updatedText.replace('回复1', '回复2') }])
+  assert.ok(review.wrote)
+  assert.equal((await g.current()).skills[0].skillId, 'b')
+})
+
+test('上次确认的提示尚未粘贴到游戏目录时仍然核对引用目标', async () => {
+  const f = await fixture('手动引用保护', [row], { writeMode: 'manual', generationOnly: true })
+  const propose = expression => f.send(undefined, { code: translations(original).replace(JSON.stringify(original), expression) })
+  assert.ok((await propose(linkedText)).ok)
+  assert.ok((await propose(updatedText)).ok)
+  const changed = updatedText.replace('cs_extra', 'another')
+  assert.equal((await propose(changed)).ok, false)
+  assert.match(f.questions.at(-1).options.at(-1).label, /移除.*引用/)
+  assert.equal((await f.current()).skills[0].desc, updatedText)
+  assert.equal(await f.read(), translations(original))
+})
+
+test('已丢失的引用可随改稿补回，不覆盖另一名同名技能', async () => {
+  const f = await sameName('补回提示', { title: '乙将' })
+  const source = twins.replace(linkedText, JSON.stringify(plain))
+  await writeFile(f.target, source)
+  const result = await f.send([{ find: 'b_info:' + JSON.stringify(plain), replace: 'b_info:' + updatedText }])
+  assert.ok(result.wrote, JSON.stringify(result))
+  assert.equal(await f.read(), twins.replace(linkedText, updatedText))
+  assert.equal((await f.current()).skills[0].skillId, 'b')
+})
+
+test('同一 ID 重复定义时不可猜选一条或把已有的动态提示还原成表单文字', async () => {
+  const f = await sameName('重复ID', {}, { ...homonym, skillId: 'b' })
+  const dynamicText = linkedText.replace('"cs_extra"', 'makeRef()')
+  for (const [value, find] of [
+    [twins.replace('b_info:', 'b_info:"旧文", b_info:'), linkedText],
+    [twins.replace(linkedText, dynamicText), dynamicText],
+  ]) {
+    await writeFile(f.target, value)
+    const edit = [{ find, replace: JSON.stringify(plain) }]
+    assert.equal((await f.send(edit, { reviseSkillText: false })).ok, false)
+    assert.equal((await f.send(edit)).ok, false)
+    assert.equal(await f.read(), value)
+  }
+  assert.equal(f.questions.length, 0)
+  assert.equal(f.backups.length, 0)
+})
 
 test('一次核对同文件的多条文案，保留注释、未改技能和备份，新稿继续受保护', async () => {
   const second = { name: '其他', skillId: 'other', textMode: 'keep', desc: '' }
@@ -226,7 +501,7 @@ test('拒绝、取消、无提问服务、答复不匹配和跨包均不改源�
 })
 
 test('同一份入口的逻辑变更不能夹在文案授权里，单独改描述保留技能实现', async () => {
-  const f = await fixture('入口改稿')
+  const f = await fixture('入口改稿', [row], { seedTranslations: false })
   const entry = join(f.game, 'extension', folder, 'extension.js')
   const source = 'game.import("extension", function(){return {name:"文案验证",content:function(){},package:{skill:{skill:{cs_a:{usable:1}},translate:{cs_a:"借锋",cs_a_info:' + JSON.stringify(original) + '}}}}})'
   await writeFile(entry, source)

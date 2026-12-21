@@ -11,7 +11,7 @@ import { changedRuleFacts, checkSkillTexts, onlySkillTextChanges } from './rule-
 import { normalizeEntryFile } from './entry-file.js'
 import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, BLOCK_KINDS, bodyBlocks } from './blocks.js'
 
-import { PACKAGE_READ_LIMITS, loadPackageSources, packageBlocks, readCoverage, readGap, readBoundedUtf8, pageRead } from './package-read.js'
+import { PACKAGE_READ_LIMITS, loadPackageSources, packageBlocks, packageTables, readCoverage, readGap, readBoundedUtf8, pageRead } from './package-read.js'
 
 const FOLDER_RE = /^[\w\u4e00-\u9fff-]{1,64}$/
 
@@ -406,19 +406,39 @@ async function writeExtensionInner(nonameDir, args, textReview, mechanismLocked 
     return { ok: false, wrote: false, error: '确认期间源码或拟写内容已变化，请重新读取后再核对文案。' }
   }
   if (args.skillTexts?.length || textReview?.preview) {
-    const wording = checkSkillTexts(oldCode, finalCode, entryPath.rel, args.skillTexts)
+    // 只在文案有改动且需要跨文件核对时读取本包，确认前后校验同一份源码快照。
+    const review = { approved: !!textReview?.expected, preview: !!textReview?.preview, localOnly: !full }
+    let wording = checkSkillTexts(oldCode, finalCode, entryPath.rel, args.skillTexts, review)
+    let ownerSnapshot
+    if (full && (wording.needsOwners || textReview?.expected?.ownerSnapshot)) {
+      const sources = await loadPackageSources(full)
+      ownerSnapshot = sources.coverage.snapshot
+      if (textReview?.expected?.ownerSnapshot && ownerSnapshot !== textReview.expected.ownerSnapshot) {
+        return { ok: false, wrote: false, error: '确认期间扩展源码已变化，请重新核对同名技能归属后再提交。' }
+      }
+      if (wording.needsOwners) {
+        review.owners = packageTables(sources, { textReview: true })
+        if (wording.needsTables) {
+          const modules = new Map(sources.modules).set(entryPath.rel, finalCode)
+          review.candidate = packageTables({ modules, coverage: readCoverage() }, { textReview: true })
+        }
+        wording = checkSkillTexts(oldCode, finalCode, entryPath.rel, args.skillTexts, review)
+      }
+    }
     verdict.warnings.push(...wording.warnings)
     // 先返回组装后的候选，释放写入锁再等用户答复。确认后仍从磁盘重读并通过全部校验。
     if (textReview?.preview) {
       const changes = wording.revisions
       if (!changes.length || changes.length !== wording.errors.length || wording.warnings.length ||
           new Set(changes.map(change => change.id)).size !== changes.length) {
-        return { ok: false, wrote: false, error: '未找到可唯一核对的受保护文案修改。请核对任务、技能 ID 和 _info，不能删除、清空或使用无法核对的动态表达式。', warnings: verdict.warnings }
+        const error = !changes.length && wording.errors.length ? wording.errors[0].message
+          : '未找到可唯一核对的受保护文案修改。请核对任务和实际持有的技能 ID，单独修改对应的 _info。不能删除、清空或使用无法核对的动态表达式。'
+        return { ok: false, wrote: false, error, warnings: verdict.warnings }
       }
-      if (hasInfoJson || (oldCode === null ? writeMode !== 'manual' : !onlySkillTextChanges(oldCode, finalCode, entryPath.rel, changes))) {
+      if (hasInfoJson || (oldCode === null ? writeMode !== 'manual' : !onlySkillTextChanges(oldCode, finalCode, entryPath.rel, changes, review))) {
         return { ok: false, wrote: false, error: '文案确认只用于修改已有的受保护 _info。请用 edits 单独提交这些文本，其他改动按原流程处理。' }
       }
-      return { ok: false, wrote: false, preview: { before: oldCode, after: finalCode, file: entryPath.rel, changes } }
+      return { ok: false, wrote: false, preview: { before: oldCode, after: finalCode, file: entryPath.rel, changes, ownerSnapshot } }
     }
     if (wording.errors.length) return { ...verdict, ok: false, wrote: false, errors: wording.errors }
   }
@@ -746,13 +766,14 @@ export async function listEntries(nonameDir, folder, kind) {
 }
 
 /** Read character/card skill references from the same package graph as the entry list. */
-export async function listEntrySkills(nonameDir, folder, entryId) {
+export async function listEntrySkills(nonameDir, folder, entryId, kind = '') {
+  if (kind && kind !== 'character' && kind !== 'card') return { ok: false, skills: [], error: '请选择武将或卡牌。' }
   if (!isEntryId(entryId)) return { ok: false, skills: [], error: '条目 ID 格式无效。' }
-  const { full } = safeFolderPath(nonameDir, folder), state = packageBlocks(await loadPackageSources(full))
-  const choices = state.tables.filter(t => ['character', 'card'].includes(t.kind) && t.id === entryId)
+  const { full } = safeFolderPath(nonameDir, folder), state = packageTables(await loadPackageSources(full))
+  const choices = state.tables.filter(t => (kind ? t.kind === kind : ['character', 'card'].includes(t.kind)) && t.id === entryId)
   if (choices.length !== 1) return { ok: false, skills: [], coverage: state.coverage, error: choices.length ? '同名条目有多个物理来源，不能猜选其技能。' : state.coverage.complete ? '未找到指定条目。' : '扫描不完整，不能判定条目不存在。' }
   const names = state.displayNames
-  const skills = (choices[0].skillIds || []).filter(isEntryId).map(id => ({ id, name: names.get(id) || '' }))
+  const skills = [...new Set(choices[0].skillIds || [])].filter(isEntryId).map(id => ({ id, name: names.get(id) || '' }))
   return { ok: true, skills, coverage: state.coverage, ...(choices[0].skillsDynamic ? { warning: '技能引用包含动态内容，仅列出静态可确认的部分。' } : {}) }
 }
 

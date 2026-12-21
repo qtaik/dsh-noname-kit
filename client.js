@@ -1019,7 +1019,7 @@ window.__ModuleLoader__.load({
         var request = ++entryRequests.current.skills;
         var kind = form.type, mode = form.mode, goal = form.goal;
         patch({ entrySkillsLoading: true });
-        fetch('/noname-kit-api/entry-skills?folder=' + encodeURIComponent(folder) + '&id=' + encodeURIComponent(entryId)).then(function (r) { return r.json() }).then(function (b) {
+        fetch('/noname-kit-api/entry-skills?folder=' + encodeURIComponent(folder) + '&id=' + encodeURIComponent(entryId) + '&kind=' + kind).then(function (r) { return r.json() }).then(function (b) {
           setForm(function (prev) {
             if (request !== entryRequests.current.skills || prev.folder !== folder || prev.type !== kind || prev.mode !== mode || prev.goal !== goal || goal !== 'edit' || prev.entryId !== entryId) return prev; // 该响应已过期
             return Object.assign({}, prev, { entrySkillsLoading: false, entrySkills: b.ok ? (b.skills || []) : [], pickedSkills: [] });
@@ -1302,7 +1302,7 @@ window.__ModuleLoader__.load({
               if (!prev || prev.items.some(function (task) { return task.id === taskId })) return prev;
               return Object.assign({}, prev, { items: [{ id: taskId, folder: form.folder.trim(), status: 'open' }].concat(prev.items) });
             });
-            return { taskId: taskId, pile: pile, gameDir: gameDir, gameDirPosix: gameDirPosix, generationOnly: reg.task && reg.task.generationOnly === true };
+            return { taskId: taskId, registeredSkills: reg.task?.skills, pile: pile, gameDir: gameDir, gameDirPosix: gameDirPosix, generationOnly: reg.task && reg.task.generationOnly === true };
           });
         }).then(function (ctx2) {
           var taskId = ctx2.taskId;
@@ -1466,7 +1466,7 @@ window.__ModuleLoader__.load({
               (pickedSkillRows.length ? '── 修改技能 ──\n' + skillLines(pickedSkillRows) : ''),
               (newSkillRows.length ? '── 新增技能(加到目标武将上,按顺序实现) ──\n' + skillLines(newSkillRows) : ''),
               skillTextRule,
-              '── 任务技能节点(收口时 noname_skills_written 的 skills 参数必须逐字使用这些名称) ──\n' + skills.map(function (s) { return '- ' + s.name }).join('\n'),
+              '── 任务技能节点(收口时 noname_skills_written 的 skills 参数必须逐字使用这些名称) ──\n' + (ctx2.registeredSkills || skills).map(function (s) { return '- ' + s.name }).join('\n'),
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
               form.image.trim() ? '── 图片 ──\n用户已提供图片路径: ' + form.image.trim() + '\n实现完成后用 noname_copy_images 复制进扩展包 image/ 目录,按目标条目ID(' + form.entryId + ')命名文件,调用时带上任务ID。' : '',
               (audioBlock || ''),
@@ -4610,7 +4610,7 @@ window.__ModuleLoader__.load({
           var specs = (fb.task.cardSkills || fb.task.skills || []).filter(function (s) {
             return s.textMode && (!skill || task.type === 'card' || s.name === skill);
           }).map(function (s) {
-            return [s.name + (s.skillId ? ' (' + s.skillId + ')' : ''),
+            return [s.name + (s.skillId && !s.name.endsWith(' (' + s.skillId + ')') ? ' (' + s.skillId + ')' : ''),
               s.poptip ? '局内文本含提示引用，保留原表达式：' + s.desc :
                 s.textMode === 'exact' ? '局内技能文本（逐字保留）：' + JSON.stringify(s.desc) : '保留已确认的局内技能文本。',
               s.implementationNote ? '注释（只供实现，不显示在局内）：' + JSON.stringify(s.implementationNote) : ''
@@ -4621,8 +4621,9 @@ window.__ModuleLoader__.load({
             '任务ID: ' + task.id,
             '目标扩展文件夹: ' + task.folder,
             task.mechanic ? '自定义机制: ' + task.mechanic.id + '（' + task.mechanic.kind + '）。核对机制定义及其相关调用方，参考 references/custom-mechanic.md。' : '',
+            specs.length && (fb.task.target?.id || fb.task.title) ? (fb.task.type === 'card' ? '目标卡牌' : '目标武将') + ' ' + (fb.task.target?.id || fb.task.title) : '',
             skill ? '问题技能: ' + skill : '',
-            specs.length ? specs.join('\n') + '\n写入带上本任务的 taskId。仅当我明确要求修改受保护的文案时，带 reviseSkillText=true 提交新稿供我核对。改玩法须另行确认。' : '',
+            specs.length ? specs.join('\n') + '\n写入带上本任务的 taskId。按所属武将或卡牌核对同名技能的内部 ID。仅当我明确要求修改受保护的文案时，带 reviseSkillText=true 提交新稿供我核对。保留原有的 poptip 引用，除非我明确要求更改引用。改玩法须另行确认。' : '',
             '当前轮次: 第 ' + fb.task.rounds + ' 轮',
             '── 问题描述/游戏内表现/报错 ──',
             issue,
@@ -4837,7 +4838,7 @@ window.__ModuleLoader__.load({
               !s.textMode && s.desc ? h('div', { className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true }, s.desc) : null,
               (task.cardSkills || (s.textMode ? [s] : [])).map(function (row) {
                 return h('div', { key: row.skillId || row.name, className: 'nnk-hint nnk-task-description', 'data-nnk-literal': true },
-                  task.cardSkills ? h('b', {}, row.name + '\n') : null,
+                  task.cardSkills ? h('b', {}, row.name + (row.skillId ? ' (' + row.skillId + ')' : '') + '\n') : null,
                   row.poptip ? '局内文本（提示引用表达式）：' + row.desc :
                     row.textMode === 'exact' ? '局内技能文本：' + row.desc : row.textMode === 'keep' ? '保留原有局内文本' : '局内文本由 AI 拟写后确认',
                   row.implementationNote ? h('div', { 'data-nnk-literal': true }, '注释（仅供实现）：' + row.implementationNote) : null);

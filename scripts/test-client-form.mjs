@@ -444,7 +444,7 @@ try {
     checkbox(label).props.onChange({ target: { checked } })
     await flush()
   }
-  const submitTask = async (id, { generationOnly = false } = {}) => {
+  const submitTask = async (id, { generationOnly = false, registeredSkills } = {}) => {
     await change('任务ID', id)
     const sentBefore = sent.length
     submitBtn().props.onClick()
@@ -456,7 +456,7 @@ try {
     const post = req(r => r.url.endsWith('/tasks') && r.opts && r.opts.method === 'POST')
     assert.ok(post, '有效表单应登记任务')
     const body = JSON.parse(post.opts.body)
-    post.reply({ ok: true, task: { generationOnly } })
+    post.reply({ ok: true, task: { generationOnly, skills: registeredSkills } })
     await flush()
     assert.equal(sent.length, sentBefore + 1, '任务消息只发送一次')
     const message = sent[sent.length - 1]
@@ -719,6 +719,7 @@ try {
 
   console.log('场景 15:视频节点不覆盖同名技能，卡牌编辑不携带视频')
   const pendingSkills = requests.filter(r => !r.answered && r.url.includes('/entry-skills') && r.url.includes('id=e-existing'))
+  ok(pendingSkills.length && pendingSkills.every(r => r.url.includes('kind=character')), '查询技能时带上武将类型')
   for (const request of pendingSkills) request.reply({ ok: true, skills: [{ id: 'skill-video-name', name: '视频动态立绘' }] })
   await flush()
   const sameNameSkill = checkbox('skill-video-name(视频动态立绘)')
@@ -742,7 +743,9 @@ try {
   await flush()
   await change('卡牌改动描述', '调整牌面说明')
   ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘'), '卡牌编辑不显示武将视频与势力选项')
-  const cardEdit = await submitTask('options-card-edit')
+  ok(requests.some(r => r.url.includes('/entry-skills') && r.url.includes('id=e-card') && r.url.includes('kind=card')), '查询卡牌技能时带上卡牌类型')
+  const cardEdit = await submitTask('options-card-edit', { registeredSkills: [{ name: '卡牌验收节点' }] })
+  ok(cardEdit.message.includes('- 卡牌验收节点'), '派单按任务实际登记的节点名回传进度')
   ok(cardEdit.body.target.kind === 'card' && noCharacterOptions(cardEdit) && !cardEdit.body.skills.some(s => s.name.startsWith('视频动态立绘')), '卡牌编辑不提交视频路径或附加节点')
 
 

@@ -36,29 +36,55 @@ function translationLabel(value) {
     if (fields.length !== 1) return null
     value = fields[0].value
   }
-  if (value?.type === 'Literal' && typeof value.value === 'string') return value.value
-  if (value?.type === 'TemplateLiteral' && !value.expressions.length) return value.quasis[0].value.cooked
-  return null
+  return staticText(value) ?? null
 }
-// 提示链接要保留为表达式。仅识别静态字符串和 get.poptip("标识") 的组合，不执行扩展代码。
-function isPoptipText(value) {
-  const pending = [value]
-  let linked = false
+
+function staticText(node) {
+  if (node?.type === 'Literal' && typeof node.value === 'string') return node.value
+  if (node?.type === 'TemplateLiteral' && !node.expressions.length) return node.quasis[0].value.cooked
+}
+
+// 只读取静态的提示参数。对象式引用还负责注册词条，不能被同 ID 的普通链接替代。
+function poptipReference(arg) {
+  const id = staticText(arg)
+  if (id !== undefined) return { key: JSON.stringify(id), label: id }
+  if (arg.type !== 'ObjectExpression') return
+  const values = new Map()
+  for (const prop of arg.properties) {
+    const key = keyOf(prop), text = staticText(prop.value)
+    if (!['id', 'name', 'info', 'type'].includes(key) || text === undefined || values.has(key)) return
+    values.set(key, text)
+  }
+  if (!values.has('name') || !values.has('info')) return
+  return { key: JSON.stringify([...values].sort()), label: values.get('id') || values.get('name') }
+}
+
+// 只允许字符串、模板和 get.poptip 的静态组合，不执行扩展代码。
+function poptipText(value, code) {
+  const pending = [value], refs = []
   while (pending.length) {
     const node = pending.pop()
     if (node.type === 'Literal' && typeof node.value === 'string') continue
     if (node.type === 'BinaryExpression' && node.operator === '+') {
-      pending.push(node.left, node.right)
+      pending.push(node.right, node.left)
     } else if (node.type === 'TemplateLiteral') {
-      for (const expr of node.expressions) pending.push(expr)
+      for (let i = node.expressions.length - 1; i >= 0; i--) pending.push(node.expressions[i])
     } else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
         !node.callee.computed && node.callee.object.type === 'Identifier' && node.callee.object.name === 'get' &&
-        node.callee.property.name === 'poptip' && node.arguments.length === 1 && node.arguments[0].type === 'Literal' &&
-        typeof node.arguments[0].value === 'string') {
-      linked = true
-    } else return false
+        node.callee.property.name === 'poptip' && node.arguments.length === 1) {
+      const ref = poptipReference(node.arguments[0])
+      if (!ref) return
+      refs.push(ref)
+    } else return
   }
-  return linked
+  if (refs.length) return { poptipSource: code.slice(value.start, value.end), poptipRefs: refs }
+}
+
+// 手动复制的上一版可能只存在于任务里，按相同语法读取它的引用。
+export function savedPoptips(source) {
+  const code = '(' + source + ')'
+  const expr = parseSource(code).ast?.body[0]?.expression
+  return expr ? poptipText(expr, code)?.poptipRefs : undefined
 }
 
 // Some old packs move card.card.translate to card.translate at startup.
@@ -913,6 +939,10 @@ export function sourceModel(code, options = {}) {
     }
     return {image:pattern.image, field}
   }
+  function addDisplayName(id, label) {
+    if (id.endsWith('_info') || !label?.trim()) return
+    displayNames.set(id, displayNames.has(id) && displayNames.get(id) !== label ? '' : label)
+  }
   function addTable(node, m, kind, inferred = false, depth = 0, derived = false) {
     if (depth > MAX_DEPTH) { addIssue(m, 'Static table depth limit', kind); return }
     const ref = resolve(node, m)
@@ -930,11 +960,7 @@ export function sourceModel(code, options = {}) {
     if (kind === 'translate' && !visitedTables.has(token)) {
       for (const prop of explicit) {
         const id = keyOf(prop)
-        if (id.endsWith('_info')) continue
-        const label = translationLabel(prop.value)
-        if (!label?.trim()) continue
-        // A conflicting label must not identify a different entry in the editor.
-        displayNames.set(id, displayNames.has(id) && displayNames.get(id) !== label ? '' : label)
+        addDisplayName(id, translationLabel(prop.value))
       }
     }
     const own = explicit.filter(p => contentShape(p, m, kind, inferred))
@@ -984,8 +1010,7 @@ export function sourceModel(code, options = {}) {
         ...(data.literalValue !== undefined ? { literalValue: data.literalValue }
           : kind === 'translate' && prop.value.type === 'TemplateLiteral' && !prop.value.expressions.length
             ? { literalValue: translationLabel(prop.value) }
-            : kind === 'translate' && id.endsWith('_info') && isPoptipText(prop.value)
-              ? { poptipSource: m.code.slice(prop.value.start, prop.value.end) } : {}), text: m.code.slice(prop.start, prop.end) })
+            : kind === 'translate' && id.endsWith('_info') ? poptipText(prop.value, m.code) : {}), text: m.code.slice(prop.start, prop.end) })
     }
     activeTables.delete(token)
   }
@@ -1310,6 +1335,28 @@ export function sourceModel(code, options = {}) {
     readLifecycleRegistrations()
     readMergedTables()
   }
+  // 老式扩展也会在初始化时直接赋值。仅文案核对使用赋值右侧的范围，不为它建立可编辑区块。
+  if (options.textReview) for (const m of models.values()) {
+    for (const node of m.assignments) {
+      const path = members(node.left)
+      if (path?.length !== 3 || path[0] !== 'lib' || path[1] !== 'translate' || !isEntryId(path[2])) continue
+      const scope = m.nodeScopes.get(node)
+      if (scope.fn && !allowedFunctions.has(m.file + ':' + scope.fn.start)) continue
+      if (!hostBinding(m, scope, 'lib', true)) continue
+      const flow = registrationFlow(m, node)
+      if (!flow.reachable) continue
+      const id = path[2], value = node.right
+      const known = !flow.conditional && node.operator === '='
+      if (!id.endsWith('_info')) {
+        if (known) addDisplayName(id, translationLabel(value))
+        continue
+      }
+      const literalValue = known ? staticText(value) : undefined
+      tables.push({ kind: 'translate', id, file: m.file, start: value.start, end: value.end - 1,
+        text: m.code.slice(node.start, node.end), literalValue,
+        ...(known && literalValue === undefined ? poptipText(value, m.code) : {}) })
+    }
+  }
   // A standalone export and its registration may describe the same physical mode.
   for (const r of registrations) {
     if (r.kind === 'mode' && modeTitles.get(r.id)) r.menuName = modeTitles.get(r.id)
@@ -1348,7 +1395,7 @@ export function sourceModel(code, options = {}) {
 export function sourceStructure(code, options = {}) {
   if (options.modules || options.allModules || options.cardChecks) return sourceModel(code, options)
   const file = options.file || ''
-  const key = file + '\0' + code
+  const key = (options.textReview ? 'review\0' : '') + file + '\0' + code
   if (structureCache.has(key)) return structureCache.get(key)
   const model = sourceModel(code, options)
   if (structureCache.size >= 8) structureCache.delete(structureCache.keys().next().value)

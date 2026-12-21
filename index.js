@@ -449,7 +449,7 @@ export function apply(ctx, config) {
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
       writeMode: { type: 'string', enum: ['auto', 'manual'], description: 'auto=write; manual=return code only. A matching unfinished task for this folder keeps its workshop-registered mode (user form choice); a missing or unrelated task does not override this parameter.' },
       taskId: { type: 'string', description: 'Pass the task ID on every file. A matching unfinished task for this folder supplies its write mode, generation-only policy, package layout and exact skill text for static translation checks. Keep implementation notes out of player-facing text. New split-package modules receive safe block markers on first write. Submit modules before extension.js. A missing or unrelated task never changes the requested folder or write mode.' },
-      reviseSkillText: { type: 'boolean', description: 'Only when the user explicitly asks to revise protected skill text. Keep taskId and use edits for the affected _info entries together, separate from logic or metadata changes. The workshop shows the old and new text for approval before delivery. Omit for initial work and ordinary fixes.' },
+      reviseSkillText: { type: 'boolean', description: 'Only for user-requested protected text revisions. Keep taskId. Match the skill ID on the target character or card, especially for duplicate names. Edit the current _info expressions together with edits, preserving all get.poptip calls unless the user explicitly requests their removal or replacement. Keep logic and metadata separate. The workshop asks for approval. Omit for initial work and ordinary fixes.' },
       blocks: { type: 'array', description: 'Block-assembly mode: submit complete new blocks for the IDs you change; everything else is kept from the old file by the tool.', items: { type: 'object', additionalProperties: false, properties: {
         id: { type: 'string', required: true, description: 'Bare ID without the kind prefix. For mode:cs_night pass kind=mode and id=cs_night.' },
         kind: { type: 'string', enum: ['skill', 'card', 'character', 'translate', 'mechanic', 'mode'], required: true, description: 'Block type.' },
@@ -1366,10 +1366,10 @@ export function apply(ctx, config) {
           }
         }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/entry-skills') {
-          // 工坊「编辑已有武将」:列出选中条目 skills 数组里的技能(勾选候选,只读)
+          // 武将与卡牌可能共用 ID。旧版界面没传类型时，仅返回全包唯一的条目。
           const folder = url.searchParams.get('folder') || ''
           const entryId = url.searchParams.get('id') || ''
-          try { return json(200, await listEntrySkills(nonameDir, folder, entryId)) } catch (error) {
+          try { return json(200, await listEntrySkills(nonameDir, folder, entryId, url.searchParams.get('kind') || '')) } catch (error) {
             return json(200, { ok: false, skills: [], error: error.message })
           }
         }

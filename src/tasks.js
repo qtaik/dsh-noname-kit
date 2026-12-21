@@ -68,6 +68,28 @@ function skillNameError(skills) {
   return ''
 }
 
+// 任务列表按节点名称记录进度。选中同名的已有技能时，用内部 ID 区分节点，翻译仍用原名。
+function distinguishSelectedSkills(rows) {
+  const groups = new Map()
+  const ids = new Set()
+  for (const row of rows) {
+    if (row.skillId) {
+      if (ids.has(row.skillId)) return '同一个技能 ID 不能重复登记：' + row.skillId
+      ids.add(row.skillId)
+    }
+    if (!groups.has(row.name)) groups.set(row.name, [])
+    groups.get(row.name).push(row)
+  }
+  for (const [name, group] of groups) {
+    if (group.length < 2 || !name || !group.every(row => row.skillId)) continue
+    group.forEach((row, i) => {
+      const suffix = row.skillId.length < 48 ? ' (' + row.skillId + ')' : ' (' + (i + 1) + ')'
+      row.name = name.slice(0, 60 - suffix.length) + suffix
+    })
+  }
+  return ''
+}
+
 function isImageFile(value) {
   return typeof value === 'string' && /^image\/[\w\u4e00-\u9fff-]+\.(jpg|jpeg|png|gif|webp)$/i.test(value)
 }
@@ -207,12 +229,12 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
       : taskType === 'card'
       ? [newSkill({ name: title || cardRows[0]?.name || '新卡牌', desc: descriptionOf(cardRows.filter(s => !s?.textMode)) })]
       : ((Array.isArray(skills) && skills.length ? skills : [{ name: title || '新技能', desc: '' }]).map(newSkill))
-    const namesError = skillNameError(skillList)
+    const namesError = (taskType === 'character' && distinguishSelectedSkills(skillList)) || skillNameError(skillList)
     if (namesError) return { ok: false, error: namesError }
     const taskTarget = taskType === 'mechanic' && target
       ? { kind: 'mechanic', id: mechanism.mechanic.id }
       : target && (target.kind === 'character' || target.kind === 'card' || (taskType === 'mode' && target.kind === 'mode'))
-      && typeof target.id === 'string' && ID_RE.test(target.id.trim())
+      && typeof target.id === 'string' && (target.kind === 'mode' ? ID_RE.test(target.id.trim()) : isEntryId(target.id.trim()))
       ? { kind: target.kind, id: target.id.trim() }
       : null
     const creatingCharacter = taskType === 'character' && !target;

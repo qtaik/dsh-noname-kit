@@ -129,11 +129,11 @@ export function modeDefinitions(model) {
   return [...locations.values()]
 }
 
-/** A single shared module graph supplies every block's physical file and offsets. */
-export function packageBlocks(state) {
+// 技能归属与文案核对只需声明表，复用区块的来源判定，跳过锚点和正文扫描。
+export function packageTables(state, { textReview = false } = {}) {
   const { modules, coverage } = state, file = modules.has('extension.js') ? 'extension.js' : modules.keys().next().value
-  if (!file) return { ...state, blocks: [], tables: [], modes: [], displayNames: new Map() }
-  const model = sourceModel(modules.get(file), { file, modules, allModules: true })
+  if (!file) return { ...state, tables: [], modes: [], displayNames: new Map() }
+  const model = sourceModel(modules.get(file), { file, modules, allModules: true, textReview })
   for (const error of model.errors || []) readGap(coverage, 'parse-failed', error.file || file, error.message || '无法静态解析。')
   for (const item of model.unresolved || []) readGap(coverage, 'static-unresolved', item.file || file, item.reason || '动态内容无法静态确认。')
   const unique = new Map()
@@ -142,7 +142,13 @@ export function packageBlocks(state) {
     if (typeof code !== 'string' || !Number.isInteger(table.start) || !Number.isInteger(table.end) || table.start < 0 || table.end < table.start || table.end >= code.length) { readGap(coverage, 'invalid-static-range', table.file, '静态来源位置无效。'); continue }
     unique.set(`${table.kind}:${table.file}:${table.start}:${table.end}`, table)
   }
-  const tables = [...unique.values()], blocks = [], translations = new Map(), anchors = new Map()
+  return { ...state, tables: [...unique.values()], modes: modeDefinitions(model), displayNames: model.displayNames }
+}
+
+export function packageBlocks(state) {
+  const parsed = packageTables(state)
+  const { modules, tables } = parsed
+  const blocks = [], translations = new Map(), anchors = new Map()
   for (const [file, code] of modules) {
     anchors.set(file, scanEffectiveAnchored(code, { file }))
     for (const block of bodyBlocks(code, { file })) blocks.push({ ...block, file })
@@ -175,7 +181,7 @@ export function packageBlocks(state) {
     }
     block.virtual = !hit; block.lines = block.text.split('\n').length
   }
-  return { ...state, blocks, tables, modes: modeDefinitions(model), displayNames: model.displayNames }
+  return { ...parsed, blocks }
 }
 
 export function pageRead(items, options = {}, unit = 'characters') {
