@@ -7,6 +7,7 @@ import paths from './fixtures/test-paths.cjs'
 import { createTask, getTask, markSkillsWritten, skillFeedback } from '../src/tasks.js'
 import { reviseSkillText } from '../src/skill-text-revision.js'
 import { renderExtensionWrite } from '../src/tool-output.js'
+import { createGeneratedOutputStore, generatedOutputOwner } from '../src/generated-output.js'
 import { resolveWriteContext } from '../src/write-context.js'
 import { listEntrySkills, writeExtension } from '../src/write.js'
 import { migrateCode } from '../src/blocks.js'
@@ -148,6 +149,7 @@ async function fixture(id, specs = [row], overrides = {}) {
   const host = {
     ctx: { tools: { register(value) { tool = value } } }, defineTool: value => value,
     dshHomeDir: home, nonameDir: game, active: !generationOnly, getTask, resolveWriteContext, writeExtension, reviseSkillText,
+    generatedOutputs: createGeneratedOutputStore(), generatedOutputOwner,
     renderExtensionWrite, recordBackup: async (_dir, _folder, backup) => backups.push(backup),
     askSkillTextRevision(request) {
       assert.equal(request.agent, agent)

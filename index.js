@@ -14,14 +14,13 @@ import { homedir } from 'node:os'
 import { createGeneratedOutputStore, generatedOutputOwner } from './src/generated-output.js'
 import { createPresetToolRegistrar } from './src/tool-scope.js'
 import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy } from './src/tool-output.js'
-import { validateFileCode } from './src/validate.js'
 import { referenceSnapshot, searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
 import { downloadProjectImages } from './src/project-download.js'
 import { readProject, simulateProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
-import { assertNoLinkPath, writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
+import { assertNoLinkPath, validatePackageFile, writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
 import { reviseSkillText } from './src/skill-text-revision.js'
 import { listMechanics } from './src/mechanics.js'
@@ -290,7 +289,7 @@ export function apply(ctx, config) {
       file: { type: 'string', description: 'Path only, e.g. skill.js, character/character.js or info.json. Defaults to extension.js. Put file contents in code.' },
       style: { type: 'string', enum: ['classic', 'module'], description: 'For extension.js, omit style to infer it from the source. An explicit style selects the validation mode without fallback. A mismatch can fail validation. Other JavaScript files are checked as ES modules.' },
       kind: { type: 'string', enum: ['character', 'card', 'mechanic', 'mode'], description: 'Optional task category for structure hints. Use the actual package-relative file for each module.' },
-      folder: { type: 'string', description: 'Target folder, for name-consistency check.' },
+      folder: { type: 'string', description: 'Target folder for name consistency and same-package skill ID checks when a local game directory is available.' },
       idPrefix: { type: 'string', description: 'ID prefix (e.g. cs_) for the prefix-convention check.' },
     },
     output: {
@@ -311,7 +310,7 @@ export function apply(ctx, config) {
     },
     isConcurrencySafe: () => true,
     async execute(args) {
-      return validateFileCode(args)
+      return validatePackageFile(active ? nonameDir : null, args)
     },
   }))
 
@@ -438,7 +437,7 @@ export function apply(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'noname_write_extension',
-    description: 'Write one JavaScript file. For a new extension.js pass folder and code (the complete JavaScript). Omit file for this entry. For a module also set file to its package-relative path. Validate before writing and back up existing files. Manual mode returns the assembled source. Without a game directory use manual mode for new extensions. Entry files receive extension checks; other .js files receive module syntax checks. For existing files use indexed blocks or unique edits for unindexed regions. Change only the target and necessary, previously read dependencies. Full-text overwrites of existing files require editScope and preserve bytes outside it. Before submitting, compare each confirmed rule with the actual conditions, including what must be excluded. Use returned ruleFacts as partial literal evidence only. Check dynamic branches and affected behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
+    description: 'Write one JavaScript file. For a new extension.js pass folder and code (the complete JavaScript). Omit file for this entry. For a module also set file to its package-relative path. Validate before writing and back up existing files. Manual mode returns the assembled source. Without a game directory use manual mode for new extensions. Entry files receive extension checks; other .js files receive module syntax checks. Reuse a shared skill by ID. For ID collisions rename only the new skill and update its references. For existing files use indexed blocks or unique edits for unindexed regions. Change only the target and necessary, previously read dependencies. Full-text overwrites of existing files require editScope and preserve bytes outside it. Before submitting, compare each confirmed rule with the actual conditions, including what must be excluded. Use returned ruleFacts as partial literal evidence only. Check dynamic branches and affected behavior. Card advisories are non-blocking model feedback: verify the configured local engine loader/renderer, fix confirmed issues, then revalidate and rewrite (or return corrected manual code) before delivery; static checks do not prove in-game behavior.',
     parameters: {
       folder: { type: 'string', required: true, description: 'Extension folder name.' },
       code: { type: 'string', description: 'Full JavaScript source text. Required for a new file or full replacement. Omit for blocks, edits or deletes.' },
@@ -505,6 +504,13 @@ export function apply(ctx, config) {
         if (result.wrote && result.backup) {
           try { await recordBackup(nonameDir, args.folder, result.backup) }
           catch (error) { result.warnings = [...(result.warnings || []), { message: '代码已写入且备份文件已创建，但备份登记失败：' + error.message }] }
+        }
+        if (result.ok && !result.wrote && typeof result.code === 'string' && args.writeMode === 'manual' &&
+            task?.status === 'open' && task.id === args.taskId && result.file && !args.reviseSkillText) {
+          const errors = generatedOutputs.checkModule({
+            owner: generatedOutputOwner(exec), task, folder: args.folder, file: result.file, code: result.code,
+          })
+          if (errors.length) return { ok: false, wrote: false, errors, warnings: result.warnings }
         }
         if (!result.wrote && result.ok && typeof result.code === 'string' && result.code.length > 16000) {
           const owner = generatedOutputOwner(exec)

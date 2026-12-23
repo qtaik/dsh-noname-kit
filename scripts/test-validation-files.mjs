@@ -17,6 +17,30 @@ const entryOptions = { code: entryCode, folder, style: 'classic' }
 const triggered = 'trigger: { player: "phaseBegin" }, content() { player.draw() }'
 const suspect = entryCode.replace('skill: {}, translate: {}', `skill: { sample: { locked: true, ${triggered} } }, translate: {}`)
 const asks = result => result.warnings.filter(w => w.message.includes('询问是否发动')).map(w => w.message)
+const missingLoader = suspect.replace('content: function () {}, ', '')
+const loaderWarnings = r => r.warnings.filter(w => w.code === 'package-loader')
+await test('an inner skill handler cannot register a package without a loader in engines that require one', async () => {
+  const preflight = validateFileCode({ code: missingLoader })
+  const draft = await writeExtension(null, { folder, code: missingLoader, writeMode: 'manual' })
+  assert.ok(preflight.ok && draft.ok && !draft.wrote)
+  assert.equal(draft.code, missingLoader)
+  assert.equal(loaderWarnings(draft).length, 1)
+  assert.deepEqual(loaderWarnings(preflight), loaderWarnings(draft))
+  assert.equal(loaderWarnings(validateFileCode({ code: suspect })).length, 0)
+  assert.equal(loaderWarnings(validateFileCode({ code: missingLoader }, suspect)).length, 1)
+  assert.equal(loaderWarnings(validateFileCode({ code: missingLoader + '\n' }, missingLoader)).length, 0)
+})
+await test('loader checks respect the actual entry object and leave custom registration alone', () => {
+  const pkg = 'package: { card: { card: { example: { type: "trick" } } } }'
+  const check = code => loaderWarnings(validateFileCode({ code })).length
+  assert.equal(check('export default {name:"demo",' + pkg + '}'), 1)
+  assert.equal(check('game.import("extension",()=>({name:"demo",' + pkg + '}))'), 1)
+  for (const member of ['content() {}', '"content": load', 'precontent: register', '...hooks', '[key]: load']) {
+    assert.equal(check('export default {name:"demo",' + member + ',' + pkg + '}'), 0, member)
+  }
+  assert.equal(check('export default {name:"demo",package:{character:{character:{}}, intro:"test"}}'), 0)
+  assert.equal(check('game.import("character",()=>({name:"demo",' + pkg + '}))'), 0)
+})
 await test('manual draft and preflight flag a locked trigger without rewriting its effect', async () => {
   const preflight = validateFileCode({ code: suspect })
   const draft = await writeExtension(null, { folder, code: suspect, writeMode: 'manual' })

@@ -17,21 +17,20 @@ const FOLDER_RE = /^[\w\u4e00-\u9fff-]{1,64}$/
 
 /** 多文件包扫描时跳过素材、备份和依赖目录。 */
 const SKIP_DIRS = new Set(['backup', 'image', 'audio', 'node_modules', '.git'])
-const mechanismWriters = new Map()
+const packageWriters = new Map()
 
-// Serialize only operations introducing mechanism IDs in the same package.
-// Ordinary edits retain the existing shared publication lease and do not queue here.
-async function withMechanicWriteLock(folder, run) {
+// 同一扩展包内，读取旧源码、检查 ID 和写入必须排队，否则并发新增的两个模块都可能看到 ID 空闲。
+async function withPackageWriteLock(folder, run) {
   const key = process.platform === 'win32' ? resolve(folder).toLowerCase() : resolve(folder)
-  const previous = mechanismWriters.get(key)
+  const previous = packageWriters.get(key)
   let release
   const ticket = new Promise(done => { release = done })
-  mechanismWriters.set(key, ticket)
+  packageWriters.set(key, ticket)
   await previous
   try { return await run() }
   finally {
     release()
-    if (mechanismWriters.get(key) === ticket) mechanismWriters.delete(key)
+    if (packageWriters.get(key) === ticket) packageWriters.delete(key)
   }
 }
 
@@ -265,9 +264,32 @@ export async function writeExtension(nonameDir, args, textReview) {
     return writeExtensionInner(null, args, textReview)
   }
   assertNoLinkPath(nonameDir)
-  return withBatchWrite(nonameDir, () => writeExtensionInner(nonameDir, args, textReview))
+  const { full } = safeFolderPath(nonameDir, args.folder)
+  return withBatchWrite(nonameDir, () => withPackageWriteLock(full, () => writeExtensionInner(nonameDir, args, textReview)))
 }
-async function writeExtensionInner(nonameDir, args, textReview, mechanismLocked = false) {
+
+async function readValidationSources(full) {
+  if (!full) return
+  try { await stat(full) } catch (error) {
+    if (error.code === 'ENOENT') return { modules: new Map(), coverage: readCoverage() }
+    throw error
+  }
+  return loadPackageSources(full)
+}
+
+export async function validatePackageFile(nonameDir, args) {
+  if (!nonameDir || !args.folder || /\.json$/i.test(args.file)) return validateFileCode(args)
+  try {
+    const file = normalizeEntryFile(args.file)
+    const { full } = safeFolderPath(nonameDir, args.folder)
+    const sources = await readValidationSources(full)
+    return validateFileCode(args, sources.modules.get(file), sources)
+  } catch (error) {
+    return { ok: false, errors: [{ message: error.message }], warnings: [] }
+  }
+}
+
+async function writeExtensionInner(nonameDir, args, textReview) {
   const { folder, file, code, blocks, edits, deletes, editScope, style, kind, infoJson, idPrefix, writeMode } = args
   const blockMode = Array.isArray(blocks) || Array.isArray(edits) || Array.isArray(deletes)
   const full = nonameDir === null ? null : safeFolderPath(nonameDir, folder).full
@@ -316,7 +338,9 @@ async function writeExtensionInner(nonameDir, args, textReview, mechanismLocked 
     }
   }
 
-  const verdict = validateFileCode({ code: finalCode, file: entryPath.rel, style, kind, folder, idPrefix }, oldCode)
+  const sources = await readValidationSources(full)
+  const verdict = validateFileCode({ code: finalCode, file: entryPath.rel, style, kind, folder, idPrefix }, oldCode,
+    { ...sources, skillTexts: args.skillTexts })
   if (!verdict.ok) return { ...verdict, wrote: false }
 
   // 新包首写时在内存中建立索引。已有包只由用户手动迁移，手动复制返回同样的带索引源码。
@@ -382,9 +406,6 @@ async function writeExtensionInner(nonameDir, args, textReview, mechanismLocked 
       ? inspectMechanics(oldCode, { file: entryPath.rel }).mechanics.map(item => item.id) : [])
     const added = inspectMechanics(finalCode, { file: entryPath.rel }).mechanics.filter(item => !before.has(item.id))
     if (added.length) {
-      // Re-read and reassemble inside the package queue, so concurrent creation
-      // sees the preceding writer's completed file rather than an earlier snapshot.
-      if (!mechanismLocked) return withMechanicWriteLock(full, () => writeExtensionInner(nonameDir, args, textReview, true))
       let packageExists = false
       try { packageExists = (await stat(full)).isDirectory() } catch (error) { if (error.code !== 'ENOENT') throw error }
       if (packageExists) {
@@ -406,12 +427,11 @@ async function writeExtensionInner(nonameDir, args, textReview, mechanismLocked 
     return { ok: false, wrote: false, error: '确认期间源码或拟写内容已变化，请重新读取后再核对文案。' }
   }
   if (args.skillTexts?.length || textReview?.preview) {
-    // 只在文案有改动且需要跨文件核对时读取本包，确认前后校验同一份源码快照。
+    // 与技能 ID 检查共用本次读取的源码。确认后重新读取并核对快照。
     const review = { approved: !!textReview?.expected, preview: !!textReview?.preview, localOnly: !full }
     let wording = checkSkillTexts(oldCode, finalCode, entryPath.rel, args.skillTexts, review)
     let ownerSnapshot
-    if (full && (wording.needsOwners || textReview?.expected?.ownerSnapshot)) {
-      const sources = await loadPackageSources(full)
+    if (sources && (wording.needsOwners || textReview?.expected?.ownerSnapshot)) {
       ownerSnapshot = sources.coverage.snapshot
       if (textReview?.expected?.ownerSnapshot && ownerSnapshot !== textReview.expected.ownerSnapshot) {
         return { ok: false, wrote: false, error: '确认期间扩展源码已变化，请重新核对同名技能归属后再提交。' }

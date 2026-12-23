@@ -49,7 +49,7 @@ export function onlySkillTextChanges(before, after, file, changes, { owners, can
 }
 
 // 已有条目按内部 ID 定位。未绑定技能 ID 的任务还需核对武将或卡牌实际持有的技能。
-function ownerSkills(model, owner) {
+export function ownerSkills(model, owner) {
   if (!model || !owner) return
   const rows = model.tables.filter(row => row.kind === owner.kind && (owner.id
     ? row.id === owner.id

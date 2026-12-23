@@ -189,7 +189,7 @@ function descriptionOf(skills) {
  * target 标记编辑已有条目。packageMeta 记录新包需求，名称取目标目录名。
  * 写入工具以登记的 writeMode 为准。
  */
-export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, newFaction, portraitVideo, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
+export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, newFaction, portraitVideo, onlineRequested, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
   return withJsonFileLock(tasksPath(dshHome), async () => {
     if (typeof id !== 'string' || !ID_RE.test(id.trim())) {
       return { ok: false, error: `任务ID「${id}」不合法:只允许中文/字母/数字/下划线/连字符,长度 1-64。` }
@@ -260,8 +260,8 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
         faction.color = color.toUpperCase();
       }
     }
-    const characterVideoAllowed = taskType === 'character' && (!target || taskTarget?.kind === 'character');
-    if (characterVideoAllowed && portraitVideo != null && portraitVideo !== '') {
+    const characterOptionsAllowed = taskType === 'character' && (!target || taskTarget?.kind === 'character');
+    if (characterOptionsAllowed && portraitVideo != null && portraitVideo !== '') {
       if (typeof portraitVideo !== 'string' || portraitVideo.trim().length > 500 || !/\.(mp4|webm|m4v|mov|ogv)$/i.test(portraitVideo.trim())) {
         return { ok: false, error: '动态立绘需要 MP4、WebM、M4V、MOV 或 OGV 视频路径（不超过 500 字）。' }
       }
@@ -280,6 +280,7 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
       charInfo: String(charInfo || '').slice(0, 500),
       newFaction: faction,
       portraitVideo: video,
+      ...(characterOptionsAllowed && onlineRequested === true ? { onlineRequested: true } : {}),
       pile: pile && pile.join ? { join: true, entries: String(pile.entries || '').slice(0, 2000) } : { join: false, entries: '' },
       imageSource: taskType === 'mechanic' ? '' : String(imageSource ?? image ?? '').trim().slice(0, 500),
       imageFile: '',

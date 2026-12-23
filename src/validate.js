@@ -12,6 +12,7 @@ import { isEntryId } from './entry-id.js'
 import { sourceStructure } from './module-parser.js'
 import { entryFileType } from './entry-file.js'
 import { triggerWarnings } from './rule-review.js'
+import { checkSkillIds } from './skill-ids.js'
 import { inspectMechanics, hasMechanicCandidates } from './mechanics.js'
 
 /** 代码区(字符串/注释之外)不允许出现的全角标点。 */
@@ -107,22 +108,45 @@ export function entryLayoutHint(code) {
   return { entryStyle, layoutHint }
 }
 
+// 只检查直接声明的扩展对象。动态组装或自行注册的包须按其实际加载路径核实。
+function packageWithoutEntry(ast) {
+  const field = prop => prop.key?.name ?? prop.key?.value
+  return ast.body.some(stmt => {
+    let entry = stmt.type === 'ExportDefaultDeclaration' ? stmt.declaration : null
+    const call = stmt.expression
+    if (call?.type === 'CallExpression' && call.callee.object?.name === 'game' &&
+        !call.callee.computed && call.callee.property?.name === 'import' && call.arguments[0]?.value === 'extension') {
+      const body = call.arguments[1]?.body
+      entry = body?.type === 'BlockStatement' ? body.body.find(node => node.type === 'ReturnStatement')?.argument : body
+    }
+    if (entry?.type !== 'ObjectExpression') return false
+    if (entry.properties.some(p => p.type !== 'Property' || p.computed ||
+        ['content', 'precontent', 'prepare', 'arenaReady', '__proto__'].includes(field(p)))) return false
+    const pkg = entry.properties.find(p => field(p) === 'package')?.value
+    if (pkg?.type !== 'ObjectExpression' || pkg.properties.some(p => p.computed || p.type !== 'Property' || field(p) === 'nopack')) return false
+    return pkg.properties.some(p => ['character', 'skill', 'card'].includes(field(p)) &&
+      p.value.type === 'ObjectExpression' && p.value.properties.some(t => !t.computed && field(t) === field(p) &&
+        t.value.type === 'ObjectExpression' && t.value.properties.length > 0))
+  })
+}
+
 function detectStyle(code) {
   const mask = buildCodeMask(code)
   const classic = [...code.matchAll(/\bgame\s*\.\s*import\s*\(\s*['"]extension['"]/g)].some(m => !mask[m.index])
-  let module = false, importsLocal = false
+  let module = false, importsLocal = false, missingEntry = false
   // 与模块解析器使用相同语法选项；声明可位于同行任意位置，文本和注释不算声明。
   try {
     const options = { ecmaVersion: 'latest', allowHashBang: true }
     const ast = parse(code, { ...options, sourceType: 'module' })
     importsLocal = localImports(ast).some(path => path.startsWith('./'))
+    missingEntry = packageWithoutEntry(ast)
     module = ast.body.some(node => node.type === 'ImportDeclaration' || node.type.startsWith('Export'))
     if (!module) {
       // import.meta、顶层 await 等也只能按模块解析；普通脚本不会因此被升级。
       try { parse(code, { ...options, sourceType: 'script' }) } catch { module = true }
     }
   } catch { /* 语法错误由选定格式的编译门禁报告。 */ }
-  return { classic, module, importsLocal }
+  return { classic, module, importsLocal, missingEntry }
 }
 
 /**
@@ -179,6 +203,13 @@ export function collectDefinedIds(code, options = {}) {
   return [...ids]
 }
 
+function checkJavaScript(code, file, before, context, errors, warnings) {
+  const result = checkSkillIds(file, code, before, context)
+  errors.push(...result.errors)
+  warnings.push(...result.warnings)
+  if (!errors.length) warnings.push(...triggerWarnings(before, code, file))
+}
+
 /**
  * 校验一份无名杀扩展代码。
  * @param {object} input
@@ -188,7 +219,7 @@ export function collectDefinedIds(code, options = {}) {
  * @param {string} [input.folder] - 目标文件夹名(用于 name 一致性检查)。
  * @returns {{ok:boolean, style:string, errors:Array, warnings:Array}}
  */
-export function validateExtensionCode({ code, file, style, kind, folder, idPrefix }, before = null) {
+export function validateExtensionCode({ code, file, style, kind, folder, idPrefix }, before = null, context) {
   const errors = []
   const warnings = []
   if (typeof code !== 'string' || code.trim().length === 0) {
@@ -256,6 +287,13 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
     else warnings.push({ message: msg + '(老式写法建议也保持一致)' })
   }
 
+  if (detected.missingEntry && (!before || !detectStyle(before).missingEntry)) {
+    warnings.push({
+      code: 'package-loader',
+      message: '扩展的 package 内有定义，入口却没有 content。请核对当前引擎将扩展加入加载队列的条件。若依赖入口的 content，缺少它会导致扩展已启用却没有注册内容，技能内的 content 不能替代。按实际加载方式修正后复验。',
+    })
+  }
+
   const separateModules = effective === 'module' && detected.importsLocal
   const missingTranslate = kind !== 'mechanic' && !/lib\s*\.\s*translate\s*\.\s*\w+\s*=|translate\s*:/.test(code)
   const missingCharacter = kind === 'character' && (!/\bsex\s*:/.test(code) || !/\bhp\s*:/.test(code) || !/\bskills\s*:/.test(code))
@@ -287,17 +325,17 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
     warnings.push({ message: '未发现直接从 noname.js 导入的语句。常见入口使用 "../../noname.js"。若已核实当前游戏的 import map、模块转发或其他导入方式可用，保留原写法。' })
   }
 
-  if (!errors.length) warnings.push(...triggerWarnings(before, code, file || 'extension.js'))
+  if (!errors.length) checkJavaScript(code, file || 'extension.js', before, context, errors, warnings)
   return { ok: errors.length === 0, style: effective, errors, warnings }
 }
 
 /** Validate the actual file type; never require entry-only fields in a module. */
-export function validateFileCode(input, before = null) {
+export function validateFileCode(input, before = null, context) {
   let target
   try { target = entryFileType(input.file) } catch (error) {
     return { ok: false, errors: [{ message: error.message }], warnings: [] }
   }
-  if (target.fileType === 'entry') return { ...validateExtensionCode({ ...input, file: target.file }, before), ...target }
+  if (target.fileType === 'entry') return { ...validateExtensionCode({ ...input, file: target.file }, before, context), ...target }
   const style = target.fileType === 'json' ? 'json' : 'module'
   const verdict = { ok: true, style, errors: [], warnings: [], ...target }
   if (typeof input.code !== 'string') {
@@ -312,8 +350,8 @@ export function validateFileCode(input, before = null) {
       if (!mechanisms.ok) verdict.errors.push(...mechanicErrors(mechanisms))
     }
   }
+  if (!verdict.errors.length && style === 'module') checkJavaScript(input.code, target.file, before, context, verdict.errors, verdict.warnings)
   verdict.ok = verdict.errors.length === 0
-  if (verdict.ok && style === 'module') verdict.warnings.push(...triggerWarnings(before, input.code, target.file))
   return verdict
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-noname-kit",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "description": "Noname (无名杀) extension workshop for DeepSeek Harness: AI writes skills/cards with official-reference search, validation-gated writes, task history, and a web workshop panel.",
   "icon": "docs/icon-small.png",
   "type": "module",
@@ -20,6 +20,7 @@
     },
     "compatibility": {
       "dshReleases": {
+        "0.3.0-rc.5": "compatible",
         "0.3.0-rc.4": "compatible",
         "0.3.0-rc.3": "compatible",
         "0.3.0-rc.2": "compatible",
@@ -34,6 +35,12 @@
         "0.2.1-rc.2": "compatible"
       },
       "dshOperations": {
+        "0.3.0-rc.5": {
+          "install": "passed",
+          "start": "passed",
+          "uninstall": "passed",
+          "rollback": "unknown"
+        },
         "0.3.0-rc.4": {
           "install": "passed",
           "start": "passed",
@@ -129,14 +136,14 @@
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": "0.3.0-rc.4 || 0.3.0-rc.3 || 0.3.0-rc.2 || 0.3.0-rc.1 || 0.2.2-rc.5 || 0.2.2-rc.3 || 0.2.2-rc.1 || 0.2.1-rc.5 || 0.2.1-rc.3 || 0.2.1-rc.2 || 0.2.1-rc.1 || 0.2.0-rc.2 || 0.1.7-rc.1 || 0.1.5-rc.2 || 0.1.5-rc.1 || 0.1.5-alpha.2 || 0.1.5-alpha.1 || 0.1.3-alpha.2 || 0.1.2-rc.1 || 0.1.2-alpha.5 || 0.1.2-alpha.4 || 0.1.2-alpha.3 || 0.1.2-alpha.2"
+    "dsh": "0.3.0-rc.5 || 0.3.0-rc.4 || 0.3.0-rc.3 || 0.3.0-rc.2 || 0.3.0-rc.1 || 0.2.2-rc.5 || 0.2.2-rc.3 || 0.2.2-rc.1 || 0.2.1-rc.5 || 0.2.1-rc.3 || 0.2.1-rc.2 || 0.2.1-rc.1 || 0.2.0-rc.2 || 0.1.7-rc.1 || 0.1.5-rc.2 || 0.1.5-rc.1 || 0.1.5-alpha.2 || 0.1.5-alpha.1 || 0.1.3-alpha.2 || 0.1.2-rc.1 || 0.1.2-alpha.5 || 0.1.2-alpha.4 || 0.1.2-alpha.3 || 0.1.2-alpha.2"
   },
   "dependencies": {
     "acorn": "8.19.0",
     "quickjs-wasi": "3.10.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "0.3.0-rc.4 || 0.3.0-rc.3 || 0.3.0-rc.2 || 0.3.0-rc.1 || 0.2.2-rc.5 || 0.2.2-rc.3 || 0.2.2-rc.1 || 0.2.1-rc.5 || 0.2.1-rc.3 || 0.2.1-rc.2 || 0.2.1-rc.1 || 0.2.0-rc.2 || 0.1.7-rc.1 || 0.1.5-rc.2 || 0.1.5-rc.1 || 0.1.5-alpha.2 || 0.1.5-alpha.1 || 0.1.3-alpha.2 || 0.1.2-rc.1 || 0.1.2-alpha.5 || 0.1.2-alpha.4 || 0.1.2-alpha.3 || 0.1.2-alpha.2",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.5 || 0.3.0-rc.4 || 0.3.0-rc.3 || 0.3.0-rc.2 || 0.3.0-rc.1 || 0.2.2-rc.5 || 0.2.2-rc.3 || 0.2.2-rc.1 || 0.2.1-rc.5 || 0.2.1-rc.3 || 0.2.1-rc.2 || 0.2.1-rc.1 || 0.2.0-rc.2 || 0.1.7-rc.1 || 0.1.5-rc.2 || 0.1.5-rc.1 || 0.1.5-alpha.2 || 0.1.5-alpha.1 || 0.1.3-alpha.2 || 0.1.2-rc.1 || 0.1.2-alpha.5 || 0.1.2-alpha.4 || 0.1.2-alpha.3 || 0.1.2-alpha.2",
     "@deepseek-ai/schemastery": "^3.18.2",
     "react": "^18.2.0 || ^19.0.0",
     "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5 || 0.2.2-rc.3 || 0.2.2-rc.1"

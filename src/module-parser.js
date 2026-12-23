@@ -125,12 +125,13 @@ function parseSource(code) {
   parseCache.set(code, result)
   return result
 }
-function hintFor(file) {
+function hintFor(file, checkSkillDirs = false) {
   const parts = String(file || '').replaceAll('\\', '/').toLowerCase().split('/')
   const base = (parts.pop() || '').replace(/\.js$/i, '')
   if (aliases.has(base)) return aliases.get(base)
   if (translationName.test(base)) return 'translate'
   if (auxiliary.has(base)) return null
+  if (checkSkillDirs && ['skill', 'skills'].includes(parts.at(-1))) return 'skill'
   for (let i = 0; i < parts.length; i++) if (kinds.has(parts[i])) return parts[i]
   return null
 }
@@ -550,7 +551,20 @@ export function sourceModel(code, options = {}) {
     node = ref.node; m = ref.m
     if (node.type === 'ObjectExpression') return [ref]
     const token = m.file + ':' + node.start
-    if (trail.has(token) || node.type !== 'CallExpression' || !intrinsic(m, node, 'Object')) return null
+    if (trail.has(token)) return null
+    // 分文件入口常从汇总模块读取 data.skill 等表。只在冲突检查中追踪明确的静态导出。
+    if (options.skillDefinition && node.type === 'MemberExpression' && bindingOf(node.object, m)?.imported) {
+      const key = node.computed ? valueOf(node.property, m) : node.property.name
+      if (!isEntryId(key)) return null
+      const next = new Set(trail).add(token)
+      const exported = namespaceExport(node, m, key)
+      if (exported) return staticObjects(exported.node, exported.m, next)
+      const base = resolve(node.object, m)
+      if (base?.node.type !== 'ObjectExpression' || base.node.properties.some(p => !keyOf(p))) return null
+      const fields = base.node.properties.filter(p => keyOf(p) === key)
+      return fields.length === 1 ? staticObjects(fields[0].value, base.m, next) : null
+    }
+    if (node.type !== 'CallExpression' || !intrinsic(m, node, 'Object')) return null
     const next = new Set(trail).add(token), chain = members(node.callee)?.join('.')
     if (chain === 'Object.freeze' && node.arguments.length === 1) return staticObjects(node.arguments[0], m, next)
     if (chain === 'Object.defineProperty' && node.arguments.length === 3 && intrinsic(m, node, 'Symbol')
@@ -943,6 +957,37 @@ export function sourceModel(code, options = {}) {
     if (id.endsWith('_info') || !label?.trim()) return
     displayNames.set(id, displayNames.has(id) && displayNames.get(id) !== label ? '' : label)
   }
+  // skill/ 下既可能是技能表，也可能是单技能模块。后者的字段名不能靠文件名推断为技能 ID。
+  function individualSkill(node) {
+    if (node?.type !== 'ObjectExpression') return false
+    let hasField = false
+    for (const prop of node.properties) {
+      if (['trigger', 'mod', 'subSkill', 'ai', 'intro', 'chooseButton', 'content', 'filter', 'enable', 'viewAs'].includes(fieldOf(prop))) hasField = true
+      else if (prop.value?.type === 'ObjectExpression') return false
+    }
+    return hasField
+  }
+  // 冲突检查按实现对象的来源去重。别名、展开和重复导入同一个对象都指向同一处实现。
+  function recordSkill(id, node, m, sub = false) {
+    const objects = staticObjects(node, m), ref = objects?.[0]
+    if (!isEntryId(id) || !ref) {
+      addIssue(m, '技能 ID 或实现由运行时生成。', 'skill')
+      return
+    }
+    options.skillDefinition(id, ref.m.file, ref.node.start, ref.node.end)
+    // finishSkill 只展开一层 subSkill，局部键要加上各自主技能的 ID。
+    if (sub) return
+    for (const source of objects) for (const prop of source.node.properties) {
+      if (keyOf(prop) !== 'subSkill') continue
+      const children = staticObjects(prop.value, source.m)
+      if (!children) { addIssue(source.m, '子技能由运行时生成。', 'skill'); continue }
+      for (const child of children) for (const entry of child.node.properties) {
+        const suffix = entry.computed ? valueOf(entry.key, child.m) : keyOf(entry)
+        if (!isEntryId(suffix)) { addIssue(child.m, '子技能 ID 无法静态确认。', 'skill'); continue }
+        recordSkill(id + '_' + suffix, entry.value, child.m, true)
+      }
+    }
+  }
   function addTable(node, m, kind, inferred = false, depth = 0, derived = false) {
     if (depth > MAX_DEPTH) { addIssue(m, 'Static table depth limit', kind); return }
     const ref = resolve(node, m)
@@ -964,7 +1009,8 @@ export function sourceModel(code, options = {}) {
       }
     }
     const own = explicit.filter(p => contentShape(p, m, kind, inferred))
-    if (inferred && explicit.length && !own.length && !node.properties.some(p => p.type === 'SpreadElement')) return
+    const checkingSkills = options.skillDefinition && kind === 'skill'
+    if (inferred && !checkingSkills && explicit.length && !own.length && !node.properties.some(p => p.type === 'SpreadElement')) return
     if (derived) {
       for (const prop of node.properties) derivedProperties.add(m.file + ':' + prop.start)
       if (visitedTables.has(token)) for (const table of tables) {
@@ -976,7 +1022,7 @@ export function sourceModel(code, options = {}) {
     activeTables.add(token)
     if (!sections.has(kind)) sections.set(kind, new Map())
     sections.get(kind).set(m.file + ':' + node.start, { open: node.start, close: node.end - 1, file: m.file })
-    const wrapper = node.properties.some(p => keyOf(p) === kind && p.value.type === 'ObjectExpression')
+    const wrapper = node.properties.some(p => keyOf(p) === kind && (checkingSkills || p.value.type === 'ObjectExpression'))
     const cardText = options.projectEntry && kind === 'card' && !wrapper ? nestedCardText(node) : undefined
     for (const prop of node.properties) {
       if (prop.type === 'SpreadElement') { addTable(prop.argument, m, kind, inferred, depth + 1, derived); continue }
@@ -984,13 +1030,19 @@ export function sourceModel(code, options = {}) {
       const computed = options.allModules && kind === 'skill' && prop.computed && prop.kind === 'init' &&
         !prop.method && prop.key.type === 'Identifier' && prop.value.type === 'ObjectExpression'
       const id = computed ? valueOf(prop.key, m) : keyOf(prop)
-      if (computed && (!isEntryId(id) || kinds.has(id))) continue
+      if (computed && (!isEntryId(id) || kinds.has(id))) {
+        if (checkingSkills) addIssue(m, '技能 ID 无法静态确认。', 'skill')
+        continue
+      }
       if (wrapper && kinds.has(id)) {
         if (derived && kind === 'translate' && id !== 'translate') { addIssue(m, 'Non-translation field in a derived translation table', 'translate'); continue }
         addTable(prop.value, m, id, false, depth + 1, derived); continue
       }
       if (id === kind && prop.value.type === 'ObjectExpression') { addTable(prop.value, m, kind, false, depth + 1, derived); continue }
       if (kinds.has(id) || ['package', 'help', 'config', 'content', 'precontent', 'name', 'author', 'version', 'connect', 'type', 'list', 'editable', 'arenaReady'].includes(id)) continue
+      if (checkingSkills && prop.kind === 'init' && !prop.method) {
+        recordSkill(prop.computed ? valueOf(prop.key, m) : id, prop.value, m)
+      }
       // The project browser may inspect indirect entries without making them writable blocks.
       if (options.projectEntry && kind !== 'translate') {
         const ref = resolve(prop.value, m)
@@ -1221,6 +1273,43 @@ export function sourceModel(code, options = {}) {
         }
       }
     }
+    if (options.skillDefinition) {
+      // 只检查顶层和明确执行的加载钩子。对局中临时赋值、条件分支和 player.addSkill 均不算独立定义。
+      const certain = new Set(pending.filter(item => !item.conditional).map(item => item.id))
+      function active(m, scope, node) {
+        if (scope.fn && !certain.has(key(m, scope.fn)) && !engineFactories.has(key(m, scope.fn))) return false
+        const flow = registrationFlow(m, node)
+        return flow.reachable && !flow.conditional
+      }
+      function skillTable(m, scope, dest) {
+        if (members(dest)?.join('.') === 'lib.skill') return hostBinding(m, scope, 'lib', true)
+        let ref = resolve(dest, m)
+        if (ref?.node.type === 'MemberExpression' && !ref.node.computed && ref.node.property.name === 'skill') {
+          const pack = resolve(ref.node.object, ref.m)
+          if (pack?.node.type !== 'ObjectExpression') return false
+          ref = resolve(pack.node.properties.find(p => keyOf(p) === 'skill')?.value, pack.m)
+        }
+        return ref?.node.type === 'ObjectExpression' && visitedTables.has(ref.m.file + ':' + ref.node.start + ':skill')
+      }
+      for (const m of models.values()) {
+        for (const node of m.assignments) {
+          const {left, right} = node
+          const scope = m.nodeScopes.get(node)
+          if (node.operator !== '=' || !left.object || !active(m, scope, node) || !skillTable(m, scope, left.object)) continue
+          recordSkill(left.computed ? valueOf(left.property, m) : left.property.name, right, m)
+        }
+        for (const {node, scope} of m.calls) {
+          const method = members(node.callee)?.join('.')
+          if ((method !== 'game.addSkill' && method !== 'Object.assign') || !active(m, scope, node)) continue
+          const [firstArg, ...rest] = node.arguments
+          if (method === 'game.addSkill' && rest.length && hostBinding(m, scope, 'game', true)) {
+            recordSkill(valueOf(firstArg, m), rest[0], m)
+          } else if (method === 'Object.assign' && intrinsic(m, node, 'Object') && skillTable(m, scope, firstArg)) {
+            for (const part of rest) addTable(part, m, 'skill')
+          }
+        }
+      }
+    }
     // 这一路径只补足项目和任务的读取，不扩大单文件可写区块。
     for (let i = first; i < tables.length; i++) tables[i].readOnly = tables[i].indirect = true
     // 一个包可以同时有完整的静态表和额外的加载期注册。只向工作台报告需要核对，不把调用当成可编辑定义。
@@ -1259,7 +1348,11 @@ export function sourceModel(code, options = {}) {
   }
   function process(m) {
     if (!m.ast) { addIssue(m, 'Parse failed: ' + m.error); return }
-    for (const d of m.topDeclarations) if (aliases.has(d.id.name) && d.init) addTable(d.id, m, aliases.get(d.id.name))
+    for (const d of m.topDeclarations) {
+      if (!aliases.has(d.id.name) || !d.init) continue
+      if (options.skillDefinition && d.id.name === 'skill' && individualSkill(d.init)) continue
+      addTable(d.id, m, aliases.get(d.id.name))
+    }
     if (hintFor(m.file) === 'translate') for (const exported of m.exports) {
       if (exported.name === 'default' || !translationName.test(exported.name)) continue
       if (aliases.has(exported.name) && m.topDeclarations.some(d => d.id.name === exported.name)) continue
@@ -1277,8 +1370,12 @@ export function sourceModel(code, options = {}) {
         if (m === main) entryRoots.push(target)
         const node = target.node
         const isDescriptor = node.type === 'ObjectExpression' && node.properties.some(p => ['name', 'package', 'start', 'precontent', 'content', 'characterPack', 'cardPack'].includes(keyOf(p)))
-        const hint = hintFor(m.file)
-        if (hint && node.type === 'ObjectExpression' && !isDescriptor) {
+        const hint = hintFor(m.file, !!options.skillDefinition)
+        if (options.skillDefinition && hint === 'skill' && node.type === 'CallExpression') {
+          addTable(node, target.m, hint, true)
+        }
+        if (hint && node.type === 'ObjectExpression' && !isDescriptor &&
+            !(options.skillDefinition && hint === 'skill' && individualSkill(node))) {
           const base = posix.basename(m.file).replace(/\.js$/i, '')
           const derived = hint === 'translate' && !aliases.has(base.toLowerCase()) && translationName.test(base)
           if (!derived || !visitedTables.has(target.m.file + ':' + node.start + ':translate')) addTable(node, target.m, hint, true, 0, derived)

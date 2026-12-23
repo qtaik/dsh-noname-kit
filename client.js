@@ -145,11 +145,13 @@ window.__ModuleLoader__.load({
       '.nnk-modern .nnk-session-choice{margin:0}',
       '.nnk-session-choice .nnk-hint{margin:0;font-size:12px}',
       '.nnk-session-choice .nnk-switch{display:inline-flex;align-items:center;gap:8px;font-weight:500}',
-      '.nnk-session-choice input[role=switch]{appearance:none;box-sizing:border-box;flex:none;width:32px;height:18px;margin:0;border:1px solid transparent;border-radius:10px;padding:2px;background:#79818c;cursor:pointer}',
-      '.nnk-session-choice input[role=switch]:checked{background:var(--nnp-blue,#3474bc)}',
-      '.nnk-session-choice input[role=switch]:before{display:block;content:"";width:12px;height:12px;background:#fff;border-radius:50%}',
-      '.nnk-session-choice input[role=switch]:checked:before{transform:translateX(14px)}',
-      '.nnk-session-choice input[role=switch]:focus-visible{outline:2px solid var(--nnp-blue,#3474bc);outline-offset:2px}'
+      '.nnk-character-option .nnk-switch{justify-content:space-between;font-weight:500}',
+      '@media(prefers-reduced-motion:no-preference){.nnk-switch input[role=switch]{transition:background-color .16s ease}.nnk-switch input[role=switch]:before{transition:transform .16s ease}}',
+      '.nnk-switch input[role=switch]{appearance:none;box-sizing:border-box;flex:none;width:32px;height:18px;margin:0;border:1px solid transparent;border-radius:10px;padding:2px;background:#79818c;cursor:pointer}',
+      '.nnk-switch input[role=switch]:checked{background:var(--nnp-blue,var(--dsw-alias-brand-primary,#3474bc))}',
+      '.nnk-switch input[role=switch]:before{display:block;content:"";width:12px;height:12px;background:#fff;border-radius:50%}',
+      '.nnk-switch input[role=switch]:checked:before{transform:translateX(14px)}',
+      '.nnk-switch input[role=switch]:focus-visible{outline:2px solid var(--nnp-blue,#3474bc);outline-offset:2px}'
     ].join('\n');
     if (typeof document !== 'undefined' && document.querySelector('style[data-plugin-css="dsh-noname-kit/ui"]') === null) {
       var tag = document.createElement('style');
@@ -760,7 +762,7 @@ window.__ModuleLoader__.load({
         mode: 'new', type: 'character', folder: '我的扩展', taskId: '', title: '', idPrefix: '',
         packageAuthor: '', packageIntro: '', packageVersion: '1.0',
         charInfo: '', skills: [{ name: '', desc: '', note: '', audios: '' }], cardEffect: '', image: '', dieAudios: '', archiveIds: null, archiveFailed: false, notes: [],
-        createFaction: false, factionName: '', factionImage: '', factionColor: '', usePortraitVideo: false, portraitVideo: '',
+        onlineRequested: false, createFaction: false, factionName: '', factionImage: '', factionColor: '', usePortraitVideo: false, portraitVideo: '',
         pileJoin: false, pileRows: [{ suit: 'spade', point: '' }],
         style: 'classic', packageLayout: 'single', layoutHint: '', writeMode: 'auto',
         reference: '', busy: false, err: '',
@@ -778,6 +780,7 @@ window.__ModuleLoader__.load({
       } : {}));
       // 勾选已有技能时，desc 只放用户指定的替换原文，note 记录实现要求。
       var form = state[0], setForm = state[1];
+      var onlineRequested = form.type === 'character' && form.onlineRequested;
       var sessionChoiceKey = 'dsh-noname-kit.newTaskSession';
       var sessionChoice = React.useState(function () {
         try { return localStorage.getItem(sessionChoiceKey) === '1' } catch (error) { return false }
@@ -1209,11 +1212,13 @@ window.__ModuleLoader__.load({
           if (isMode && form.entryList.length > 1 && !form.entryId && form.entryList.some(function (item) { return !item.ambiguous })) { errSet('请先选择要修改的模式'); return }
           if (form.type !== 'mode' && !form.entryId) { errSet('请先选择要修改的' + entryLabel); return }
           var emptyNote = form.pickedSkills.filter(function (p) { return !p.desc.trim() && !p.note.trim() && !(p.mechanicIds || []).length }).map(function (p) { return p.name || p.id });
-          if (emptyNote.length) { errSet('勾选的技能要填写新文本、修改注释或选择机制：' + emptyNote.join('、')); return }
+          if (emptyNote.length && !onlineRequested) { errSet('勾选的技能要填写新文本、修改注释或选择机制：' + emptyNote.join('、')); return }
           var addSkillFilled = form.addSkills && form.type === 'character' && filledSkills.length > 0;
           var modeRulesFilled = isMode && form.rules.trim();
           var videoEditSelected = form.type === 'character' && form.usePortraitVideo;
-          if (!form.editNotes.trim() && !form.pickedSkills.length && !addSkillFilled && !modeRulesFilled && !videoEditSelected) { errSet('请填写改动描述、选择技能改动，或为武将勾选视频动态立绘——至少填一项'); return }
+          if (!form.editNotes.trim() && !form.pickedSkills.length && !addSkillFilled && !modeRulesFilled && !videoEditSelected && !onlineRequested) {
+            errSet(form.type === 'character' ? '请填写改动描述、修改或新增技能，或开启联机适配、视频动态立绘，至少填一项。' : '请填写改动描述或选择要修改的内容，至少填一项。'); return
+          }
         } else {
           if (form.type === 'card' && !form.cardEffect.trim()) { errSet('请填写卡牌效果'); return }
           if (form.type === 'character' && !filledSkills.length) { errSet('请至少填写一个技能'); return }
@@ -1270,6 +1275,10 @@ window.__ModuleLoader__.load({
           : (type === 'character'
           ? newSkillRows
           : [{ name: form.title.trim() || '新卡牌', desc: form.cardEffect.trim() }]);
+        var wholeCharacterOnline = onlineRequested && editingExisting && !pickedSkillRows.length && !newSkillRows.length;
+        if (wholeCharacterOnline) {
+          skills.push({ name: '联机适配', desc: '为武将 ' + form.entryId + ' 的全部技能适配联机，保留单机玩法。' });
+        }
         if (editingExisting && portraitVideo) {
           var videoNodeName = '视频动态立绘', videoNodeNumber = 1;
           while (skills.some(function (s) { return s.name === videoNodeName })) { videoNodeName = '视频动态立绘 ' + (++videoNodeNumber) }
@@ -1293,7 +1302,7 @@ window.__ModuleLoader__.load({
           dispatch.check();
           return fetch('/noname-kit-api/tasks', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, packageLayout: packageLayout, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
+            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, packageLayout: packageLayout, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, onlineRequested: onlineRequested || undefined, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
           }).then(function (r) { return r.json() }).then(function (reg) {
             if (!reg.ok) { recheckIds(); throw new Error(reg.error || '任务注册失败') }
             registeredTaskId = taskId;
@@ -1370,7 +1379,14 @@ window.__ModuleLoader__.load({
               (editingExisting ? '静态立绘独立处理，先核对目标武将原有图片并沿用作为回退；本次未填图片路径不代表缺图，仅实际缺少静态图时说明。' : '静态立绘独立处理，已提供时用于加载或播放失败的回退；未提供时说明缺图。') +
                (generationOnly ? '' : '不把视频或势力图登记为静态立绘图片。复制成功不等于已验证播放，交付时分别说明复制、播放实现和实际验证结果。')
             : '';
-          var characterOptionsBlock = [factionBlock, portraitVideoBlock, mechanicReferenceBlock,
+          var onlineBlock = onlineRequested ? [
+            '── 联机适配 ──',
+            wholeCharacterOnline ? '适配目标武将的全部技能，保留未要求更改的玩法和局内文本。「联机适配」仅为验收节点，不创建同名技能。'
+              : editingExisting ? '仅适配本次勾选或新增的技能，保留其他技能。' : '适配新武将的全部技能。',
+            '单机和联机都要可用。按 noname-extension-dev 的「联机兼容与界面同步」核对目标引擎和官方同类实现，把联机范围和主客机交互列入确认清单。',
+            '核对扩展加载与技能注册，逐技能处理选择回传、状态同步和单次结算。交付时给出主机、客机互换操作者的验证步骤，未实测的项目标明未验证。'
+          ].join('\n') : '';
+          var characterOptionsBlock = [onlineBlock, factionBlock, portraitVideoBlock, mechanicReferenceBlock,
             !generationOnly && (factionBlock || portraitVideoBlock) ? '以上勾选项属于本任务需求，交付检查一并覆盖。手动模式只生成源码成品；素材复制遵守用户已授权范围，用户要求全部手动时提供资源清单与放置位置。' : ''
           ].filter(Boolean).join('\n');
           var layoutBlock = '';
@@ -1398,6 +1414,10 @@ window.__ModuleLoader__.load({
           var packageBlock = packageMeta
             ? '── 新扩展包信息 ──\n' + JSON.stringify(packageMeta, null, 2)
             : '';
+          var confirmationRequest = (isMechanic
+            ? '执行请求: 加载 noname-extension-dev 后读取 references/custom-mechanic.md。按约定生成可调用的机制定义并接入目标引擎。'
+            : '执行请求: 请按 noname-extension-dev 开发。') +
+            '逐技能或逐条规则核对需求。清单和实现都要保留我指定的条件，不要自行补充例外或替代效果。有选择时，先核实每个选项能否实际完成。问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。';
           var text;
           if (isMechanic) {
             text = [
@@ -1422,7 +1442,7 @@ window.__ModuleLoader__.load({
               mechanic.scope ? '影响范围: ' + mechanic.scope : '',
               mechanic.end ? '结束条件: ' + mechanic.end : '',
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
-              '执行请求: 加载 noname-extension-dev 后读取 references/custom-mechanic.md。按约定生成可调用的机制定义并接入目标引擎，逐条核对需求，问清会改变玩法的待定项，给出【需求理解确认】清单。等我回复「确认」后开始实现。',
+              confirmationRequest,
               '任务节点名称（noname_skills_written）: ' + title,
             ].filter(Boolean).join('\n');
           } else if (isMode && !editingExisting) {
@@ -1444,7 +1464,7 @@ window.__ModuleLoader__.load({
               '── 玩法细节(用户原话,逐条理解,不得增删主规则) ──',
               form.rules.trim(),
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
-              '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
+              confirmationRequest,
               form.idPrefix.trim() ? '内部 ID 命名规则:模式名/新增技能的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,面向玩家展示的名称与描述写入 translate，内部规则技按实际展示需要设置。' : '',
             ].filter(Boolean).join('\n');
           } else if (editingExisting) {
@@ -1472,7 +1492,7 @@ window.__ModuleLoader__.load({
               (audioBlock || ''),
               characterOptionsBlock,
               layoutBlock,
-              '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
+              confirmationRequest,
               (newSkillRows.length && form.idPrefix.trim() ? '内部 ID 命名规则:新增技能的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,中文显示名写入 translate。' : ''),
             ].filter(Boolean).join('\n');
           } else if (isEdit) {
@@ -1498,7 +1518,7 @@ window.__ModuleLoader__.load({
               (dieAudioBlock || ''),
               characterOptionsBlock,
               layoutBlock,
-              '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
+              confirmationRequest,
               form.idPrefix.trim() ? '内部 ID 命名规则:新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,中文显示名写入 translate。' : '',
             ].filter(Boolean).join('\n');
           } else {
@@ -1527,7 +1547,7 @@ window.__ModuleLoader__.load({
               (dieAudioBlock || ''),
               characterOptionsBlock,
               layoutBlock,
-              '执行请求: 请按 noname-extension-dev 逐技能或逐条规则核对需求，问清会改变玩法的待定项，再给出完整的【需求理解确认】清单。等我回复「确认」后开始实现。',
+              confirmationRequest,
               form.idPrefix.trim() ? '内部 ID 命名规则:所有新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文(如 ' + form.idPrefix.trim() + 'tianfa),中文显示名写入 translate——防止跨扩展包命名冲突。' : '',
             ].filter(Boolean).join('\n');
           }
@@ -1749,6 +1769,14 @@ window.__ModuleLoader__.load({
           h('textarea', { className: 'nnk-textarea', style: { minHeight: '120px' }, value: form.rules, placeholder: '例: 全场按 冬→春→夏→秋 每 3 轮轮换季节;准备阶段强制执行当季效果——冬:少摸一张牌或流失1点体力;春:多摸一张牌或回复1点体力…', onChange: function (ev) { set('rules')(ev.target.value) } })),
           e('div', 'nnk-hint', 'AI 会核对当前引擎和规则实现，把逐条规则列入【需求理解确认】清单。你回复「确认」后开始实现。进游戏实测后，逐条规则点「确认无误」完成任务。')
         ] : null,
+        form.type === 'character' ? h('div', { key: 'online-option', className: 'nnk-character-option' },
+          h('label', { className: 'nnk-option-toggle nnk-switch' }, '适配联机',
+            h('input', { type: 'checkbox', role: 'switch', checked: onlineRequested, disabled: form.busy,
+              'aria-describedby': skillScope + '-online-hint', onChange: function (ev) { set('onlineRequested')(ev.target.checked) } })),
+          h('div', { id: skillScope + '-online-hint', className: 'nnk-hint' }, editingExisting
+            ? '单独开启时适配全部技能。勾选或新增技能后，仅适配这些技能。'
+            : '保留单机玩法，兼顾主机和客机的操作与结算。')
+        ) : null,
         editingExisting && !isMechanic ? [
           form.type === 'mode' && form.entryList.length ? [
             e('label', 'nnk-label', '编辑目标（游戏模式）'),
@@ -1768,7 +1796,7 @@ window.__ModuleLoader__.load({
             ? e('div', 'nnk-hint', '此包没有检测到可编辑的' + (form.type === 'card' ? '卡牌' : '武将') + '(若确实有,先点「🔨 建立区块索引」或确认该包有 extension.js)')
             : null,
           form.entryId && form.entrySkills.length ? [
-            e('label', 'nnk-label', '该' + (form.type === 'card' ? '卡牌' : '武将') + '的技能(勾选要修改的并在框里写清改成什么;不勾 = 不改技能)' + (form.entrySkillsLoading ? '(加载中…)' : '')),
+            e('label', 'nnk-label', '该' + (form.type === 'card' ? '卡牌' : '武将') + '的技能' + (onlineRequested ? '（只做联机适配时，勾选后可留空文本和注释）' : '(勾选要修改的并在框里写清改成什么;不勾 = 不改技能)') + (form.entrySkillsLoading ? '(加载中…)' : '')),
             h('div', {}, form.entrySkills.map(function (en) {
               var picked = form.pickedSkills.filter(function (p) { return p.id === en.id })[0];
               return h('div', { key: en.id, style: { marginBottom: '6px' } },
@@ -4607,6 +4635,7 @@ window.__ModuleLoader__.load({
         }).then(function (r) { return r.json() }).then(function (fb) {
           if (!fb.ok) throw new Error(fb.error || '记录失败');
           // 列表打开后可能在对话里改过文案，反馈以服务端刚保存的任务为准。
+          var onlineRequested = fb.task.type === 'character' && fb.task.onlineRequested === true;
           var specs = (fb.task.cardSkills || fb.task.skills || []).filter(function (s) {
             return s.textMode && (!skill || task.type === 'card' || s.name === skill);
           }).map(function (s) {
@@ -4621,8 +4650,11 @@ window.__ModuleLoader__.load({
             '任务ID: ' + task.id,
             '目标扩展文件夹: ' + task.folder,
             task.mechanic ? '自定义机制: ' + task.mechanic.id + '（' + task.mechanic.kind + '）。核对机制定义及其相关调用方，参考 references/custom-mechanic.md。' : '',
-            specs.length && (fb.task.target?.id || fb.task.title) ? (fb.task.type === 'card' ? '目标卡牌' : '目标武将') + ' ' + (fb.task.target?.id || fb.task.title) : '',
-            skill ? '问题技能: ' + skill : '',
+            (specs.length || onlineRequested) && (fb.task.target?.id || fb.task.title) ? (fb.task.type === 'card' ? '目标卡牌' : '目标武将') + ' ' + (fb.task.target?.id || fb.task.title) : '',
+            onlineRequested ? '联机适配：本轮修复仍需兼顾单机与联机。按「联机兼容与界面同步」核对相关技能在主机和客机的操作、回传与结算，未实测项标明未验证。' : '',
+            onlineRequested && !specs.length
+              ? '任务验收节点（仅用于回报进度）: ' + JSON.stringify(skill ? [skill] : fb.task.skills.map(function (s) { return s.name }))
+              : skill ? '问题技能: ' + skill : '',
             specs.length ? specs.join('\n') + '\n写入带上本任务的 taskId。按所属武将或卡牌核对同名技能的内部 ID。仅当我明确要求修改受保护的文案时，带 reviseSkillText=true 提交新稿供我核对。保留原有的 poptip 引用，除非我明确要求更改引用。改玩法须另行确认。' : '',
             '当前轮次: 第 ' + fb.task.rounds + ' 轮',
             '── 问题描述/游戏内表现/报错 ──',
@@ -4752,7 +4784,7 @@ window.__ModuleLoader__.load({
             h('b', { 'data-nnk-literal': true }, task.displayName || task.id)
           ),
           task.displayName ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, '任务 ID：' + task.id) : null,
-          h('div', { className: 'nnk-taskmeta' }, e('span', 'nnk-ui-text', '📂 '), task.folder + ' · 返工 ' + task.rounds + ' 轮 · ' + fmt(task.updatedAt)),
+          h('div', { className: 'nnk-taskmeta' }, e('span', 'nnk-ui-text', '📂 '), task.folder + (task.onlineRequested ? ' · 需适配联机' : '') + ' · 返工 ' + task.rounds + ' 轮 · ' + fmt(task.updatedAt)),
           task.imageFile ? h('div', { className: 'nnk-taskmeta', 'data-nnk-literal': true }, e('span', 'nnk-ui-text', '📷 '), '已交付图片: ' + task.imageFile) : null,
           skills.length
             ? e('div', 'nnk-taskmeta nnk-ui-text', (isMechanicTask ? '机制确认进度: ' : isModeTask ? '规则确认进度: ' : '技能确认进度: ') + skills.filter(function (s) { return s.status === 'confirmed' }).length + '/' + skills.length + (isModeTask ? ' · 模式任务:不涉及图片' : (needsImage && !task.imageFile ? (task.target ? ' · 编辑任务:不涉及图片' : ' · 📷 缺图片(不登记图片不会自动完成)') : '')) + (audioNeed(task) ? ' · 🔊 缺配音(已登记的配音复制齐才会自动完成)' : ''))

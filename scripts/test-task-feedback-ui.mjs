@@ -158,7 +158,7 @@ try {
     '二、弃置一张与展示牌颜色不同的手牌，令该角色本回合不能使用或打出展示牌。',
     '若该角色没有手牌，则本次选择取消，不消耗发动次数。',
   ].join('\n')
-  await createTask(home, { id: uiId, folder: '当前包', title: '测试武将', image: 'test.png', skills: [
+  await createTask(home, { id: uiId, folder: '当前包', type: 'character', title: '测试武将', onlineRequested: true, image: 'test.png', skills: [
     { name: '其他已确认', textMode: 'exact', desc: '不能随其他技能反馈的原文', implementationNote: '仅属于其他技能' },
     { name: '问题技能', desc: description, textMode: 'exact', implementationNote: '只在有手牌时开放选人' },
     { name: '另一个已确认', desc: '旧版任务说明' },
@@ -324,6 +324,8 @@ try {
   check(prompt.includes('skills 只填本轮实际修复的任务技能名称') && prompt.includes('不要照抄整个任务清单')
     && prompt.includes('同时列入 skills 和 retestSkills') && prompt.includes('未修改的已确认技能不得列入 retestSkills'), '反馈 prompt 明确仅回传本轮修复及精确重测规则')
   const saved = await getTask(home, uiId)
+  check(saved.onlineRequested === true && textOf(tree).includes('需适配联机') && prompt.includes('联机适配') &&
+    prompt.includes('客机') && prompt.includes('单机'), '任务列表展示联机要求，反馈沿用持久化的单机和联机要求')
   check(saved.displayName === label && !prompt.includes(label), '列表名称在反馈后保留且不进入给模型的任务消息')
   check(saved.skills.map(skill => skill.status).join() === 'confirmed,open,confirmed' && saved.feedbacks[0].issue === issue,
     '反馈真实落盘仅打开问题技能，其余确认状态保留')
@@ -378,6 +380,8 @@ try {
   await flush()
   check((await getTask(home, taskId)).feedbacks.at(-1).issue === '第二份草稿' && !feedbackBox(taskId)
     && feedbackBox(uiId)?.props.value === '第一份草稿' && trees() === 2, '提交一份反馈只清除对应草稿，两棵技能树保持展开')
+  check(!textOf(row(taskId)).includes('需适配联机') && !prompts.at(-1).content.some(item => item.text?.includes('联机适配')),
+    '相邻的旧任务不继承其他武将的联机要求')
   button(taskActions(taskId), '🔁 反馈').props.onClick()
   feedbackBox(taskId).props.onChange({ target: { value: '即将移除的任务' } })
   button(row(taskId), '收起').props.onClick()
@@ -410,6 +414,19 @@ try {
   check(latest.includes(JSON.stringify(newDescription)) && !latest.includes(JSON.stringify(description))
     && latest.includes('reviseSkillText=true'), '即使从旧列表提交反馈，也只把最新确认的原文发给 AI')
   check(latest.includes('测试武将') && latest.includes('edited_skill') && latest.includes('poptip'), '改稿后的反馈带上武将和已绑定的技能 ID，提醒保留提示引用')
+  const onlineId = '整将适配'
+  const online = await createTask(home, { id: onlineId, folder: '当前包', type: 'character', target: { kind: 'character', id: 'sample_hero' },
+    onlineRequested: true, skills: [{ name: '联机适配' }] })
+  assert.ok(online.ok)
+  listedIds.add(onlineId)
+  await reload(7)
+  button(taskActions(onlineId), '🔁 反馈').props.onClick()
+  feedbackBox(onlineId).props.onChange({ target: { value: '客机点取消后还在等待' } })
+  button(row(onlineId), '提交反馈').props.onClick()
+  await flush()
+  const onlinePrompt = outputText(prompts.at(-1).content)
+  check(onlinePrompt.includes('目标武将 sample_hero') && onlinePrompt.includes('["联机适配"]') && !onlinePrompt.includes('问题技能: 联机适配'),
+    '整将适配反馈有目标武将和验收节点，避免把联机适配当成游戏技能')
   console.log('全部通过:' + passed + ' 项')
 } finally {
   await rm(home, { recursive: true, force: true })

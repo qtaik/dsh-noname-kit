@@ -111,7 +111,7 @@ async function reuseHint(ctx, { refs, ranges }) {
   const rows = readSummary(current, ranges)
   if (!sources.length && !rows) return
   const definitions = sources.length ? '上轮清单前已返回的源码位置（本机文件快照未变）：' + sources.slice(0, 8).join('、') + '。' : ''
-  return definitions + rows + '按确认清单核对生效与排除条件，不照搬参考中的额外行为。上下文缺失、片段截断或存在冲突时，核实影响结果的分支。保留写入前检查和成品验证。'
+  return definitions + rows + '按确认清单实现。不要用相近动作的限制替换原条件。核对选项与后续动作的实际限制是否一致，避免选了却无法执行。缺失、截断或冲突处只补查影响结果的分支。保留写入前检查和成品验证。'
 }
 
 function registerResearchHints(ctx) {
