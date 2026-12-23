@@ -157,6 +157,19 @@ try {
       assert.match(rejected.value.error, /至少修改一处/)
       assert.equal(await tasks.getTask(home, unchanged.id), null)
 
+      const online = editBase(entry, '仅联机')
+      for (const value of [false, 'true']) {
+        assert.equal((await request('POST', '/noname-kit-api/tasks', { ...online, onlineRequested: value })).status, 400)
+      }
+      const accepted = await request('POST', '/noname-kit-api/tasks', { ...online, onlineRequested: true })
+      assert.equal(accepted.status, 200)
+      const task = await tasks.getTask(home, online.id)
+      assert.equal(task.onlineRequested, true)
+      assert.equal(task.mechanic.rules, '')
+      assert.equal(task.mechanic.description, entry.description.trim())
+      assert.deepEqual(task.skills.map(skill => skill.name), [entry.name.trim()])
+      ok(task.target.id === entry.id, entry.kind + ' 仅开启联机即可提交，沿用原机制')
+
       const timing = editBase(entry, '时机')
       const result = await request('POST', '/noname-kit-api/tasks', { ...timing, mechanic: { ...timing.mechanic, invocation: ' 新的调用时机 ' } })
       assert.equal(result.status, 200)

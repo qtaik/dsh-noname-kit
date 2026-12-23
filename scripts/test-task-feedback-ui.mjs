@@ -415,9 +415,10 @@ try {
     && latest.includes('reviseSkillText=true'), '即使从旧列表提交反馈，也只把最新确认的原文发给 AI')
   check(latest.includes('测试武将') && latest.includes('edited_skill') && latest.includes('poptip'), '改稿后的反馈带上武将和已绑定的技能 ID，提醒保留提示引用')
   const onlineId = '整将适配'
-  const online = await createTask(home, { id: onlineId, folder: '当前包', type: 'character', target: { kind: 'character', id: 'sample_hero' },
+  const online = await createTask(home, { id: onlineId, folder: '当前包', target: { kind: 'character', id: 'sample_hero' },
     onlineRequested: true, skills: [{ name: '联机适配' }] })
   assert.ok(online.ok)
+  check(online.task.type === 'character' && online.task.onlineRequested, '兼容未传类型的武将联机任务')
   listedIds.add(onlineId)
   await reload(7)
   button(taskActions(onlineId), '🔁 反馈').props.onClick()
@@ -425,8 +426,39 @@ try {
   button(row(onlineId), '提交反馈').props.onClick()
   await flush()
   const onlinePrompt = outputText(prompts.at(-1).content)
-  check(onlinePrompt.includes('目标武将 sample_hero') && onlinePrompt.includes('["联机适配"]') && !onlinePrompt.includes('问题技能: 联机适配'),
+  check(!onlinePrompt.includes('整个扩展包') && onlinePrompt.includes('沿用原任务的适配范围') && onlinePrompt.includes('目标武将 sample_hero') && onlinePrompt.includes('["联机适配"]') && !onlinePrompt.includes('问题技能: 联机适配'),
     '整将适配反馈有目标武将和验收节点，避免把联机适配当成游戏技能')
+  let refreshKey = 7
+  for (const [type, target, label, extra] of [
+    ['character', 'sample_hero', '目标武将', {}],
+    ['card', 'sample_card', '目标卡牌', {}],
+    ['mode', 'sample_mode', '目标模式', {}],
+    ['mechanic', 'sample_rule', '自定义机制:', { title: '共用规则', mechanic: { id: 'sample_rule', kind: 'shared-rule', description: '每人每轮可用一次' } }],
+  ]) {
+    const id = 'online-' + type
+    const result = await createTask(home, { id, folder: '当前包', type, target: { kind: type, id: target },
+      onlineRequested: true, onlineScope: 'package', skills: [{ name: extra.title || '联机适配' }], ...extra })
+    assert.ok(result.ok, result.error)
+    listedIds.add(id)
+    await reload(++refreshKey)
+    const stored = await getTask(home, id)
+    check(stored.onlineRequested === true && stored.onlineScope === 'package' && textOf(row(id)).includes('需适配联机（整个扩展包）'), label + '保存整包联机要求并在列表展示')
+    button(taskActions(id), '🔁 反馈').props.onClick()
+    feedbackBox(id).props.onChange({ target: { value: '换成客机时看不到选项' } })
+    button(row(id), '提交反馈').props.onClick()
+    await flush()
+    const reply = outputText(prompts.at(-1).content)
+    check(reply.includes(label + ' ' + target) && reply.includes('联机适配') && reply.includes('主机和客机') &&
+      reply.includes('整个扩展包「当前包」') && reply.includes('目标武将') === (type === 'character') && !reply.includes('问题技能:'), label + '反馈沿用联机要求并指向正确的目标')
+  }
+  const unresolvedMode = await createTask(home, { id: '动态模式', folder: '当前包', type: 'mode',
+    target: { kind: 'mode', id: '' }, onlineRequested: true, skills: [{ name: '联机适配' }] })
+  check(!unresolvedMode.task.target && unresolvedMode.task.onlineRequested, '动态注册的模式保留联机要求，等待确认具体目标')
+  const mismatch = await createTask(home, { id: '类型不符', folder: '当前包', type: 'card',
+    target: { kind: 'character', id: 'sample_hero' }, onlineRequested: true, onlineScope: 'package' })
+  check(!mismatch.task.onlineRequested && !mismatch.task.onlineScope, '卡牌任务不能把联机要求绑定到武将目标')
+  const disabled = await createTask(home, { id: '关闭联机', folder: '当前包', type: 'character', onlineScope: 'package' })
+  check(!disabled.task.onlineRequested && !disabled.task.onlineScope, '单独传入范围不会意外启用联机')
   console.log('全部通过:' + passed + ' 项')
 } finally {
   await rm(home, { recursive: true, force: true })

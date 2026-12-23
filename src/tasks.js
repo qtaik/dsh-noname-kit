@@ -189,7 +189,7 @@ function descriptionOf(skills) {
  * target 标记编辑已有条目。packageMeta 记录新包需求，名称取目标目录名。
  * 写入工具以登记的 writeMode 为准。
  */
-export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, newFaction, portraitVideo, onlineRequested, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
+export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, newFaction, portraitVideo, onlineRequested, onlineScope, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
   return withJsonFileLock(tasksPath(dshHome), async () => {
     if (typeof id !== 'string' || !ID_RE.test(id.trim())) {
       return { ok: false, error: `任务ID「${id}」不合法:只允许中文/字母/数字/下划线/连字符,长度 1-64。` }
@@ -237,6 +237,13 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
       && typeof target.id === 'string' && (target.kind === 'mode' ? ID_RE.test(target.id.trim()) : isEntryId(target.id.trim()))
       ? { kind: target.kind, id: target.id.trim() }
       : null
+    // 旧任务可省略武将类型，动态注册的模式可能需要在对话中定位。
+    const onlineTargetMatches = !target || taskTarget?.kind === taskType ||
+      (taskType === 'mode' && target.kind === 'mode' && target.id === '')
+    // 旧版表单只要求适配武将或所选技能，反馈时不能扩大旧任务的范围。
+    const online = onlineRequested === true && onlineTargetMatches
+      ? { onlineRequested: true, ...(onlineScope === 'package' ? { onlineScope } : {}) }
+      : {}
     const creatingCharacter = taskType === 'character' && !target;
     // 兼容早期只为武将任务记录结构的工坊。
     const layout = packageLayout ?? characterLayout
@@ -280,7 +287,7 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
       charInfo: String(charInfo || '').slice(0, 500),
       newFaction: faction,
       portraitVideo: video,
-      ...(characterOptionsAllowed && onlineRequested === true ? { onlineRequested: true } : {}),
+      ...online,
       pile: pile && pile.join ? { join: true, entries: String(pile.entries || '').slice(0, 2000) } : { join: false, entries: '' },
       imageSource: taskType === 'mechanic' ? '' : String(imageSource ?? image ?? '').trim().slice(0, 500),
       imageFile: '',

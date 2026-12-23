@@ -439,6 +439,14 @@ try {
     fieldByLabel(label).props.onChange({ target: { value } })
     await flush()
   }
+  const onlineSwitch = () => findAll(n => n.type === 'button' && n.props.role === 'switch' && n.props['aria-label'] === '适配联机')[0]
+  const setOnline = async (checked) => {
+    const control = onlineSwitch()
+    assert.equal(control.props.type, 'button')
+    if (control.props['aria-checked'] !== checked) control.props.onClick()
+    await flush()
+    assert.equal(onlineSwitch().props['aria-checked'], checked)
+  }
   const toggle = async (label, checked) => {
     assert.ok(checkbox(label), '存在勾选项：' + label)
     checkbox(label).props.onChange({ target: { checked } })
@@ -474,8 +482,10 @@ try {
     ok(requests.length === requestCount && sent.length === sentCount, '未填完整时不登记任务或发送消息')
   }
   const factionColor = () => findAll(n => n.type === 'input' && n.props.type === 'color')[0]
-  const noOnline = ({ body, message }) => !body.onlineRequested && !message.includes('联机适配')
-  const requestsOnline = ({ body, message }) => body.onlineRequested === true &&
+  const noOnline = ({ body, message }) => !body.onlineRequested && !body.onlineScope && !message.includes('联机适配') && !message.includes('整个扩展包')
+  const requestsOnline = ({ body, message }) => body.onlineRequested === true && body.onlineScope === 'package' &&
+    message.split('── 联机适配 ──').length === 2 && message.includes('整个扩展包「' + body.folder + '」') &&
+    !message.includes('仅适配') && ['全部武将与技能', '卡牌及其附属技能', '自定义机制', '游戏模式'].every(part => message.includes(part)) &&
     ['联机适配', '单机', '主机', '客机', '回传', '结算', '未验证'].every(part => message.includes(part))
   const noCharacterOptions = (result) => noOnline(result) && result.body.newFaction === null && result.body.portraitVideo === ''
     && !result.message.includes('星海势力') && !result.message.includes('星海 图.png') && !result.message.includes('动态 立绘.MP4')
@@ -483,8 +493,19 @@ try {
     && !result.message.includes('references/custom-faction.md') && !result.message.includes('references/video-portrait.md')
 
   mount()
-  ok(checkbox('创建新势力') && checkbox('使用视频作为动态立绘') && checkbox('适配联机')?.props.role === 'switch', '新建武将可用滑动开关选择联机适配')
-  ok(!checkbox('创建新势力').props.checked && !checkbox('使用视频作为动态立绘').props.checked && !checkbox('适配联机').props.checked, '武将选项默认关闭')
+  ok(checkbox('创建新势力') && checkbox('使用视频作为动态立绘') && onlineSwitch(), '新建武将可用滑动开关选择联机适配')
+  const switchRow = findAll(n => n.props.className === 'nnk-character-option' && textOf(n).includes('适配联机'))[0]
+  ok(textOf(switchRow) === '适配联机' && !checkbox('适配联机') && !onlineSwitch().props['aria-describedby'], '联机选项只显示标题和滑块')
+  ok(!checkbox('创建新势力').props.checked && !checkbox('使用视频作为动态立绘').props.checked && onlineSwitch().props['aria-checked'], '首次填表默认开启联机，势力和视频仍关闭')
+  await setOnline(false)
+  mount({ appearance: 'modern' })
+  ok(!onlineSwitch().props['aria-checked'], '关闭后重开工坊仍保持关闭')
+  await setOnline(true)
+  mount({ projectTarget: { folder: 'A', folders: ['A'], type: 'card' }, appearance: 'modern' })
+  await flush()
+  ok(form().type === 'card' && onlineSwitch().props['aria-checked'], '再次开启后在工作台填写另一类型也保持开启')
+  await setOnline(false)
+  mount()
   ok(!findAll(n => ['factionName', 'factionImage', 'portraitVideo'].includes(n.props['data-nnk-field'])).length, '未勾选时不渲染附属输入框')
   const skillName = findAll(n => n.type === 'input' && String(n.props.placeholder).startsWith('技能名'))[0]
   skillName.props.onChange({ target: { value: '远航' } })
@@ -509,8 +530,8 @@ try {
   await change('图片路径', 'D:\\素材 文件\\静态立绘.png')
   ok(checkbox('自定义势力颜色') && !checkbox('自定义势力颜色').props.checked && !factionColor(), '势力颜色默认使用引擎样式')
   const defaultOptions = await submitTask('options-default-color')
-  ok(noOnline(defaultOptions), '未勾选时保持原有任务范围')
-  await toggle('适配联机', true)
+  ok(noOnline(defaultOptions), '关闭后不发送联机任务或范围')
+  await setOnline(true)
   const defaultMeta = { name: '我的扩展', author: '', intro: '', version: '1.0' }
   assert.deepEqual(defaultOptions.body.packageMeta, defaultMeta)
   ok(defaultOptions.message.includes(JSON.stringify(defaultMeta, null, 2)), '武将新包未填作者和简介时保留空值，版本默认 1.0')
@@ -566,7 +587,7 @@ try {
   const manualDraft = await submitTask('manual-no-game', { generationOnly: true })
   assert.equal(manualDraft.body.writeMode, 'manual')
   ok(requestsOnline(manualDraft) && manualDraft.message.includes('缺少目标引擎证据'), '无目录手动交付也保留联机需求与验证限制')
-  await toggle('适配联机', false)
+  await setOnline(false)
   assert.deepEqual(manualDraft.body.packageMeta, defaultMeta)
   ok(!/D:\\Games\\noname|noname_copy_|游戏目录\(/.test(manualDraft.message) &&
     ['等我回复「确认」', 'noname_write_extension', 'info.json', '供用户手动放置', 'video/'].every(part => manualDraft.message.includes(part)),
@@ -595,7 +616,7 @@ try {
   ok(single.body.packageLayout === 'single' && single.message.includes('文件结构：单文件') && !single.message.includes('character-modules.md'), '单文件明确写在入口，不引入分文件说明')
   clickRadio('文件结构split')
   await flush()
-  await toggle('适配联机', true)
+  await setOnline(true)
   const split = await submitTask('layout-split')
   ok(requestsOnline(split), '新包选择分文件后仍传达联机要求')
   assert.equal(split.body.packageLayout, 'split')
@@ -616,7 +637,8 @@ try {
   console.log('场景 11:卡牌和模式不携带武将选项')
   clickRadio('类型card')
   await flush()
-  ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘') && !checkbox('适配联机'), '切到卡牌后隐藏武将专用选项')
+  ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘') && onlineSwitch().props['aria-checked'], '切到卡牌后仍开启联机，隐藏武将专用选项')
+  await setOnline(false)
   ok(fieldByLabel('卡牌效果').props.value === '' && !findAll(n => n.type === 'label' && textOf(n).startsWith('注释')).length, '切换卡牌时不使用武将技能的原文或注释')
   await change('卡牌效果', '摸两张牌。')
   await change('扩展作者', '卡牌作者')
@@ -630,17 +652,30 @@ try {
   assert.deepEqual(newCard.body.packageMeta, cardMeta)
   ok(newCard.body.skills[0].desc === '摸两张牌。' && !newCard.message.includes(privateNote) && !newCard.message.includes('局内技能文本'), '新卡牌不携带隐藏的技能要求')
   ok(newCard.message.includes(JSON.stringify(cardMeta, null, 2)), '卡牌新包下发元数据且版本留空使用默认值')
+  await setOnline(true)
+  const onlineCard = await submitTask('online-card-new')
+  ok(requestsOnline(onlineCard) && onlineCard.message.includes('卡牌及其附属技能') && onlineCard.message.includes('牌堆配置') &&
+    !onlineCard.message.includes('新武将的全部技能'), '卡牌可单独开启联机，核对附属技能和牌堆')
+  assert.deepEqual(onlineCard.body.skills, newCard.body.skills)
+  assert.deepEqual(onlineCard.body.pile, newCard.body.pile)
   clickRadio('类型mode')
   await flush()
   await change('一句话核心玩法', '各自为战')
   await change('玩法细节描述', '最后存活者获胜')
-  ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘') && !checkbox('适配联机'), '切到模式后隐藏武将专用选项')
+  ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘') && onlineSwitch().props['aria-checked'], '切到模式后仍开启联机，隐藏武将专用选项')
+  await setOnline(false)
   ok(layout('split').props.checked, '新模式使用 ES Module，沿用所选包结构')
   const splitMode = await submitTask('options-mode')
   ok(noCharacterOptions(splitMode) && splitMode.body.packageLayout === 'split' && splitMode.message.includes('mode/<模式ID>.js') && !splitMode.message.includes('card/'), '模式任务只下发模式目录')
   clickRadio('文件结构single')
   await flush()
+  await setOnline(true)
   const singleMode = await submitTask('mode-single')
+  ok(requestsOnline(singleMode) && singleMode.message.includes('保留单机玩法') &&
+    !singleMode.message.includes('其余 AI 补位') && !singleMode.body.skills.length, '新模式适配联机时保留游戏人数和规则，不强制单人加 AI')
+  assert.equal(singleMode.body.modeNum, splitMode.body.modeNum)
+  assert.equal(singleMode.body.modeRules, splitMode.body.modeRules)
+  await setOnline(false)
   ok(singleMode.body.packageLayout === 'single' && singleMode.message.includes('文件结构：单文件') && !singleMode.message.includes('mode/'), '单文件模式没有分文件说明')
   clickRadio('文件结构split')
   await flush()
@@ -654,23 +689,30 @@ try {
   await flush()
   folderSelect().props.onChange({ target: { value: '已有包' } })
   await flush()
-  ok(form().goal === 'create' && checkbox('创建新势力') && checkbox('使用视频作为动态立绘') && checkbox('适配联机'), '已有包的新增武将显示相同的武将选项')
+  ok(form().goal === 'create' && checkbox('创建新势力') && checkbox('使用视频作为动态立绘') && onlineSwitch(), '已有包的新增武将显示相同的武将选项')
   clickRadio('写入方式manual')
   await flush()
   ok(!findAll(n => ['packageAuthor', 'packageIntro', 'packageVersion'].includes(n.props['data-nnk-field'])).length, '切换已有包时隐藏新包字段')
-  await toggle('适配联机', true)
+  await setOnline(true)
   const existingCreate = await submitTask('options-existing-new')
   ok(requestsOnline(existingCreate), '向已有包添加武将时保留联机需求')
-  await toggle('适配联机', false)
+  await setOnline(false)
   ok(!hasLayout() && keepsLayout(existingCreate), '已有包新增武将只沿用实际结构')
   clickRadio('类型mode')
   await flush()
   clickRadio('目标create')
   await flush()
+  await setOnline(true)
   const addMode = await submitTask('mode-existing-add')
+  ok(requestsOnline(addMode), '已有包新增模式可适配联机')
+  await setOnline(false)
   ok(!hasLayout() && keepsLayout(addMode) && addMode.message.includes('向已有扩展包添加独立模式') && !addMode.message.includes('创建全新扩展包') && !addMode.body.target && !addMode.body.packageMeta, '追加独立模式保留原结构和原有游戏模式')
   clickRadio('类型card')
   await flush()
+  ok(!onlineSwitch().props['aria-checked'], '切换类型不会恢复该类型之前单独使用的状态')
+  await setOnline(true)
+  ok(requestsOnline(await submitTask('online-card-add')), '已有包新增卡牌同样适配全包')
+  await setOnline(false)
   ok(!hasLayout() && keepsLayout(await submitTask('card-existing-add')), '已有包新卡牌保留原结构')
   clickRadio('类型character')
   await flush()
@@ -694,7 +736,7 @@ try {
   entrySelect().props.onChange({ target: { value: 'e-existing' } })
   await flush()
   await change('武将改动描述', '体力调整为 4')
-  ok(!checkbox('创建新势力') && checkbox('使用视频作为动态立绘') && checkbox('适配联机')?.props.role === 'switch', '编辑已有武将同样提供适配联机开关')
+  ok(!checkbox('创建新势力') && checkbox('使用视频作为动态立绘') && onlineSwitch(), '编辑已有武将同样提供适配联机开关')
   await toggle('使用视频作为动态立绘', true)
   const existingEdit = await submitTask('options-existing-edit')
   ok(!hasLayout() && keepsLayout(existingEdit), '编辑已有武将不继承新包的结构选择')
@@ -717,13 +759,13 @@ try {
   await toggle('使用视频作为动态立绘', false)
   ok(!findAll(n => n.props['data-nnk-field'] === 'portraitVideo').length && form().portraitVideo.includes('动态 立绘.MP4'), '关闭编辑视频选项时隐藏字段并保留草稿')
   await expectBlocked('至少填一项')
-  await toggle('适配联机', true)
+  await setOnline(true)
   const onlyOnline = await submitTask('options-online-only')
   ok(requestsOnline(onlyOnline) && onlyOnline.body.target.id === 'e-existing' && onlyOnline.body.skills.length === 1 &&
     onlyOnline.body.skills[0].name === '联机适配' && !onlyOnline.body.skills[0].textMode &&
-    onlyOnline.message.includes('全部技能') && onlyOnline.message.includes('验收') && !onlyOnline.message.includes('── 新增技能'),
-    '只开联机开关即可适配当前武将，任务节点只供验收，不创建同名技能')
-  await toggle('适配联机', false)
+    onlyOnline.body.skills[0].desc.includes('整个扩展包') && onlyOnline.message.includes('验收') && !onlyOnline.message.includes('── 新增技能'),
+    '只开联机开关即可适配整个扩展包，任务节点只供验收，不创建同名技能')
+  await setOnline(false)
   await change('武将改动描述', '体力调整为 5')
   const editWithoutVideo = await submitTask('options-edit-no-video')
   ok(noCharacterOptions(editWithoutVideo) && editWithoutVideo.body.skills.length === 1 && editWithoutVideo.body.skills[0].name === '修改 e-existing', '取消视频仅去掉附加要求，仍可单独提交原有修改')
@@ -750,12 +792,12 @@ try {
   sameNameSkill.props.onChange()
   await flush()
   await toggle('使用视频作为动态立绘', false)
-  await toggle('适配联机', true)
+  await setOnline(true)
   const selectedOnline = await submitTask('options-online-selected')
   ok(requestsOnline(selectedOnline) && selectedOnline.body.skills.length === 1 && selectedOnline.body.skills[0].skillId === 'skill-video-name' &&
-    selectedOnline.body.skills[0].textMode === 'keep' && selectedOnline.message.includes('仅适配') && selectedOnline.message.includes('保留现有原文'),
-    '只为勾选技能适配联机，无须改文案或另填注释')
-  await toggle('适配联机', false)
+    selectedOnline.body.skills[0].textMode === 'keep' && selectedOnline.message.includes('只限定玩法与文案改动') && selectedOnline.message.includes('保留现有原文'),
+    '勾选技能不缩小联机范围，也不增加其他技能的文案授权')
+  await setOnline(false)
   await expectBlocked('勾选的技能')
   await toggle('使用视频作为动态立绘', true)
   await change('注释', '此技能每轮限一次')
@@ -774,12 +816,45 @@ try {
   entrySelect().props.onChange({ target: { value: 'e-card' } })
   await flush()
   await change('卡牌改动描述', '调整牌面说明')
-  ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘') && !checkbox('适配联机'), '卡牌编辑不显示武将视频与势力选项')
+  ok(!checkbox('创建新势力') && !checkbox('使用视频作为动态立绘') && onlineSwitch().props['aria-checked'] === false, '卡牌编辑不显示武将视频与势力选项')
   ok(requests.some(r => r.url.includes('/entry-skills') && r.url.includes('id=e-card') && r.url.includes('kind=card')), '查询卡牌技能时带上卡牌类型')
   const cardEdit = await submitTask('options-card-edit', { registeredSkills: [{ name: '卡牌验收节点' }] })
   ok(cardEdit.message.includes('- 卡牌验收节点'), '派单按任务实际登记的节点名回传进度')
   ok(cardEdit.body.target.kind === 'card' && noCharacterOptions(cardEdit) && !cardEdit.body.skills.some(s => s.name.startsWith('视频动态立绘')), '卡牌编辑不提交视频路径或附加节点')
 
+
+  await change('卡牌改动描述', '')
+  await expectBlocked('至少填一项')
+  await setOnline(true)
+  const wholeCard = await submitTask('online-card-edit')
+  ok(requestsOnline(wholeCard) && wholeCard.body.target.id === 'e-card' && wholeCard.body.skills.length === 1 &&
+    wholeCard.body.skills[0].name === '联机适配' && wholeCard.message.includes('卡牌及其附属技能'), '只开滑块可适配已有卡牌')
+  req(r => r.url.includes('/entry-skills') && r.url.includes('id=e-card')).reply({ ok: true, skills: [{ id: 'card_a', name: '附属技' }] })
+  await flush()
+  checkbox('card_a(附属技)').props.onChange()
+  await flush()
+  const pickedCard = await submitTask('online-card-skill')
+  ok(requestsOnline(pickedCard) && pickedCard.body.skills.length === 1 &&
+    pickedCard.body.skills.length === 1 && pickedCard.body.skills[0].skillId === 'card_a' && pickedCard.body.skills[0].textMode === 'keep',
+    '选中一个附属技能时仍适配全包并保留原文')
+
+  clickRadio('类型mode')
+  await flush()
+  requests.filter(r => r.url.includes('/entries') && r.url.includes('kind=mode') && !r.answered).at(-1).reply({
+    ok: true, entries: [{ id: 'e-night', name: '夜战', file: 'mode/night.js' }, { id: 'e-day', name: '日战', file: 'mode/day.js' }]
+  })
+  await flush()
+  await change('新增或调整的规则', '')
+  await setOnline(true)
+  await expectBlocked('请先选择要修改的模式')
+  entrySelect().props.onChange({ target: { value: 'e-night' } })
+  await flush()
+  const modeOnly = await submitTask('online-mode-edit')
+  ok(requestsOnline(modeOnly) && modeOnly.body.target.id === 'e-night' && modeOnly.message.includes('mode:e-night') &&
+    modeOnly.message.includes('保留其他模式') && modeOnly.body.skills.length === 1 && modeOnly.body.skills[0].name === '联机适配',
+    '编辑模式时可单独提交全包适配，保留其他模式的玩法')
+  await setOnline(false)
+  await expectBlocked('至少填一项')
 
   console.log('场景 16:按目标会话预设检查派单')
   mount()
@@ -850,9 +925,11 @@ try {
 
   console.log('场景 17:三类机制按各自字段登记，派单保留确认流程')
   mount()
-  await toggle('适配联机', true)
+  await setOnline(true)
   clickRadio('类型mechanic')
   await flush()
+  ok(onlineSwitch().props['aria-checked'], '切换到自定义机制也保持联机设置')
+  await setOnline(false)
   const commonMechanicFields = ['调用时机', '判定与结算', '规则说明']
   const checkMechanicExample = (name) => {
     const fields = commonMechanicFields.map(fieldByLabel)
@@ -872,11 +949,14 @@ try {
   clickRadio('写法版本module')
   await flush()
   const singleMechanic = await submitTask('mechanic-single')
-  ok(!checkbox('适配联机') && noOnline(singleMechanic), '切换到自定义机制不带入武将联机要求')
+  ok(onlineSwitch().props['aria-checked'] === false && noOnline(singleMechanic), '自定义机制可关闭联机要求')
   ok(singleMechanic.body.packageLayout === 'single' && !singleMechanic.message.includes('mechanic/'), '单文件机制留在入口')
   clickRadio('文件结构split')
   await flush()
+  await setOnline(true)
   const typed = await submitTask('mechanic-type')
+  ok(requestsOnline(typed), '新增机制提交全包联机要求')
+  await setOnline(false)
   ok(typed.body.packageLayout === 'split' && typed.message.includes('mechanic/cs_reserve.js') && !typed.message.includes('character/'), '每项机制按实际 ID 分文件')
   ok(typed.body.type === 'mechanic' && typed.body.mechanic.kind === 'skill-type' && typed.body.mechanic.parameters === '该技能提供的候选触发时机' && typed.body.imageSource === '' && !('imageFile' in typed.body), '技能类型带参数且无需登记图片')
   ok(typed.body.mechanic.invocation === '每轮开始时由技能持有者选择' && typed.message.includes('调用时机: 每轮开始时由技能持有者选择'), '技能类型的调用时机随任务登记并派单')
@@ -938,6 +1018,13 @@ try {
   fieldByLabel('选择已有机制').props.onChange({ target: { value: 'cs_draw' } })
   await flush()
   checkMechanicExample('轮首补给')
+  await expectBlocked('请至少修改一项机制内容')
+  await setOnline(true)
+  const adaptMechanic = await submitTask('online-mechanic-edit')
+  ok(requestsOnline(adaptMechanic) && adaptMechanic.body.target.id === 'cs_draw' && adaptMechanic.body.mechanic.rules === '' &&
+    adaptMechanic.body.skills.length === 1 && adaptMechanic.body.skills[0].name === '轮首补给' && !adaptMechanic.message.includes('本次规则改动:'),
+    '已有机制只开启联机时沿用原规则和验收节点')
+  await setOnline(false)
   await expectBlocked('请至少修改一项机制内容')
   await change('调用时机', '每逢偶数轮开始时')
   const timingOnly = await submitTask('mechanic-timing-only')
@@ -1039,7 +1126,7 @@ try {
     taskGet().reply(records)
     req(r => r.url.endsWith('/history?folder=A')).reply(archiveA)
     await flush()
-    assert.ok(checkbox('适配联机'), '工坊和项目工作台都提供适配联机选项')
+    assert.ok(onlineSwitch(), '工坊和项目工作台都提供适配联机选项')
     const history = findAll(n => n.props.className === 'nnp-used-ids')[0]
     if (!options.projectTarget || options.appearance !== 'modern') {
       ok(!history && textOf(tree).includes('已用任务ID: ') && textOf(tree).includes('A-03(已归档)'), '浮窗和经典外观保留原来的历史提示')

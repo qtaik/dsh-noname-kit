@@ -1053,7 +1053,7 @@ export function apply(ctx, config) {
                   const proposal = mechanism.mechanic
                   const hasOtherChanges = proposal.kind === 'skill-type' ? proposal.parameters
                     : proposal.kind === 'global-rule' && (proposal.activation || proposal.scope || proposal.end)
-                  if (body.title.trim() === existing.name.trim() && proposal.description === existing.description.trim() &&
+                  if (body.onlineRequested !== true && body.title.trim() === existing.name.trim() && proposal.description === existing.description.trim() &&
                       !proposal.rules && !proposal.invocation && !hasOtherChanges) {
                     return json(400, { ok: false, error: '请至少修改一处机制内容。可单独修改名称、规则说明、调用时机、判定与结算或此类别的其他字段。' })
                   }
