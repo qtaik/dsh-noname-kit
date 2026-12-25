@@ -26,7 +26,8 @@ export function createPresetToolRegistrar(registerTools, scopeApi = hostScopeApi
         disposers.length = 0
       }
       try {
-        registerTools({ tools: { register(definition) {
+        const onSessionEvent = handler => disposers.push(ctx.on('session/event', handler))
+        registerTools({ onSessionEvent, tools: { register(definition) {
           const wrapped = {
             ...definition,
             async execute(args, exec) {

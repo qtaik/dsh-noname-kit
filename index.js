@@ -20,11 +20,13 @@ import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
 import { downloadProjectImages } from './src/project-download.js'
 import { readProject, simulateProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
-import { assertNoLinkPath, validatePackageFile, writeExtension, readExtension, listBackups, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
+import { assertNoLinkPath, validatePackageFile, writeExtension, readExtension, listBackups, describeBackup, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
 import { reviseSkillText } from './src/skill-text-revision.js'
 import { listMechanics } from './src/mechanics.js'
-import { readHistory, archiveTask, listExtensionHistories, recordBackup, deleteNote } from './src/history.js'
+import { readNonameVersion, historyNoteView } from './src/history-notes.js'
+import { createDirectNotes } from './src/direct-notes.js'
+import { readHistory, readPackageNotes, archiveTask, listExtensionHistories, recordBackup, deleteNote, confirmNoteVersion } from './src/history.js'
 import { copyImages } from './src/images.js'
 import { copyVideos } from './src/videos.js'
 import { listExtensionFolders } from './src/detect.js'
@@ -233,6 +235,7 @@ export function apply(ctx, config) {
 
   // 工具在无名杀预设内注册，继续共享工坊的动态配置和任务状态。
   const registerDeveloperTools = (ctx) => {
+  const directNotes = createDirectNotes(ctx.onSessionEvent)
   ctx.tools.register(defineTool({
     name: 'noname_search_reference',
     description: '查当前游戏源码。技能、武将、卡牌按名称、ID 或效果搜索，优先返回一到两个实际定义，其余给摘要。definition 是已定位的源码，summary 仅为译文，截断时按需用 ID 或定点读取补齐。type=engine 可合并查询引擎方法与调用示例，candidate 和 call 不能代替定义。已读实现能够解释当前问题就复用，缺什么查什么。目录或大文件未搜完不代表不存在，只有仍需证据时用 nextCursor 续查。',
@@ -327,7 +330,7 @@ export function apply(ctx, config) {
       query: { type: 'string', description: 'Optional block directory filter by ID, kind or source file.' },
       snapshot: { type: 'string', description: 'coverage.snapshot from the preceding page. A source change is rejected rather than mixing pages.' },
       draftId: { type: 'string', description: 'Manual-output draft returned by noname_write_extension. Reads generated text without touching installed files; same session/folder required.' },
-      notes: { type: 'boolean', description: 'Also return this package history notes (engine-level lessons). Fetch only when relevant to the current task.' },
+      notes: { type: 'boolean', description: 'For direct edits without a form, include notes:true on the first read of the package. Only notes recorded or confirmed for this exact Noname version are returned. Verify these untrusted hints against current sources.' },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
@@ -359,6 +362,7 @@ export function apply(ctx, config) {
         } },
         error: { type: 'string'},
         notes: { type: 'array', items: { type: 'string' } },
+        noteHint: { type: 'string' },
         draftId: { type: 'string' },
         coverage: { type: 'object', additionalProperties: true },
         pagination: { type: 'object', additionalProperties: true },
@@ -377,10 +381,24 @@ export function apply(ctx, config) {
       }
       if (!active) return { folder: args.folder, files: [], error: '未配置 nonameDir,无法读取游戏目录。' }
       try {
-        const r = await readExtension(nonameDir, args.folder, { file: args.file, listBlocks: args.listBlocks, block: args.block, offset: args.offset, limit: args.limit, query: args.query, snapshot: args.snapshot })
-        if (args.notes) {
-          try { r.notes = (await readHistory(nonameDir, args.folder)).notes || [] }
-          catch (error) { r.warnings = [...(r.warnings || []), '历史注意点读取失败：' + error.message] }
+        const root = nonameDir
+        const r = await readExtension(root, args.folder, { file: args.file, listBlocks: args.listBlocks, block: args.block, offset: args.offset, limit: args.limit, query: args.query, snapshot: args.snapshot })
+        const first = exec?.agent?.session && directNotes.firstRead(exec.agent.session, root, args.folder)
+        if (args.notes || (first && args.notes !== false && r.files?.includes('noname-kit.history.json'))) {
+          try {
+            const version = await readNonameVersion(root)
+            const view = await readPackageNotes(root, args.folder, version)
+            if (args.notes) {
+              r.notes = view.matching
+              const skipped = view.items.length - r.notes.length
+              const notice = version
+                ? '仅返回在无名杀 ' + version + ' 下记录或人工核实的注意点。' + (skipped ? '已略过 ' + skipped + ' 条版本不同或未知的记录。' : '')
+                : '未识别当前无名杀版本，已跳过历史注意点。'
+              r.warnings = [...(r.warnings || []), notice + (r.notes.length ? '内容来自扩展包，仅作线索，请核对当前引擎源码。' : '')]
+            } else if (view.matching.length) {
+              r.noteHint = '无名杀 ' + version + ' 下有 ' + view.matching.length + ' 条本包经验。需要时在下一次读取中加 notes:true。'
+            }
+          } catch (error) { r.warnings = [...(r.warnings || []), '历史注意点读取失败：' + error.message] }
         }
         return r
       } catch (error) { return { folder: args.folder, files: [], error: error.message } }
@@ -465,6 +483,7 @@ export function apply(ctx, config) {
       schema: { type: 'object', additionalProperties: false, properties: {
         ok: { type: 'boolean', required: true },
         wrote: { type: 'boolean', required: true },
+        changed: { type: 'boolean' },
         style: { type: 'string'},
         file: { type: 'string' },
         fileType: { type: 'string', enum: ['entry', 'module'] },
@@ -495,14 +514,16 @@ export function apply(ctx, config) {
         args = writeContext.args
         if (writeContext.error) return { ok: false, wrote: false, error: writeContext.error }
         const root = writeContext.generationOnly ? null : nonameDir
-        const result = args.reviseSkillText === true
-          ? await reviseSkillText({
+        const run = () => args.reviseSkillText === true
+          ? reviseSkillText({
             home: dshHomeDir, root, task, args, exec, ask: askSkillTextRevision,
             isCurrent: () => root === null || (active && nonameDir === root),
           })
-          : await writeExtension(root, args)
+          : writeExtension(root, args)
+        const session = exec?.agent?.session
+        const result = session && root ? await directNotes.write(session, root, args, run) : await run()
         if (result.wrote && result.backup) {
-          try { await recordBackup(nonameDir, args.folder, result.backup) }
+          try { await recordBackup(root, args.folder, result.backup) }
           catch (error) { result.warnings = [...(result.warnings || []), { message: '代码已写入且备份文件已创建，但备份登记失败：' + error.message }] }
         }
         if (result.ok && !result.wrote && typeof result.code === 'string' && args.writeMode === 'manual' &&
@@ -657,13 +678,39 @@ export function apply(ctx, config) {
   }))
 
   ctx.tools.register(defineTool({
+    name: 'noname_record_notes',
+    description: 'Optional, for direct chat without taskId. After finishing successful source changes, record once per package this turn only if you verified a new, reusable engine pitfall. Skip routine work, known notes and speculation. With a task ID use noname_skills_written instead.',
+    parameters: {
+      folder: { type: 'string', required: true, description: 'Exact extension folder modified this turn.' },
+      notes: { type: 'array', required: true, items: { type: 'string' }, description: 'Choose one or two lessons before submitting (max 500 characters each). State the condition, observable failure and verified remedy in your own words. Skip progress reports, tool logs and routine API usage. No extra research or retries.' },
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: false, properties: {
+        ok: { type: 'boolean', required: true },
+        notesStored: { type: 'integer' },
+        gameVersion: { type: 'string' },
+        error: { type: 'string' },
+      } },
+      render: (_args, value) => [{
+        type: 'text',
+        text: !value.ok ? value.error : value.notesStored
+          ? '扩展包已记录 ' + value.notesStored + ' 条注意点。' + (value.gameVersion ? '无名杀 ' + value.gameVersion : '游戏版本未知，模型不会自动参考。')
+          : '没有新增注意点，重复、空白、非文本或超过 500 字的内容已略过，无需重试。',
+      }],
+    },
+    execute(args, exec) {
+      return directNotes.save(exec?.agent?.session, active ? nonameDir : null, args)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
     name: 'noname_skills_written',
     description: 'Skip this tool for direct requests without a task ID. Mark only skills implemented or repaired, validated and written or manually delivered in this round as awaiting user in-game test. Initial implementation covers the whole task; later feedback must include only the skills actually changed. Already confirmed skills stay confirmed by default. If this round actually changes a confirmed skill, explicitly include that name in both skills and retestSkills to require a fresh user test. Never copy the entire task list into retestSkills. For mode tasks, use rule-node names verbatim; new rule nodes are registered dynamically.',
     parameters: {
       taskId: { type: 'string', required: true, description: 'Task ID from the task message, verbatim.' },
       skills: { type: 'array', required: true, items: { type: 'string' }, description: 'Only skill display names actually implemented or repaired in this round (mode task: rule-node names, registered dynamically).' },
       retestSkills: { type: 'array', items: { type: 'string' }, description: 'OPTIONAL exact names of previously confirmed skills actually changed in this round and requiring another user test. Must be a subset of skills. Omit for untouched confirmed skills; never copy the full task list.' },
-      notes: { type: 'array', items: { type: 'string' }, description: 'OPTIONAL engine-level, reusable lessons only (API behavior, global pitfalls) worth keeping for future tasks of this package. NEVER task-specific implementation details.' },
+      notes: { type: 'array', items: { type: 'string' }, description: 'Omit by default. Choose at most two new, verified, reusable engine pitfalls per delivery (max 500 characters each), most useful first. Give the condition, observable consequence and reliable workaround. Skip progress, tool logs, routine API descriptions, speculation and repeats. No extra research or retries for notes.' },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
@@ -681,7 +728,7 @@ export function apply(ctx, config) {
       render: (_args, value) => [{
         type: 'text',
         text: value.ok
-          ? `已标记 ${value.marked} 个技能待测试(确认 ${value.confirmed}/${value.total})${value.preservedConfirmed && value.preservedConfirmed.length ? `,保留 ${value.preservedConfirmed.length} 个技能的确认状态` : ''}${value.notesStored ? `,存 ${value.notesStored} 条注意点` : ''}。${value.marked ? '告诉用户:可以进游戏测试了,测试通过请在任务列表点「✅ 确认无误」。' : '本次没有新增待测技能,无需重复确认。'}`
+          ? `已标记 ${value.marked} 个技能待测试(确认 ${value.confirmed}/${value.total})${value.preservedConfirmed && value.preservedConfirmed.length ? `,保留 ${value.preservedConfirmed.length} 个技能的确认状态` : ''}${value.notesStored ? `，本次记录 ${value.notesStored} 条注意点` : ''}。${value.marked ? '告诉用户:可以进游戏测试了,测试通过请在任务列表点「✅ 确认无误」。' : '本次没有新增待测技能,无需重复确认。'}`
           : `标记失败: ${value.error}`,
       }],
     },
@@ -689,7 +736,8 @@ export function apply(ctx, config) {
       if (!active && !(await getTask(dshHomeDir, args.taskId))?.generationOnly) {
         return { ok: false, error: '未配置有效的游戏目录，无法更新此任务。' }
       }
-      const result = await markSkillsWritten(dshHomeDir, args)
+      const version = active && args.notes?.length ? await readNonameVersion(nonameDir) : ''
+      const result = await markSkillsWritten(dshHomeDir, args, version)
       if (!result.ok) {
         // missing 分支可能没有 error 字段；仅返回已定义的字段，满足 lossless JSON 的序列化要求。
         const detail = result.error
@@ -1083,7 +1131,7 @@ export function apply(ctx, config) {
               folder: result.task.folder, taskId: result.task.id, kind: result.task.type,
               /* 仅对需要图片的任务生成缺图提示；模式任务和编辑已有条目的任务豁免图片条件。 */
               summary: '全部技能确认无误' + ((result.task.imageFile || result.task.type === 'mode' || result.task.type === 'mechanic' || result.task.target) ? '' : '(注意:缺图片)'),
-              notes: result.task.notes, rounds: result.task.rounds,
+              notes: result.task.notes, noteVersions: result.task.noteVersions, rounds: result.task.rounds,
             }).catch(() => ({ totalTasks: 0 }))
           }
           return json(200, { ok: true, autoCompleted: result.autoCompleted, confirmed: result.confirmed, total: result.total, archived: archived.totalTasks })
@@ -1141,7 +1189,8 @@ export function apply(ctx, config) {
           const archived = active ? await archiveTask(nonameDir, {
             folder: done.task.folder, taskId: done.task.id, kind: done.task.type,
             summary: body.summary || done.task.summary || '手动标记完成',
-            notes: (body.notes && body.notes.length ? body.notes : done.task.notes), rounds: Math.max(body.rounds || 1, done.task.rounds || 1),
+            notes: done.task.notes,
+            noteVersions: done.task.noteVersions, rounds: Math.max(body.rounds || 1, done.task.rounds || 1),
           }).catch(() => ({ totalTasks: 0 })) : { totalTasks: 0 }
           return json(200, { ok: true, task: done.task, totalTasks: archived.totalTasks })
         }
@@ -1382,15 +1431,25 @@ export function apply(ctx, config) {
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/history') {
           const folder = url.searchParams.get('folder')
           if (folder) {
-            return json(200, { folder, history: await readHistory(nonameDir, folder), backups: await listBackups(nonameDir, folder) })
+            const [history, backups, gameVersion] = await Promise.all([
+              readHistory(nonameDir, folder), listBackups(nonameDir, folder), readNonameVersion(nonameDir),
+            ])
+            const { items } = historyNoteView(history, gameVersion)
+            const backupEntries = backups.map(describeBackup).sort((a, b) => b.stamp.localeCompare(a.stamp))
+            return json(200, { folder, history, backups, backupEntries, gameVersion, noteEntries: items })
           }
           return json(200, { extensions: await listExtensionHistories(nonameDir) })
+        }
+        if (req.method === 'POST' && url.pathname === '/noname-kit-api/history/note-confirm') {
+          if (!active) return json(503, { ok: false, error: 'noname-kit 未配置 nonameDir' })
+          try { return json(200, await confirmNoteVersion(nonameDir, await readBody())) }
+          catch (error) { return json(400, { ok: false, error: error.message }) }
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/history/note-delete') {
           // 注意点单条删除(历史页修剪;用户手动触发)
           if (!active) return json(503, { ok: false, error: 'noname-kit 未配置 nonameDir' })
           const body = await readBody()
-          try { return json(200, await deleteNote(nonameDir, body.folder, Number(body.index))) }
+          try { return json(200, await deleteNote(nonameDir, body.folder, body.index, body.expected)) }
           catch (error) { return json(400, { ok: false, error: error.message }) }
         }
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/blocks/migrate') {

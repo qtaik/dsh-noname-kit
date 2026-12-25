@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { checkFidelity, assembleBlocks } from '../src/blocks.js'
 import { writeExtension } from '../src/write.js'
+import { createDirectNotes } from '../src/direct-notes.js'
 import { resolveWriteContext } from '../src/write-context.js'
 import * as guardModule from '../src/guard.js'
 import { createGeneratedOutputStore, generatedOutputOwner } from '../src/generated-output.js'
@@ -109,7 +110,7 @@ try {
   const index = readFileSync(new URL('../index.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
   const tools = new Map()
   const host = {
-    ctx: { tools: { register(t) { tools.set(t.name, t) } } }, defineTool: (t) => t, active: true, nonameDir: dir, dshHomeDir: dir,
+    createDirectNotes, ctx: { onSessionEvent() {}, tools: { register(t) { tools.set(t.name, t) } } }, defineTool: (t) => t, active: true, nonameDir: dir, dshHomeDir: dir,
     writeExtension, resolveWriteContext, recordBackup: async () => {}, getTask, markSkillsWritten,
     generatedOutputs: createGeneratedOutputStore(), generatedOutputOwner,
   }

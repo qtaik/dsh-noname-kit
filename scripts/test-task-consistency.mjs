@@ -23,7 +23,7 @@ if (workerMode) {
   for (let index = 0; index < 6; index++) {
     assert.equal((await tasks.createTask(home, taskInput(`worker-${worker}-${index}`))).ok, true)
     await history.recordBackup(game, 'Pack', `backup/${worker}-${index}.js`)
-    await history.archiveTask(game, { folder: 'Pack', taskId: 'shared', notes: [`worker-${worker}-${index}`] })
+    await history.archiveTask(game, { folder: 'Pack', taskId: 'shared', notes: [`事件 worker-${worker}-${index} 结束后不能再修改目标。`] })
   }
   assert.equal((await tasks.setSkillStatus(home, { taskId: 'parallel-skills', skill: `Skill${worker}`, status: 'confirmed' })).ok, true)
 } else {
@@ -230,13 +230,13 @@ if (workerMode) {
       history.pruneBackupRecords(game, 'Pack', ['backup/0-0.js', 'backup/1-0.js']),
       history.deleteNote(game, 'Pack', 0),
       history.recordBackup(game, 'Pack', 'backup/new.js'),
-      history.archiveTask(game, { folder: 'Pack', taskId: 'new', notes: ['new-note'] }),
+      history.archiveTask(game, { folder: 'Pack', taskId: 'new', notes: ['角色离场后需要重新检查目标。'] }),
     ])
     const result = await history.readHistory(game, 'Pack')
     assert.equal(result.backups.length, 23)
     assert.equal(result.notes.length, 24)
     assert.ok(result.tasks.some(task => task.taskId === 'new'))
-    assert.ok(result.notes.includes('new-note'))
+    assert.ok(result.notes.includes('角色离场后需要重新检查目标。'))
   })
   await test('completed tasks can be labeled and reset without editing the underlying game or delivery record', async () => {
     const taskId = 'label-01'

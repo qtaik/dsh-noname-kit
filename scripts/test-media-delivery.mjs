@@ -59,6 +59,7 @@ result = await voice('normalized-skill', 'A', [
 check(result.ok && result.task.skills[0].audioFiles.length === 2 && result.autoCompleted === false, 'normalized skill aliases are grouped once without overwriting earlier voice files')
 await create('batch', { imageSource: 's', skills: [{ name: 'One', audios: ['one'] }, { name: 'Two', audios: ['two'] }], dieAudios: ['die'] })
 await image('batch')
+await tasks.markSkillsWritten(home, { taskId: 'batch', skills: ['One', 'Two'], notes: ['技能复用其他角色的配音时，不能只按技能显示名匹配文件。'] }, '1.11.6')
 for (const skill of ['One', 'Two']) await tasks.setSkillStatus(home, { taskId: 'batch', skill, status: 'confirmed' })
 result = await voice('batch', 'A', [
   { source: '1', target: 'skill/one.mp3', skill: 'One' },
@@ -68,6 +69,7 @@ result = await voice('batch', 'A', [
 check(result.ok && result.autoCompleted && result.task.status === 'done', 'mixed multi-skill and die batch completes after all registrations')
 check(result.task.skills.every(skill => skill.audioFiles.length === 1) && result.task.dieAudioFiles.length === 1, 'every copied voice is registered to its owner')
 const history = await readHistory(game, 'A')
+check(history.noteVersions['技能复用其他角色的配音时，不能只按技能显示名匹配文件。'].join() === '1.11.6', 'media completion retains the recorded game version')
 check(history.tasks.length === 1 && history.tasks[0].taskId === 'batch' && history.tasks[0].folder === 'A', 'completion archives exactly once under the task package')
 check(copies.every(call => call.args.folder === 'A'), 'no rejected cross-package request reaches a copy transport')
 await create('archive-failure')

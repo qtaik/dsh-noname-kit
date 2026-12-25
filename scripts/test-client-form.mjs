@@ -264,15 +264,16 @@ try {
   const histB = req((r) => r.url.includes('/history?folder=B'))
   ok(extA && histA && extB && histB, '两个包的 extension/history 请求都发出')
   extB.reply({ code: 'game.import("extension",function(){})' })   // B：老式 game.import
-  histB.reply({ folder: 'B', history: { tasks: [], notes: [] }, backups: [] })
+  histB.reply({ folder: 'B', gameVersion: '1.11.6', history: { tasks: [], notes: ['同版经验', '旧版经验'] },
+    noteEntries: [{ text: '同版经验', matches: true }, { text: '旧版经验', matches: false }], backups: [] })
   await flush()
   const infoB = form().currentInfo
   ok(String(infoB).indexOf('B') >= 0 && String(infoB).indexOf('classic') >= 0, 'B 的读取结果先落地:' + infoB)
   extA.reply({ code: 'a\nb\nc\nd\ne\n' })                          // A:6 行、module 写法,迟到
-  histA.reply({ folder: 'A', history: { tasks: [], notes: ['A 的注意点'] }, backups: [] })
+  histA.reply({ folder: 'A', gameVersion: '1.11.5', noteEntries: [{ text: 'A 的注意点', matches: true }], history: { tasks: [], notes: ['A 的注意点'] }, backups: [] })
   await flush()
   ok(form().currentInfo === infoB, '旧包 A 的迟到读取结果不覆盖新包 B 的提示')
-  ok((form().notes || []).length === 0, '旧包 A 的注意点不混进当前包(任务消息里报的是条数)')
+  ok(form().notes.length === 1 && form().noteGameVersion === '1.11.6', '迟到的版本和注意点不混进当前包，只统计同版经验')
 
   // ── 3) 条目技能竞态:选了 b1(慢)再选 b2(快) ──
   console.log('场景 3:条目技能先发后至')
@@ -330,6 +331,8 @@ try {
   postTasks.reply({ ok: true })
   await flush()
   ok(sent.length === 1, '任务消息发给了会话')
+  ok(sent[0].includes('无名杀 1.11.6 下有 1 条注意点') && sent[0].includes('notes:true') && !/同版经验|旧版经验|A 的注意点/.test(sent[0]),
+    '已有包任务提示同版经验数量，不向消息注入包内经验正文')
   const msg = sent[0] || ''
   ok(msg.indexOf('编辑已有扩展包') >= 0, '消息口径 = 编辑已有扩展包')
   ok(msg.indexOf('当前不存在') < 0, '消息不再自称「目标文件夹当前不存在」')

@@ -133,6 +133,40 @@ window.__ModuleLoader__.load({
     CSS += '\n' + "/* Shared presentation styles; classic wrappers do not alter layout. */\n.nnk-settings-section,.nnk-task-skills{display:contents}\n.nnk-modal:focus{outline:none}\n.nnk-scope .nnk-panel{max-height:min(var(--nnk-panel-limit,560px),calc(100vh - var(--nnk-panel-y,8px) - 12px))!important}\n.nnk-scope .nnk-panel-body{box-sizing:border-box;min-height:0}\n.nnk-modern .nnk-card,.nnk-modern .nnk-group{box-shadow:none}\n.nnk-modern .nnk-hint{font-size:12px;line-height:1.75}\n.nnk-modern .nnk-smallbtn,.nnk-modern .nnk-copy{font-size:12px;line-height:1.55}\n.nnk-modern .nnk-smallbtn:disabled{opacity:.45;cursor:default}\n.nnk-modern .nnk-badge{font-size:11px;line-height:1.6;padding:3px 8px;border-radius:6px;white-space:normal}\n.nnk-modern .nnk-mini{min-height:100px;font-size:13px;line-height:1.75;padding:12px;border-radius:8px}\n.nnk-modern .nnk-mini:focus{border-color:var(--dsw-alias-brand-primary)}\n.nnk-modern .nnk-note{padding:10px 12px;line-height:1.75;overflow-wrap:anywhere}\n.nnk-modern .nnk-cmd{max-width:100%;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;padding:12px}\n.nnk-modern .nnk-online-dashboard{display:flex;flex-direction:column;align-items:stretch;gap:18px;min-width:0}\n.nnk-modern .nnk-online-dashboard>.nnk-card{margin:0}\n.nnk-modern .nnk-online-notice{padding:14px 18px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:1.7}\n.nnk-modern .nnk-online-notice .nnk-hint{margin-top:5px}\n.nnk-modern .nnk-online-status{padding:18px 20px}\n.nnk-modern .nnk-online-title{font-size:14px;font-weight:600;margin-bottom:10px}\n.nnk-modern .nnk-online-runtime{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center}\n.nnk-modern .nnk-online-runtime>*{grid-column:1/-1;margin-top:0}\n.nnk-modern .nnk-online-runtime>:first-child{grid-column:1;grid-row:1}\n.nnk-modern .nnk-online-runtime>.nnk-row{grid-column:2;grid-row:1;margin:0}\n.nnk-modern .nnk-online-runtime>.nnk-row button{margin:0}\n.nnk-modern .nnk-online-runtime>.nnk-phaseline{font-size:12px}\n.nnk-modern .nnk-online-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:16px}\n.nnk-modern .nnk-online-actions>.nnk-card{margin:0;padding:20px;min-width:0}\n.nnk-modern .nnk-online-primary>.nnk-hint{margin:10px 0 14px}\n.nnk-modern .nnk-online-primary>.nnk-row{gap:8px;margin-top:14px}\n.nnk-modern .nnk-online-primary .nnk-submit{font-size:12px;padding:10px 16px}\n.nnk-modern .nnk-online-primary>.nnk-input{font-variant-numeric:tabular-nums}\n.nnk-modern .nnk-online-primary>.nnk-copy{margin-right:6px}\n.nnk-modern .nnk-online-primary .nnk-danger{margin-left:auto}\n.nnk-modern .nnk-online-diagnostics{gap:16px}\n.nnk-modern .nnk-online-diagnostics>.nnk-card{margin:0;padding:20px;min-width:0}\n.nnk-modern .nnk-online-events .nnk-log{margin-top:12px;max-height:200px;padding:10px 12px;font-size:12px;line-height:1.9}\n.nnk-modern .nnk-online-events .nnk-log>.nnk-hint{margin:0}\n.nnk-modern .nnk-fold-head{display:flex;align-items:center;min-height:24px;font-size:13px;line-height:1.7;border-radius:4px}\n.nnk-modern .nnk-fold-head>b{display:flex;align-items:center;gap:5px}\n.nnk-modern .nnk-settings{padding:0;border:0;background:transparent}\n.nnk-modern .nnk-settings-section{display:block;padding:22px;border:1px solid var(--dsw-alias-border-l2);border-radius:12px;margin:0 0 16px;background:var(--dsw-alias-bg-layer-1);min-width:0}\n.nnk-modern .nnk-settings-section:last-child{margin-bottom:0}\n.nnk-modern .nnk-settings-heading{margin-top:0!important;line-height:1.7}\n.nnk-modern .nnk-settings-heading>b{display:block;font-size:15px;font-weight:600}\n.nnk-modern .nnk-settings-heading>.nnk-hint{display:block;margin:6px 0 14px}\n.nnk-modern .nnk-settings-section>.nnk-input{margin-top:12px}\n.nnk-modern .nnk-settings-section>.nnk-hint{margin-top:10px}\n.nnk-modern .nnk-settings-section>.nnk-radio{margin-top:8px!important;padding:12px}\n.nnk-modern .nnk-settings-section>.nnk-radio input{margin-right:6px;vertical-align:middle}\n.nnk-modern .nnk-settings-section>.nnk-radio .nnk-break{overflow-wrap:anywhere;word-break:normal}\n.nnk-modern .nnk-maintenance-row{padding-top:16px;margin-top:14px;border-top:1px solid var(--dsw-alias-border-l2)}\n.nnk-modern .nnk-settings-section>.nnk-maintenance-row:first-of-type{margin-top:0}\n.nnk-modern .nnk-maintenance-row>div:first-child{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline}\n.nnk-modern .nnk-maintenance-row>div:first-child>.nnk-hint{margin:0}\n.nnk-modern .nnk-settings-about{padding:4px 0 0;border:0;background:transparent}\n.nnk-modern .nnk-settings>.nnk-err,.nnk-modern .nnk-settings>.nnk-ok{margin:0 0 16px}\n.nnk-modern .nnk-task-list{min-width:0}\n.nnk-modern .nnk-task-list>.nnk-hint:first-child{margin:0 0 18px}\n.nnk-modern .nnk-task-list>.nnk-label{margin:24px 0 12px}\n.nnk-modern .nnk-task-list .nnk-taskrow{padding:20px;border-radius:12px;margin-bottom:16px;overflow-wrap:anywhere}\n.nnk-modern .nnk-task-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}\n.nnk-modern .nnk-task-title>.nnk-badge{margin:0}\n.nnk-modern .nnk-task-title>b{font-size:15px;overflow-wrap:anywhere}\n.nnk-modern .nnk-task-actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center;margin-top:14px}\n.nnk-modern .nnk-task-actions>.nnk-smallbtn{margin:0}\n.nnk-modern .nnk-task-actions>.nnk-danger{margin-left:auto}\n.nnk-modern .nnk-smallbtn.nnk-danger{color:var(--dsw-alias-state-error-primary)}\n.nnk-modern .nnk-task-skills{display:block;margin:20px 0 0 7px;padding-left:19px;border-left:1px solid var(--dsw-alias-border-l2)}\n.nnk-modern .nnk-task-skill{position:relative;padding:14px!important;margin:0 0 10px!important;border-radius:9px;background:var(--dsw-alias-bg-layer-2)}\n.nnk-modern .nnk-task-skill:before{content:\"\";position:absolute;left:-20px;top:27px;width:19px;height:1px;background:var(--dsw-alias-border-l2);pointer-events:none}\n.nnk-modern .nnk-task-skill-head{flex-wrap:wrap;row-gap:8px!important}\n.nnk-modern .nnk-task-skill-head>b{font-size:13px!important;overflow-wrap:anywhere}\n.nnk-modern .nnk-task-skill-head>.nnk-badge{margin-right:2px}\n.nnk-modern .nnk-task-skill-head>.nnk-smallbtn{margin:0}\n.nnk-modern .nnk-task-skill>.nnk-hint{margin-top:10px}\n.nnk-modern .nnk-task-skill .nnk-fbrow{padding:6px 10px;margin-top:8px;line-height:1.7;border-left-width:2px}\n.nnk-modern .nnk-task-feedback{margin-top:16px;padding-top:14px;border-top:1px solid var(--dsw-alias-border-l2)}\n.nnk-modern .nnk-task-feedback>.nnk-hint{margin-top:0}\n.nnk-modern .nnk-task-feedback>.nnk-smallbtn{margin-top:10px}\n.nnk-modern .nnk-history-overview{padding:0;border:0;background:transparent}\n.nnk-modern .nnk-history-overview>b{display:block;font-size:17px;margin-bottom:16px}\n.nnk-modern .nnk-history-overview .nnk-taskrow{margin:0 0 14px;padding:18px 20px}\n.nnk-modern .nnk-history-heading{display:flex;align-items:center;gap:8px;flex-wrap:wrap}\n.nnk-modern .nnk-history-heading>b{font-size:14px;overflow-wrap:anywhere}\n.nnk-modern .nnk-history-heading>.nnk-badge{margin:0!important}\n.nnk-modern .nnk-history-detail{padding:20px;background:var(--dsw-alias-bg-layer-2)}\n.nnk-modern .nnk-history-detail>b{display:block;font-size:15px;overflow-wrap:anywhere}\n.nnk-modern .nnk-history-note{align-items:center!important}\n.nnk-modern .nnk-history-note>.nnk-note{flex:1;min-width:0}\n.nnk-modern .nnk-tool-result{padding:16px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;line-height:1.75;min-width:0}\n.nnk-modern .nnk-tool-result>.nnk-note{margin-top:12px;font-size:12px}\n.nnk-modern .nnk-modal-mask{box-sizing:border-box;padding:24px;overscroll-behavior:contain}\n.nnk-modern .nnk-modal{position:relative;box-sizing:border-box;width:680px;max-width:100%;max-height:calc(100dvh - 48px);padding:26px 28px;border-radius:16px;box-shadow:none;overscroll-behavior:contain;scrollbar-gutter:stable}\n.nnk-modern .nnk-modal-close{display:flex;align-items:center;justify-content:center;position:absolute;right:20px;top:20px;width:28px;height:28px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;font:inherit}\n.nnk-modern .nnk-modal-close:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}\n.nnk-modern .nnk-modal>.nnk-modal-title,.nnk-modern .nnk-modal>.nnk-rm-head{padding-right:34px}\n.nnk-modern .nnk-modal-title{font-size:18px;font-weight:600;line-height:1.5;overflow-wrap:anywhere}\n.nnk-modern .nnk-modal>.nnk-modal-title{padding-bottom:18px;margin-bottom:0;border-bottom:1px solid var(--dsw-alias-border-l2)}\n.nnk-modern .nnk-modal-body{padding-top:8px}\n.nnk-modern .nnk-modal .nnk-label{margin:18px 0 8px}\n.nnk-modern .nnk-modal .nnk-code{white-space:pre-wrap;overflow-wrap:anywhere;min-height:110px;font-size:12px}\n.nnk-modern .nnk-modal-actions{gap:10px;margin-top:22px;padding-top:16px;border-top:1px solid var(--dsw-alias-border-l2)}\n.nnk-modern .nnk-modal-actions>.nnk-copy{margin-top:0}\n.nnk-modern .nnk-modal-actions>.nnk-copy:last-child{margin-left:auto}\n.nnk-modern .nnk-rm-head{gap:12px;align-items:flex-start}\n.nnk-modern .nnk-rm-head>.nnk-modal-title{margin:0}\n.nnk-modern .nnk-rm-code{margin-top:20px;padding:15px 16px;border-radius:10px;gap:12px}\n.nnk-modern .nnk-rm-codeval{font-size:26px;letter-spacing:4px}\n.nnk-modern .nnk-rm-code>.nnk-copy{margin-left:auto}\n.nnk-modern .nnk-rm-seats,.nnk-modern .nnk-rm-queue{grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));gap:10px;margin-top:16px}\n.nnk-modern .nnk-rm-queue{grid-template-columns:repeat(auto-fill,minmax(min(100%,128px),1fr))}\n.nnk-modern .nnk-seat{padding:14px 8px;gap:8px;border-radius:10px}\n.nnk-modern .nnk-seat-avatar{width:38px;height:38px;font-size:15px}\n.nnk-modern .nnk-seat-name{font-size:12px;font-weight:550}\n.nnk-modern .nnk-rm-ops{margin-top:22px;padding-top:4px}\n.nnk-modern .nnk-rm-ops>.nnk-hint{padding:12px 0}\n.nnk-modern .nnk-rm-ops .nnk-radios{gap:8px}\n.nnk-modern .nnk-rm-ops .nnk-radio{font-size:12px}\n.nnk-modern .nnk-inv-box{margin-top:20px}\n.nnk-modern .nnk-inv-row{padding:14px;margin-top:10px;border-radius:10px}\n.nnk-modern .nnk-inv-head{gap:8px}\n.nnk-modern .nnk-inv-head .nnk-smallbtn{margin:0}\n.nnk-modern .nnk-inv-state{white-space:normal;overflow-wrap:anywhere}\n.nnk-modern .nnk-panel{box-sizing:border-box;border-radius:14px;box-shadow:none}\n.nnk-modern .nnk-panel-head{padding:12px 14px;gap:12px;flex-shrink:0}\n.nnk-modern .nnk-panel-title{font-size:13px;line-height:1.6}\n.nnk-modern .nnk-panel-close{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;flex-shrink:0}\n.nnk-modern .nnk-panel-close:hover{background:var(--dsw-alias-bg-layer-2)}\n.nnk-modern .nnk-panel-body{padding:16px;min-height:0;overscroll-behavior:contain}\n.nnk-modern .nnk-panel .nnk-wrap{padding:0!important;height:auto}\n.nnk-modern .nnk-panel .nnk-page{padding:18px 14px}\n.nnk-modern .nnk-panel .nnk-tabs{padding:10px 6px}\n.nnk-modern .nnk-panel .nnk-tab{padding:7px 9px;font-size:12px}\n.nnk-modern .nnk-panel .nnk-appearancebar{margin-bottom:14px}\n.nnk-modern .nnk-panel .nnk-online-actions{grid-template-columns:minmax(0,1fr)}\n.nnk-modern .nnk-panel .nnk-settings-section,.nnk-modern .nnk-panel .nnk-online-actions>.nnk-card,.nnk-modern .nnk-panel .nnk-online-diagnostics>.nnk-card{padding:16px}\n.nnk-modern .nnk-panel .nnk-task-list .nnk-taskrow{padding:14px}\n.nnk-modern .nnk-panel .nnk-task-skills{padding-left:12px;margin-left:3px}\n.nnk-modern .nnk-panel .nnk-task-skill:before{left:-13px;width:12px}\n@media(max-width:650px){\n.nnk-modern .nnk-settings-section{padding:18px 16px}\n.nnk-modern .nnk-online-notice{padding:12px 14px}\n.nnk-modern .nnk-online-status,.nnk-modern .nnk-online-actions>.nnk-card,.nnk-modern .nnk-online-diagnostics>.nnk-card{padding:16px}\n.nnk-modern .nnk-online-runtime{column-gap:8px}\n.nnk-modern .nnk-task-list .nnk-taskrow{padding:16px}\n.nnk-modern .nnk-task-skills{padding-left:12px;margin-left:3px}\n.nnk-modern .nnk-task-skill{padding:12px!important}\n.nnk-modern .nnk-task-skill:before{left:-13px;width:12px}\n.nnk-modern .nnk-modal-mask{padding:12px}\n.nnk-modern .nnk-modal{padding:20px 16px;max-height:calc(100dvh - 24px);border-radius:12px}\n.nnk-modern .nnk-modal-title{font-size:16px}\n.nnk-modern .nnk-modal-actions>.nnk-copy{max-width:100%;text-align:left}\n.nnk-modern .nnk-rm-codeval{font-size:22px}\n.nnk-modern .nnk-rm-seats,.nnk-modern .nnk-rm-queue{grid-template-columns:repeat(auto-fit,minmax(min(100%,116px),1fr))}\n.nnk-modern .nnk-rm-queue{grid-template-columns:repeat(auto-fill,minmax(min(100%,116px),1fr))}\n.nnk-modern .nnk-modal-close{top:16px;right:12px}\n.nnk-modern .nnk-seat{padding:12px 6px}\n.nnk-modern .nnk-inv-row{padding:12px}\n}\n\n";
     CSS += '\n.nnk-scope .nnk-online-runtime>.nnk-row{flex-wrap:wrap}\n@media(max-width:650px){.nnk-modern .nnk-online-runtime{grid-template-columns:minmax(0,1fr)}.nnk-modern .nnk-online-runtime>.nnk-row{grid-column:1;grid-row:auto}}\n';
     CSS += '\n' + [
+      '.nnk-history-detail{--history-line:var(--nnp-line,var(--dsw-alias-border-l2));--history-fill:var(--nnp-field,var(--dsw-alias-bg-layer-1));--history-tint:var(--nnp-raised,var(--dsw-alias-bg-layer-2));--history-sub:var(--nnp-muted,var(--dsw-alias-label-secondary));--history-primary:var(--nnp-accent,var(--dsw-alias-brand-primary));--history-text:var(--nnp-strong,var(--dsw-alias-label-primary));min-width:0;scroll-margin:12px;overflow-wrap:anywhere;font-size:14px;line-height:1.65}',
+      '.nnk-history-line,.nnk-history-filters,.nnk-history-tabs{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0}',
+      '.nnk-history-line>strong{font-size:17px;color:var(--history-text)}',
+      '.nnk-history-title .nnk-history-muted,.nnk-history-actions{margin-left:auto}',
+      '.nnk-history-actions{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}',
+      '.nnk-history-detail .nnk-history-actions .nnk-history-check{color:var(--history-primary)}',
+      '.nnk-history-actions .nnk-history-check:hover{text-decoration:underline}',
+      '.nnk-history-muted,.nnk-history-path,.nnk-history-time{font-size:12px;color:var(--history-sub)}',
+      '.nnk-history-tabs{gap:20px;margin:12px 0 10px;border-bottom:1px solid var(--history-line)}',
+      '.nnk-history-detail .nnk-history-tabs button,.nnk-history-detail .nnk-history-actions button{display:inline-flex;align-items:center;gap:6px;padding:7px 0;background:none;color:var(--history-sub);font:inherit;cursor:pointer;border:0;border-radius:0}',
+      '.nnk-history-detail .nnk-history-tabs button{margin-bottom:-1px;border-bottom:2px solid transparent}',
+      '.nnk-history-detail .nnk-history-tabs button[aria-pressed=true]{color:var(--history-primary);border-color:currentColor;font-weight:600}',
+      '.nnk-history-tabs span,.nnk-history-version{background:var(--history-tint);font-size:12px;font-variant-numeric:tabular-nums;border-radius:5px;padding:1px 7px;color:var(--history-sub)}',
+      '.nnk-history-version[data-match]{background:var(--nnp-selected,color-mix(in srgb,var(--history-primary) 10%,transparent));color:var(--nnp-selected-ink,var(--history-primary))}',
+      '.nnk-history-filters{margin-top:12px}',
+      '.nnk-history-filters :is(input,select){min-width:0;max-width:100%;height:34px;padding:5px 9px;color:var(--history-text);background:var(--history-fill);border:1px solid var(--history-line);border-radius:6px;font:inherit;font-size:13px}',
+      '.nnk-history-filters input{flex:1 1 155px}',
+      '.nnk-history-filters select{flex:0 1 118px}',
+      '.nnk-history-detail :is(button,input,select):focus-visible{outline:2px solid var(--history-primary);outline-offset:2px}',
+      '.nnk-history-detail button:disabled{opacity:.5;cursor:default}',
+      '.nnk-history-count{margin:9px 0;min-height:28px}',
+      '.nnk-history-count>span{margin-right:auto;font-variant-numeric:tabular-nums}',
+      '.nnk-history-detail .nnk-history-list{list-style:none;margin:0;padding:0;border:1px solid var(--history-line);border-radius:8px;background:var(--history-fill)}',
+      '.nnk-history-list .nnk-history-item{display:block;padding:12px 14px;margin:0;min-width:0}',
+      '.nnk-history-list .nnk-history-item+.nnk-history-item{border-top:1px solid var(--history-line)}',
+      '.nnk-history-text{margin-top:6px;white-space:pre-wrap;font-size:14px;line-height:1.7}',
+      '.nnk-history-detail .nnk-history-actions button{font-size:12px;padding:3px 5px}',
+      '.nnk-history-detail .nnk-history-remove:hover{color:var(--dsw-alias-danger-primary,#ce4646);text-decoration:underline}',
+      '.nnk-history-list .nnk-history-file{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}',
+      '.nnk-history-time{display:inline-block;font-variant-numeric:tabular-nums}',
+      '.nnk-history-file-heading{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}',
+      '.nnk-history-path{font-family:Consolas,monospace;overflow-wrap:anywhere;margin-top:4px}',
+      '.nnk-history-empty{padding:30px 8px;color:var(--history-sub);text-align:center}',
+      '.nnk-history-prune{margin-top:14px}',
       '.nnk-character-option{border:1px solid var(--dsw-alias-border-l2);border-radius:var(--nnk-rs);padding:12px 14px;margin-top:14px;background:var(--dsw-alias-bg-layer-1);min-width:0}',
       '.nnk-character-option .nnk-option-toggle{display:flex;align-items:center;gap:9px;min-height:28px;font-size:14px;color:var(--dsw-alias-label-primary);cursor:pointer}',
       '.nnk-character-option .nnk-option-toggle input{width:17px;height:17px;flex:none;accent-color:var(--dsw-alias-brand-primary);margin:0}',
@@ -903,7 +937,10 @@ window.__ModuleLoader__.load({
         readIdSource('/noname-kit-api/history?folder=' + encodeURIComponent(selectedFolder)).then(function (body) {
           if (!body.history || !Array.isArray(body.history.tasks)) throw new Error('归档读取失败');
           var ids = body.history.tasks.map(function (t) { return t.taskId }).filter(Boolean);
-          if (active) patch({ archiveIds: ids, archiveFailed: false, notes: body.history.notes || [] });
+          if (active) patch({
+            archiveIds: ids, archiveFailed: false, noteGameVersion: body.gameVersion || '',
+            notes: (body.noteEntries || []).filter(function (entry) { return entry.matches }),
+          });
         }).catch(function () {
           if (active) patch({ archiveIds: [], archiveFailed: true, notes: [] });
         });
@@ -1428,6 +1465,9 @@ window.__ModuleLoader__.load({
           var packageBlock = packageMeta
             ? '── 新扩展包信息 ──\n' + JSON.stringify(packageMeta, null, 2)
             : '';
+          var historyHint = isEdit && form.noteGameVersion && form.notes.length
+            ? '该包在无名杀 ' + form.noteGameVersion + ' 下有 ' + form.notes.length + ' 条注意点。需要参考时，在本次 noname_read_extension 调用中加 notes:true，并核对当前引擎源码。'
+            : '';
           var confirmationRequest = (isMechanic
             ? '执行请求: 加载 noname-extension-dev 后读取 references/custom-mechanic.md。按约定生成可调用的机制定义并接入目标引擎。'
             : '执行请求: 请按 noname-extension-dev 开发。') +
@@ -1456,6 +1496,7 @@ window.__ModuleLoader__.load({
               mechanic.scope ? '影响范围: ' + mechanic.scope : '',
               mechanic.end ? '结束条件: ' + mechanic.end : '',
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
+              historyHint,
               onlineBlock,
               confirmationRequest,
               '任务节点名称（noname_skills_written）: ' + title,
@@ -1479,6 +1520,7 @@ window.__ModuleLoader__.load({
               '── 玩法细节(用户原话,逐条理解,不得增删主规则) ──',
               form.rules.trim(),
               form.reference.trim() ? '── 用户提供的参考代码 ──\n' + form.reference.trim() : '',
+              historyHint,
               onlineBlock,
               confirmationRequest,
               form.idPrefix.trim() ? '内部 ID 命名规则:模式名/新增技能的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,面向玩家展示的名称与描述写入 translate，内部规则技按实际展示需要设置。' : '',
@@ -1496,7 +1538,6 @@ window.__ModuleLoader__.load({
               '写入方式: ' + (form.writeMode === 'manual' ? '手动复制(只生成源码，不写入扩展源码)' : '自动写入'),
               '目标扩展文件夹: ' + form.folder.trim() + '(已有扩展,老式/新式写法跟随现有代码)',
               (gameDir ? '游戏目录(所有读写的根;bash 里写作 ' + gameDirPosix + '): ' + gameDir : ''),
-              (form.notes && form.notes.length ? '该包有历史注意点 ' + form.notes.length + ' 条(过往任务实测结论):与本任务相关时才用 noname_read_extension 传 notes:true 拉取,无关条目忽略,与需求冲突时以需求为准。' : ''),
               (form.editNotes.trim() ? '── ' + (type === 'mode' ? '模式骨架与规则改动' : (type === 'card' ? '卡牌' : '武将') + '改动(条目本身:体力/护甲/名称等)') + ' ──\n' + form.editNotes.trim() : ''),
               (type === 'mode' && form.rules.trim() ? '── 新增或调整的规则(用户逐条写的改动要求) ──\n' + form.rules.trim() : ''),
               (pickedSkillRows.length ? '── 修改技能 ──\n' + skillLines(pickedSkillRows) : ''),
@@ -1508,6 +1549,7 @@ window.__ModuleLoader__.load({
               (audioBlock || ''),
               characterOptionsBlock,
               layoutBlock,
+              historyHint,
               onlineBlock,
               confirmationRequest,
               (newSkillRows.length && form.idPrefix.trim() ? '内部 ID 命名规则:新增技能的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,中文显示名写入 translate。' : ''),
@@ -1523,7 +1565,6 @@ window.__ModuleLoader__.load({
               '目标扩展文件夹: ' + form.folder.trim() + '(已有扩展,老式/新式写法跟随现有代码)',
               (gameDir ? '游戏目录(所有读写的根;bash 里写作 ' + gameDirPosix + '): ' + gameDir : ''),
               (form.charInfo.trim() ? '── 武将/卡牌基本信息(势力/体力/性别等)──\n' + form.charInfo.trim() : ''),
-              (form.notes && form.notes.length ? '该包有历史注意点 ' + form.notes.length + ' 条(过往任务实测结论):与本任务相关时才用 noname_read_extension 传 notes:true 拉取,无关条目忽略,与需求冲突时以需求为准。' : ''),
               '── 技能/卡牌清单(按顺序实现) ──',
               skillLines(skills),
               skillTextRule,
@@ -1535,6 +1576,7 @@ window.__ModuleLoader__.load({
               (dieAudioBlock || ''),
               characterOptionsBlock,
               layoutBlock,
+              historyHint,
               onlineBlock,
               confirmationRequest,
               form.idPrefix.trim() ? '内部 ID 命名规则:新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文,中文显示名写入 translate。' : '',
@@ -1565,6 +1607,7 @@ window.__ModuleLoader__.load({
               (dieAudioBlock || ''),
               characterOptionsBlock,
               layoutBlock,
+              historyHint,
               onlineBlock,
               confirmationRequest,
               form.idPrefix.trim() ? '内部 ID 命名规则:所有新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文(如 ' + form.idPrefix.trim() + 'tianfa),中文显示名写入 translate——防止跨扩展包命名冲突。' : '',
@@ -1939,111 +1982,197 @@ window.__ModuleLoader__.load({
 
 
     // ── 历史面板 ────────────────────────────────────────────────
+    function HistoryDetail(props) {
+      var detail = props.detail, version = detail.gameVersion;
+      var notes = detail.noteEntries || (detail.history.notes || []).map(function (text, index) {
+        return { text: String(text), index: index, versions: [], confirmed: [], matches: false }
+      });
+      var backups = detail.backupEntries || (detail.backups || []).map(function (path) { return { path: path } });
+      var viewState = React.useState({ tab: notes.length || !backups.length ? 'notes' : 'backups', query: '', filter: '', page: 0 });
+      var view = viewState[0], showNotes = view.tab === 'notes';
+      var update = function (changes) { viewState[1](Object.assign({}, view, { page: 0 }, changes)) };
+      var header = React.useRef(null);
+      var top = function () { header.current?.scrollIntoView({ block: 'start' }) };
+      React.useEffect(function () { top() }, [view.tab, view.page]);
+      var query = view.query.trim().toLowerCase();
+      var rows = showNotes ? notes.filter(function (n) {
+        if (view.filter === 'match' && !n.matches) return false;
+        var known = n.versions.concat(n.confirmed);
+        if (view.filter === 'other' && (!known.length || n.matches)) return false;
+        if (view.filter === 'unknown' && known.length) return false;
+        return (n.text + ' ' + known.join(' ')).toLowerCase().includes(query);
+      }).reverse() : backups.filter(function (b) {
+        return (b.path + ' ' + (b.target || '') + ' ' + backupTime(b.stamp)).toLowerCase().includes(query);
+      });
+      var size = 6, pages = Math.max(1, Math.ceil(rows.length / size)), page = Math.min(view.page, pages - 1);
+      function backupTime(s) {
+        if (!s) return '';
+        return s.slice(0,4) + '-' + s.slice(4,6) + '-' + s.slice(6,8) + ' ' + s.slice(8,10) + ':' + s.slice(10,12) + ':' + s.slice(12,14);
+      }
+      function tab(key, label, count) {
+        return h('button', { type: 'button', 'aria-pressed': view.tab === key, disabled: props.busy, onClick: function () {
+          if (view.tab !== key) {
+            props.clearMessage();
+            update({ tab: key, query: '', filter: '' })
+          }
+        } }, label, e('span', '', count));
+      }
+      function pagination() {
+        return e('div', 'nnk-history-line nnk-history-count',
+          e('span', 'nnk-history-muted', rows.length ? '第 ' + (page * size + 1) + '–' + Math.min(rows.length, (page + 1) * size) + ' 条，共 ' + rows.length + ' 条' : '共 0 条'),
+          pages > 1 ? h('button', { type: 'button', className: 'nnk-smallbtn', disabled: page === 0, onClick: function () { update({ page: page - 1 }) } }, '上一页') : null,
+          pages > 1 ? h('button', { type: 'button', className: 'nnk-smallbtn', disabled: page + 1 >= pages, onClick: function () { update({ page: page + 1 }) } }, '下一页') : null
+        );
+      }
+      function noteRow(note) {
+        var label = note.versions.length ? '记录版本 ' + note.versions.join('、') : '记录版本未知';
+        var checked = note.confirmed.includes(version);
+        var canCheck = version && (!note.matches || checked);
+        var checkLabel = checked ? '撤销核实' : '标记本版可用';
+        function confirmVersion() {
+          var question = checked ? '撤销这条经验在无名杀 ' + version + ' 下的人工核实记录？'
+            : '你已在无名杀 ' + version + ' 下核实这条经验可用吗？确认后，模型可在这个版本读取它。';
+          if (window.confirm(question + '\n\n' + note.text)) {
+            props.change('history/note-confirm', { index: note.index, expected: note.text, gameVersion: version, confirmed: !checked },
+              checked ? '已撤销本版的核实记录' : '已标记为本版可用')
+          }
+        }
+        function remove() {
+          if (window.confirm('从「' + detail.folder + '」的注意点中删除这条经验？任务归档将保留。\n\n' + note.text)) {
+            props.change('history/note-delete', { index: note.index, expected: note.text }, '已删除注意点')
+          }
+        }
+        return h('li', { key: note.index, className: 'nnk-history-item' },
+          e('div', 'nnk-history-line',
+            h('span', { className: 'nnk-history-version', 'data-match': note.versions.includes(version) || undefined }, label),
+            note.confirmed.length ? h('span', { className: 'nnk-history-version', 'data-match': checked || undefined }, '已核实 ' + note.confirmed.join('、')) : null,
+            e('span', 'nnk-history-actions',
+              canCheck ? h('button', { type: 'button', className: 'nnk-history-check', disabled: props.busy, onClick: confirmVersion }, checkLabel) : null,
+              h('button', { type: 'button', className: 'nnk-history-remove', disabled: props.busy, onClick: remove }, '删除')
+            )
+          ),
+          e('div', 'nnk-history-text', note.text)
+        );
+      }
+      function backupRow(backup) {
+        var name = backup.target || backup.path, time = backupTime(backup.stamp);
+        return h('li', { key: backup.path, className: 'nnk-history-item nnk-history-file' },
+          h('div', null, e('div', 'nnk-history-file-heading', e('strong', '', name),
+            time ? e('span', 'nnk-history-time', time) : null),
+            backup.target ? e('div', 'nnk-history-path', backup.path) : null),
+          h('button', { type: 'button', className: 'nnk-smallbtn', disabled: props.busy, onClick: function () {
+            if (window.confirm('将「' + detail.folder + '」中的 ' + name + ' 回滚到这份备份？\n\n' + backup.path + '\n\n回滚前会先备份当前文件。')) {
+              props.change('rollback', { backup: backup.path }, '已回滚 ' + name)
+            }
+          } }, '回滚')
+        );
+      }
+      return h('div', { className: 'nnk-history-detail', ref: header },
+        e('div', 'nnk-history-line nnk-history-title',
+          h('button', { type: 'button', className: 'nnk-smallbtn', disabled: props.busy, onClick: props.back }, '返回总览'),
+          e('strong', '', detail.folder),
+          e('span', 'nnk-history-muted', version ? '当前无名杀 ' + version : '当前无名杀版本未知')
+        ),
+        e('div', 'nnk-history-tabs', tab('notes', '注意点', notes.length), tab('backups', '文件备份', backups.length)),
+        e('div', 'nnk-history-muted', showNotes
+          ? (version ? '模型只参考在当前无名杀版本下记录或核实过的注意点。旧经验经你验证后，可以标记为本版可用。' : '未能识别当前游戏版本。你仍可查看注意点，模型会跳过这些记录。')
+          : '回滚只恢复所选文件。如果同时改了其他文件，请分别核对它们的备份。'),
+        e('div', 'nnk-history-filters',
+          h('input', { type: 'search', 'aria-label': showNotes ? '搜索注意点' : '搜索备份', placeholder: showNotes ? '搜索内容或版本号' : '搜索文件名或日期',
+            value: view.query, onChange: function (ev) { update({ query: ev.target.value }) } }),
+          showNotes ? h('select', { 'aria-label': '按无名杀版本筛选', value: view.filter, onChange: function (ev) { update({ filter: ev.target.value }) } },
+            h('option', { value: '' }, '全部版本'),
+            version ? h('option', { value: 'match' }, '当前版本') : null,
+            h('option', { value: 'other' }, version ? '其他版本' : '已记录版本'),
+            h('option', { value: 'unknown' }, '版本未知')
+          ) : null
+        ),
+        props.error ? h('div', { className: 'nnk-err', role: 'alert' }, props.error) : null,
+        props.msg ? h('div', { className: 'nnk-ok', role: 'status' }, props.msg) : null,
+        pagination(),
+        rows.length ? e('ul', 'nnk-history-list', rows.slice(page * size, (page + 1) * size).map(showNotes ? noteRow : backupRow))
+          : e('div', 'nnk-history-empty', query || view.filter ? '没有符合条件的记录。' : showNotes ? '这个扩展包还没有注意点。' : '这个扩展包还没有源码备份。'),
+        pages > 1 && rows.length - page * size > 2 ? pagination() : null,
+        !showNotes && backups.length > 3 ? e('div', 'nnk-history-line nnk-history-prune',
+          h('button', { type: 'button', className: 'nnk-smallbtn', disabled: props.busy, onClick: function () {
+            if (window.confirm('清理「' + detail.folder + '」的全部备份目录？\n每个目录仅保留最近修改的 3 份备份。清理范围包括未显示的备份，删除后无法撤销。')) {
+              props.change('backups/prune', {}, '已清理旧备份')
+            }
+          } }, '清理旧备份'), e('span', 'nnk-history-muted', '每个备份目录保留最近修改的 3 份。')
+        ) : null
+      );
+    }
+
     function HistoryPanel(props) {
-      var state = React.useState({ loading: true, extensions: [], detail: null, detailError: '', msg: '' });
+      var state = React.useState({ loading: true, extensions: [] });
       var data = state[0], setData = state[1];
-      var detailRequest = React.useRef(0);
-      var load = function () {
-        fetch('/noname-kit-api/history').then(function (r) { return r.json() }).then(function (body) {
-          setData({ loading: false, extensions: body.extensions || [], detail: null, msg: body.error || '' })
-        }, function () { setData({ loading: false, extensions: [], detail: null, msg: '历史服务不可用(需配置 nonameDir 并重启)' }) });
-      };
-      React.useEffect(function () { load() }, []);
-      var openDetail = function (folder) {
-        var request = ++detailRequest.current;
-        Promise.resolve().then(function () { return fetch('/noname-kit-api/history?folder=' + encodeURIComponent(folder)) }).then(function (r) {
-          return r.json().then(function (body) { if (r.ok === false || body.error) throw new Error(body.error || '历史请求失败'); return body; });
-        }).then(function (body) {
-          if (request !== detailRequest.current) return;
-          setData(function (prev) { return Object.assign({}, prev, { detail: body, detailError: '' }) });
-        }).catch(function (error) {
-          if (request !== detailRequest.current) return;
-          setData(function (prev) { return Object.assign({}, prev, { detail: null, detailError: '读取备份详情失败：' + (error && error.message || String(error)) }) });
-        });
-      };
-      var rollback = function (folder, backup) {
-        if (!window.confirm('把 ' + backup + ' 回滚为当前版本?当前版本会先自动备份。')) return;
-        fetch('/noname-kit-api/rollback', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ folder: folder, backup: backup }),
-        }).then(function (r) { return r.json() }).then(function (body) {
-          setData(function (prev) { return Object.assign({}, prev, { msg: body.ok ? '已回滚 ' + backup : ('回滚失败: ' + body.error) }) });
-          openDetail(folder);
-        }, function () {
-          setData(function (prev) { return Object.assign({}, prev, { msg: '回滚请求失败(历史服务不可用),未执行回滚' }) });
-        });
-      };
-      var pruneBackupsNow = function (folder) {
-        setData(function (prev) { return Object.assign({}, prev, { pruning: true, msg: '' }) });
-        fetch('/noname-kit-api/backups/prune', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ folder: folder }),
-        }).then(function (r) { return r.json() }).then(function (b) {
-          setData(function (prev) { return Object.assign({}, prev, { pruning: false, msg: b.ok ? '已清理 ' + b.removedCount + ' 个旧备份(每个 backup/ 保留最新 3 个)' : ('清理失败: ' + b.error) }) });
-          openDetail(folder);
-        }, function () {
-          setData(function (prev) { return Object.assign({}, prev, { pruning: false, msg: '清理请求失败' }) });
-        });
-      };
-      var deleteNote = function (folder, index) {
-        fetch('/noname-kit-api/history/note-delete', {
-          method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ folder: folder, index: index }),
-        }).then(function (r) { return r.json() }).then(function (body) {
-          setData(function (prev) { return Object.assign({}, prev, { msg: body.ok ? '已删除注意点' : ('删除失败: ' + body.error) }) });
-          openDetail(folder);
-        }, function (error) { setData(function (prev) { return Object.assign({}, prev, { msg: '删除失败: ' + (error && error.message || error) }) }) });
-      };
+      var request = React.useRef(0);
+      function patch(values) { setData(function (prev) { return Object.assign({}, prev, values) }) }
+      async function api(path, params) {
+        var response = await fetch('/noname-kit-api/' + path, params);
+        var body = await response.json();
+        if (!response.ok || body.error || body.ok === false) throw new Error(body.error || '历史请求失败');
+        return body;
+      }
+      async function load() {
+        var id = ++request.current;
+        setData({ loading: true, extensions: [] });
+        try {
+          var body = await api('history');
+          if (id === request.current) setData({ loading: false, extensions: body.extensions || [] });
+        } catch (error) {
+          if (id === request.current) patch({ loading: false, error: '读取历史失败。' + error.message });
+        }
+      }
+      React.useEffect(function () { load(); return function () { request.current++ } }, []);
+      async function openDetail(folder, msg) {
+        var id = ++request.current;
+        patch({ busy: true, msg: msg || '', error: '' });
+        try {
+          var body = await api('history?folder=' + encodeURIComponent(folder));
+          if (id === request.current) patch({ detail: body, busy: false });
+        } catch (error) {
+          if (id === request.current) patch({ busy: false, error: '读取备份和注意点失败。' + error.message });
+        }
+      }
+      async function change(path, params, message) {
+        var folder = data.detail.folder, id = ++request.current;
+        patch({ busy: true, msg: '', error: '' });
+        try {
+          var result = await api(path, {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(Object.assign({ folder: folder }, params)),
+          });
+          if (id === request.current) openDetail(folder, path === 'backups/prune' ? '已清理 ' + result.removedCount + ' 份旧备份' : message);
+        } catch (error) {
+          if (id === request.current) patch({ busy: false, error: error.message });
+        }
+      }
 
       if (data.loading) return e('div', 'nnk-hint', '加载中…');
-      if (data.msg && data.extensions.length === 0) return e('div', 'nnk-err', data.msg);
+      if (data.detail) return e('div', 'nnk-history', h(HistoryDetail, {
+        key: data.detail.folder, detail: data.detail, busy: data.busy, msg: data.msg, error: data.error, change: change, back: load,
+        clearMessage: function () { patch({ msg: '', error: '' }) },
+      }));
       var fmt = function (ts) { return new Date(ts).toLocaleString() };
-
       return h('div', { className: 'nnk-history' },
-        data.msg ? e('div', 'nnk-ok', data.msg) : null,
-        data.detailError ? h('div', { className: 'nnk-err', role: 'alert' }, data.detailError) : null,
-        // 把详情放在列表上方，使长列表中的备份和注意点也能立即查看。
-        data.detail ? (function () {
-          var detail = data.detail, backups = detail.backups || [];
-          return h('div', { key: props?.inside ? detail.folder : undefined, className: 'nnk-card nnk-history-detail', ref: function (el) {
-            if (el && !el.__nnkScrolled) { el.__nnkScrolled = true; el.scrollIntoView({ behavior: motionPreference && motionPreference.matches ? 'instant' : 'smooth', block: 'nearest' }) }
-          } },
-            h('b', null, '备份与注意点: ' + detail.folder),
-            backups.length ? [
-              e('div', 'nnk-hint', '点击备份名把 extension.js 回滚到该时点(回滚前当前版会先自动备份):'),
-              h('div', { className: 'nnk-history-backups' }, backups.map(function (b) {
-                return h('button', { key: b, className: 'nnk-copy', style: { marginRight: '8px', marginBottom: '4px' }, onClick: function () { rollback(detail.folder, b) } }, '⏪ ' + b)
-              }))
-            ] : e('div', 'nnk-hint', '该包还没有备份——每次覆盖写入前都会自动生成一份。'),
-            h('div', { style: { marginTop: '8px' } },
-              h('button', { className: 'nnk-smallbtn', disabled: !!data.pruning, onClick: function () { pruneBackupsNow(detail.folder) } },
-                data.pruning ? '清理中…' : '🧹 清理旧备份(每个 backup/ 保留最新 3 个)')),
-            (detail.history && detail.history.notes && detail.history.notes.length) ? [
-              e('div', 'nnk-label', '注意点清单(无关/过时的单条删除,AI 仅按需拉取)'),
-              detail.history.notes.map(function (n, i) {
-                return h('div', { key: i, className: 'nnk-history-note', style: { display: 'flex', gap: '6px', alignItems: 'flex-start', marginBottom: '4px' } },
-                  e('div', 'nnk-note', n),
-                  h('button', { className: 'nnk-smallbtn', onClick: function () { deleteNote(detail.folder, i) } }, '🗑')
-                )
-              })
-            ] : null
-          );
-        })() : null,
+        data.error ? h('div', { className: 'nnk-err', role: 'alert' }, data.error) : null,
         h('div', { className: 'nnk-card nnk-history-overview' },
           e('b', null, '扩展总览'),
-          data.extensions.length === 0 ? e('div', 'nnk-hint', '还没有记录:完成第一个任务后这里会出现历史。') : null,
+          data.extensions.length === 0 && !data.error ? e('div', 'nnk-hint', '完成第一个任务后，这里会显示扩展包的历史记录。') : null,
           data.extensions.map(function (ext) {
-            return h('div', { key: ext.folder, className: 'nnk-taskrow', 'data-selected': props?.inside && data.detail?.folder === ext.folder || undefined },
+            return h('div', { key: ext.folder, className: 'nnk-taskrow' },
               h('div', { className: 'nnk-history-heading' },
                 h('b', null, ext.folder),
                 props?.projectFolder === ext.folder ? e('span', 'nnk-history-current', '当前项目') : null,
                 h('span', { className: 'nnk-badge', style: { marginLeft: '8px' } }, ext.error ? '历史不可读取' : ext.taskCount + ' 个任务'),
                 ext.error ? null : h('span', { className: 'nnk-badge' }, '累计 ' + ext.totalRounds + ' 轮'),
+                ext.noteCount ? h('span', { className: 'nnk-badge' }, ext.noteCount + ' 条注意点') : null,
                 ext.backupCount ? h('span', { className: 'nnk-badge' }, ext.backupCount + ' 备份') : null
               ),
               ext.lastTask ? e('div', 'nnk-taskmeta', '最近: [' + (ext.lastTask.kind === 'card' ? '卡牌' : ext.lastTask.kind === 'mode' ? '模式' : ext.lastTask.kind === 'mechanic' ? '机制' : '武将') + '] ' + ext.lastTask.summary + ' · ' + fmt(ext.lastTask.at)) : null,
               ext.error ? h('div', { className: 'nnk-err', role: 'alert' }, ext.error) : null,
-              h('button', { className: 'nnk-copy', disabled: !!ext.error, onClick: function () { openDetail(ext.folder) } }, '📦 备份/注意点')
+              h('button', { className: 'nnk-copy', disabled: !!ext.error || !!data.busy, onClick: function () { openDetail(ext.folder) } }, '📦 备份/注意点')
             );
           })
         )

@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /** 工具注册、结果卡片与任务反馈的行为回归；任务登记仅写系统临时目录。 */
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { workshopHandler } from './fixtures/workshop-handler.mjs'
 import { createTask, getTask, listTasks, renameTask, markSkillsWritten, setSkillStatus, setTaskImage, skillFeedback, commitSkillTexts } from '../src/tasks.js'
+import { readNonameVersion } from '../src/history-notes.js'
 import { renderExtensionWrite } from '../src/tool-output.js'
 
 let passed = 0
@@ -96,9 +97,12 @@ try {
   const from = source.lastIndexOf('ctx.tools.register(defineTool({', nameAt)
   const to = source.indexOf("\n  }\n  ctx.provide('nonameKitTools'", nameAt)
   assert.ok(from >= 0 && to > from, 'bounded final tool registration')
+  const nonameDir = join(home, 'noname')
+  await mkdir(join(nonameDir, 'game'), { recursive: true })
+  await writeFile(join(nonameDir, 'game', 'update.js'), 'window.noname_update = { version: "1.11.6" };')
   let tool
   runInNewContext(source.slice(from, to), {
-    defineTool: value => value, active: true, dshHomeDir: home, markSkillsWritten,
+    defineTool: value => value, active: true, dshHomeDir: home, markSkillsWritten, nonameDir, readNonameVersion,
     ctx: { tools: { register(value) { assert.equal(tool, undefined); tool = value } } },
   })
   check(tool.name === 'noname_skills_written', '真实最后一个工具注册可独立执行且不运行目录守卫')
@@ -114,7 +118,11 @@ try {
     validateSchema(plain(result), tool.output.schema)
     return result
   }
-  const mixed = await execute({ taskId, skills: ['A', 'B'] })
+  const lesson = '已验证：在 cost 中直接 return 不会给 event.result 赋值。'
+  const mixed = await execute({ taskId, skills: ['A', 'B'], notes: [lesson, lesson] })
+  const stored = await getTask(home, taskId)
+  check(mixed.notesStored === 1 && stored.notes.join() === lesson && stored.noteVersions[lesson].join() === '1.11.6',
+    '工具保留已验证前缀、去重并记录实际目录的无名杀版本')
   check(mixed.ok && mixed.marked === 1 && mixed.confirmed === 1 && mixed.total === 2 && JSON.stringify(mixed.preservedConfirmed) === '["A"]',
     '全量回传 A已确认+B待实现只标记 B，结果保留 A且满足输出 schema')
   check((await getTask(home, taskId)).skills.map(skill => skill.status).join() === 'confirmed,written', '工具真实落盘保留已确认技能')

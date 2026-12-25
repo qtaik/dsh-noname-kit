@@ -13,6 +13,7 @@ function warnings(value) {
 export function renderExtensionRead(_args, value) {
   const parts = []
   if (value.error) parts.push('读取失败：' + value.error)
+  if (value.noteHint) parts.push(value.noteHint)
   if (value.notes) parts.push('历史注意点 ' + value.notes.length + ' 条：\n' + value.notes.map((text, i) => `${i + 1}. ${text}`).join('\n'))
   if (value.blocks) {
     parts.push('区块目录（当前页 ' + value.blocks.blocks.length + ' 项）：')
@@ -60,6 +61,9 @@ export function renderExtensionWrite(_args, value) {
     }
     parts.push('按确认清单核对操作、应生效和应排除的情形。反查本次改动是否额外限制选择、提供无法执行的选项或改变结算。发现自行补的规则，先按原约定修正并复验，不能只在交付时注明。确需变更先等用户确认。按已有证据说明效果和未解决的差异，不为补充解说重读源码。')
     if (value.wrote) parts.push('写入后若需回读该文件，首次省略旧 snapshot，后续分页沿用新快照。')
+    if (value.wrote && value.changed && !value.infoError && !_args.taskId) {
+      parts.push('直接对话无需登记任务。全部改完后如有新核实、可复用的引擎问题，用 noname_record_notes 记一次。常规改动跳过。')
+    }
   }
   if (value.infoError) parts.push('元数据未完整交付：' + value.infoError + '。仅确认代码文件写入，不要报告全部成功。')
   if (value.indexedBlocks) parts.push('已为 ' + value.indexedBlocks + ' 个条目建立区块索引，后续编辑可按 file 和 block 读取。')

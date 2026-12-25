@@ -23,6 +23,10 @@ assert.ok(!within(repository, artifactRoot), '临时资料实际路径必须位�
 assert.ok(!within(userDshHome, artifactRoot), '临时资料实际路径不能位于真实 DSH home')
 const runRoot = await mkdtemp(join(artifactRoot, 'noname-kit-task-feedback-'))
 const failures = []
+const originalNote = '直接返回布尔值不会设置 event.result。'
+const otherNote = '多个角色共用技能时，计数需要按持有者分别保存。'
+const newNote = '选牌取消后应退出结算，否则会误扣次数。'
+
 let passed = 0
 
 function node(task, name) {
@@ -136,12 +140,12 @@ await test('A 已确认、B 反馈后整组回传；再次反馈 A；保留轮�
   await tasks.setSkillAudioFiles(home, { taskId: '反馈任务', skill: 'A', files: ['skill/a1.mp3', 'skill/a2.mp3'] })
   await tasks.setSkillAudioFiles(home, { taskId: '反馈任务', skill: 'B', files: ['skill/b.mp3'] })
   await tasks.setDieAudioFiles(home, { taskId: '反馈任务', files: ['die/hero.mp3'] })
-  await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['A', 'B'], notes: ['原有注意事项'] })
+  await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['A', 'B'], notes: [originalNote] })
   await tasks.skillFeedback(home, { taskId: '反馈任务', skill: 'A', issue: '甲技能先前反馈' })
   await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['A'] })
   await confirm(home, 'A')
   await confirm(home, 'B')
-  await tasks.completeById(home, { taskId: '反馈任务', summary: '既有摘要', notes: ['已有完成记录'] })
+  await tasks.completeById(home, { taskId: '反馈任务', summary: '既有摘要', notes: [otherNote] })
   const feedback = await tasks.skillFeedback(home, { taskId: '反馈任务', skill: 'B', issue: '乙技能需要修复' })
   assert.equal(feedback.ok, true)
   const before = await persisted(home, feedback.task)
@@ -153,7 +157,7 @@ await test('A 已确认、B 反馈后整组回传；再次反馈 A；保留轮�
 
   const returned = await tasks.markSkillsWritten(home, {
     taskId: '反馈任务', skills: ['A', 'B', 'A', 'B'],
-    notes: ['原有注意事项', '新增注意事项', '新增注意事项'],
+    notes: [originalNote, newNote, newNote],
   })
   assert.equal(node(returned.task, 'A').status, 'confirmed', '整组回传保留 A 已确认状态')
   assert.equal(node(returned.task, 'B').status, 'written', '有反馈的 B 回到待测试')
@@ -163,15 +167,16 @@ await test('A 已确认、B 反馈后整组回传；再次反馈 A；保留轮�
   assert.equal(returned.reopened, false)
   assert.deepEqual(node(returned.task, 'A'), node(before, 'A'), '已确认节点的全部资料保留')
   assert.deepEqual(nonStatusState(returned.task), nonStatusState(before), '状态回传不丢其他任务资料')
-  assert.deepEqual(returned.task.notes, ['原有注意事项', '已有完成记录', '新增注意事项'])
-  assert.equal(returned.notesStored, 3)
+  assert.deepEqual(returned.task.notes, [originalNote, otherNote, newNote])
+  assert.equal(returned.notesStored, 1, '本次只新增一条经验，不能把既有记录也报为新增')
   await persisted(home, returned.task)
 
   const repeated = await tasks.markSkillsWritten(home, {
-    taskId: '反馈任务', skills: ['A', 'B', 'B'], notes: ['新增注意事项'],
+    taskId: '反馈任务', skills: ['A', 'B', 'B'], notes: [newNote],
   })
   assert.deepEqual(stable(repeated.task), stable(returned.task), '重复回传不改变状态、轮次、日志或 notes')
   assert.equal(repeated.marked, 1)
+  assert.equal(repeated.notesStored, 0)
   assert.deepEqual(repeated.preservedConfirmed, ['A'])
   await persisted(home, repeated.task)
   const firstDone = await confirm(home, 'B')
@@ -283,7 +288,7 @@ await test('动态模式新增规则仍保留已有确认，且显式 retest 只
     type: 'mode', skills: [], imageSource: '', modeBrief: '轮流对战', modeNum: '4',
     modeWin: '存活到最后', modeRules: '保留既有规则并允许追加规则',
   })
-  const initial = await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['规则甲'], notes: ['模式注意事项'] })
+  const initial = await tasks.markSkillsWritten(home, { taskId: '反馈任务', skills: ['规则甲'], notes: ['中途加入时不会补发开局事件。'] })
   assert.equal(initial.ok, true)
   assert.equal(initial.marked, 1)
   const done = await confirm(home, '规则甲')

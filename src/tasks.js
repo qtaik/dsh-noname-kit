@@ -3,6 +3,7 @@
  * 技能状态依次为 open、written、confirmed，提交反馈后回到 open。
  */
 import { readJsonSafe, writeJsonAtomic, withJsonFileLock } from './store.js'
+import { recordTaskNotes } from './history-notes.js'
 import { isEntryId } from './entry-id.js'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -428,9 +429,7 @@ export async function completeById(dshHome, { taskId, summary, notes }) {
     task.status = 'done'
     task.updatedAt = completedAt
     if (summary) task.summary = String(summary).slice(0, 2000)
-    if (Array.isArray(notes) && notes.length) {
-      task.notes = (task.notes || []).concat(notes.map((n) => String(n).slice(0, 500))).slice(-20)
-    }
+    recordTaskNotes(task, notes)
     await writeRegistry(dshHome, registry)
     return { ok: true, task }
   })
@@ -494,7 +493,7 @@ export async function setSkillStatus(dshHome, { taskId, skill, status }) {
  * 已确认的技能默认保留状态。确有修改时通过 retestSkills 将其重新标为待测试。
  * 模式允许在此追加规则节点。引擎注意事项合并去重。
  */
-export async function markSkillsWritten(dshHome, { taskId, skills, notes, retestSkills = [] }) {
+export async function markSkillsWritten(dshHome, { taskId, skills, notes, retestSkills = [] }, gameVersion = '') {
   return withJsonFileLock(tasksPath(dshHome), async () => {
     const registry = await readRegistry(dshHome)
     const task = registry.tasks.find((t) => t.id === taskId)
@@ -549,12 +548,7 @@ export async function markSkillsWritten(dshHome, { taskId, skills, notes, retest
     // 只有产生待测试技能时才重开任务，重复回传已确认清单不改变完成状态。
     const reopened = task.status === 'done' && marked > 0
     if (reopened) task.status = 'open'
-    let notesStored = 0
-    if (Array.isArray(notes) && notes.length) {
-      const clean = notes.map((n) => String(n).slice(0, 500)).filter(Boolean)
-      task.notes = [...new Set([...(task.notes || []), ...clean])].slice(-20)
-      notesStored = task.notes.length
-    }
+    const notesStored = marked && !missing.length ? recordTaskNotes(task, notes, gameVersion) : 0
     touch(task)
     await writeRegistry(dshHome, registry)
     return { ok: missing.length === 0, missing, marked, preservedConfirmed, notesStored, reopened, task }

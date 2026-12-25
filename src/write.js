@@ -515,7 +515,7 @@ async function writeExtensionInner(nonameDir, args, textReview) {
     }
   }
 
-  return { ...verdict, wrote: true, path: relative(nonameDir, target).split('\\').join('/'), backup, infoWritten }
+  return { ...verdict, wrote: true, changed: oldCode !== finalCode, path: relative(nonameDir, target).split('\\').join('/'), backup, infoWritten }
 }
 
 /** Bounded source reads share one static package graph and preserve physical origins. */
@@ -654,6 +654,22 @@ function virtualEntryCount(code, options = {}) {
   return BLOCK_KINDS.reduce((n, kind) => n + virtualBlocks(code, kind, options).length, 0)
 }
 
+// 列表和回滚共用目标文件名解析，旧备份可能没有毫秒和序号。
+const backupPattern = /^(.*?)\.(?:pre-rollback\.)?(\d{8})-(\d{6})(?:-(\d{6}))?\.js$/i
+function restoredName(name, fallback = name) {
+  const match = backupPattern.exec(name)
+  return match ? match[1] + '.js' : fallback
+}
+
+export function describeBackup(path) {
+  const parts = path.split('/')
+  const name = parts.pop()
+  const match = backupPattern.exec(name)
+  const target = [...parts.slice(0, -1), restoredName(name)].join('/')
+  const stamp = match ? match[2] + match[3] + (match[4] || '') : ''
+  return { path, target, stamp }
+}
+
 /** 列出某扩展的备份文件(新→旧)。 */
 export async function listBackups(nonameDir, folder) {
   const { full } = safeFolderPath(nonameDir, folder)
@@ -701,8 +717,7 @@ async function rollbackExtensionInner(nonameDir, folder, backupName) {
     if (!safeJsName(segs[0])) throw new Error('非法的备份文件名。')
     backupPath = join(full, 'backup', segs[0])
     /* 备份名包含源文件名，恢复时据此确定目标，避免把模块备份写入 extension.js。 */
-    const m = /^(.*?)\.(?:pre-rollback\.)?\d{8}-\d{6}(?:-\d{6})?\.js$/i.exec(segs[0])
-    target = join(full, (m ? m[1] : 'extension') + '.js')
+    target = join(full, restoredName(segs[0], 'extension.js'))
   } else {
     const backupIdx = segs.lastIndexOf('backup')
     /* backupIdx 为 0 表示包根的 backup 目录，与子模块备份路径同样可回滚。 */
@@ -714,10 +729,7 @@ async function rollbackExtensionInner(nonameDir, folder, backupName) {
     }
     backupPath = join(full, ...dirSegs, 'backup', ...nameSegs)
     /* 从备份名剥离时间戳与 pre-rollback 标记，还原要恢复的源文件名。 */
-    const restoredNames = nameSegs.map((n) => {
-      const m = /^(.*?)\.(?:pre-rollback\.)?\d{8}-\d{6}(?:-\d{6})?\.js$/i.exec(n)
-      return m ? m[1] + '.js' : n
-    })
+    const restoredNames = nameSegs.map(n => restoredName(n))
     target = join(full, ...dirSegs, ...restoredNames)
   }
   assertNoLinkPath(backupPath)

@@ -1,7 +1,9 @@
 /** 任务、注意事项和备份登记保存在各扩展包的 noname-kit.history.json。 */
+import { archiveNotes, pruneNoteMetadata, readNonameVersion, recordPackageNotes, historyNoteView } from './history-notes.js'
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { extRootOf, safeFolderPath } from './write.js'
+import { assertNoLinkPath, extRootOf, safeFolderPath } from './write.js'
+import { readBoundedUtf8 } from './package-read.js'
 import { readJsonSafe, writeJsonAtomicSync, withJsonFileLock } from './store.js'
 
 const HISTORY_FILE = 'noname-kit.history.json'
@@ -43,7 +45,7 @@ async function updateHistory(nonameDir, folder, mutate) {
  * 按 taskId 更新任务归档，合并摘要、注意事项和轮次。
  * 自动归档和手动完成同一任务时，不重复添加记录。
  */
-export async function archiveTask(nonameDir, { folder, taskId, kind, summary, notes, rounds }) {
+export async function archiveTask(nonameDir, { folder, taskId, kind, summary, notes, noteVersions, rounds }) {
   return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
     const full = folderPath(nonameDir, folder)
     const history = await readHistory(nonameDir, folder)
@@ -64,18 +66,40 @@ export async function archiveTask(nonameDir, { folder, taskId, kind, summary, no
     }
     if (summary) entry.summary = String(summary).slice(0, 2000)
     entry.rounds = Math.max(entry.rounds || 1, Number(rounds) || 1)
-    if (Array.isArray(notes) && notes.length) {
-      for (const n of notes) {
-        const v = String(n).slice(0, 500)
-        if (v && !history.notes.includes(v)) history.notes.push(v)
-        if (v && !entry.notes.includes(v)) entry.notes.push(v)
-      }
-      if (history.notes.length > 100) history.notes = history.notes.slice(-100)
-      if (entry.notes.length > 20) entry.notes = entry.notes.slice(-20)
-    }
+    archiveNotes(entry, notes, noteVersions, 20)
+    archiveNotes(history, notes, noteVersions, 100)
     entry.updatedAt = Date.now()
     writeJsonAtomicSync(join(full, HISTORY_FILE), history)
     return { ok: true, task: entry, totalTasks: history.tasks.length }
+  })
+}
+
+// 工具查阅历史时只读。外部包的历史文件损坏时，不触发状态文件恢复或回写。
+export async function readPackageNotes(nonameDir, folder, version) {
+  const full = folderPath(nonameDir, folder)
+  try {
+    const { code } = await readBoundedUtf8(full, join(full, HISTORY_FILE))
+    const history = JSON.parse(code)
+    if (!Array.isArray(history?.notes)) return historyNoteView(emptyHistory(), version)
+    return historyNoteView(history, version)
+  } catch (error) {
+    if (error.code === 'ENOENT') return historyNoteView(emptyHistory(), version)
+    throw error
+  }
+}
+
+export async function savePackageNotes(nonameDir, folder, notes, gameVersion) {
+  const file = join(folderPath(nonameDir, folder), HISTORY_FILE)
+  return withJsonFileLock(file, async () => {
+    assertNoLinkPath(file)
+    if (gameVersion !== await readNonameVersion(nonameDir)) throw new Error('游戏版本已变化，未保存注意点。')
+    const history = await readHistory(nonameDir, folder)
+    const count = recordPackageNotes(history, notes, gameVersion)
+    if (count) {
+      assertNoLinkPath(file)
+      writeJsonAtomicSync(file, history)
+    }
+    return count
   })
 }
 
@@ -109,8 +133,32 @@ export async function pruneBackupRecords(nonameDir, folder, removedFiles) {
   })
 }
 
+// 人工核实单独登记，不能用当前机器的版本覆盖经验最初的记录版本。
+export async function confirmNoteVersion(nonameDir, { folder, index, expected, gameVersion, confirmed }) {
+  if (!Number.isInteger(index) || index < 0 || typeof expected !== 'string' || !expected.trim() || typeof confirmed !== 'boolean') {
+    throw new Error('请先选择要核实的注意点。')
+  }
+  return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
+    const current = await readNonameVersion(nonameDir)
+    if (!current || gameVersion !== current) throw new Error('当前无名杀版本未知或已更换，请刷新后再试。')
+    const history = await readHistory(nonameDir, folder)
+    if (history.notes[index] !== expected) throw new Error('注意点已发生变化，请刷新后再试。')
+    const entries = new Map(Object.entries(history.noteConfirmations || {}))
+    const previous = entries.get(expected)
+    const versions = new Set(Array.isArray(previous) ? previous : [])
+    if (confirmed) versions.add(current)
+    else versions.delete(current)
+    if (versions.size) entries.set(expected, [...versions])
+    else entries.delete(expected)
+    if (entries.size) history.noteConfirmations = Object.fromEntries(entries)
+    else delete history.noteConfirmations
+    writeJsonAtomicSync(join(folderPath(nonameDir, folder), HISTORY_FILE), history)
+    return { ok: true }
+  })
+}
+
 /** 删除一条注意点(历史页修剪用;不动 tasks 归档)。 */
-export async function deleteNote(nonameDir, folder, index) {
+export async function deleteNote(nonameDir, folder, index, expected) {
   return withJsonFileLock(join(folderPath(nonameDir, folder), HISTORY_FILE), async () => {
     const full = folderPath(nonameDir, folder)
     const history = await readHistory(nonameDir, folder)
@@ -118,7 +166,11 @@ export async function deleteNote(nonameDir, folder, index) {
     if (!Number.isInteger(index) || !Array.isArray(history.notes) || index < 0 || index >= history.notes.length) {
       return { ok: false, error: '注意点不存在' }
     }
+    if (expected !== undefined && history.notes[index] !== expected) {
+      return { ok: false, error: '注意点已发生变化，请刷新后再试。' }
+    }
     history.notes.splice(index, 1)
+    pruneNoteMetadata(history)
     writeJsonAtomicSync(join(full, HISTORY_FILE), history)
     return { ok: true, noteCount: history.notes.length }
   })

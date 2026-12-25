@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { historyNoteView } from '../src/history-notes.js'
 import { runInNewContext } from 'node:vm'
 import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy } from '../src/tool-output.js'
 import { createGeneratedOutputStore, generatedOutputOwner } from '../src/generated-output.js'
@@ -101,7 +102,8 @@ const sandbox = {
   async writeExtension(_dir, args) { check(args.writeMode === 'manual', 'task-registered manual mode remains authoritative'); return nextWrite },
   async getTask() { return { folder: 'Example', writeMode: 'manual' } },
   async recordBackup() { throw new Error('BACKUP_RECORD_FAIL') },
-  async readExtension() { return nextRead }, async readHistory() { return { notes: ['REAL_NOTE'] } },
+  async readExtension() { return nextRead }, async readNonameVersion() { return '1.11.6' },
+  async readPackageNotes(_root, _folder, version) { return historyNoteView({ notes: ['OLD_NOTE', 'REAL_NOTE', 'UNKNOWN_NOTE'], noteVersions: { REAL_NOTE: ['1.11.6'], OLD_NOTE: ['1.11.5'] } }, version) },
   async copyImages() { return { ok: true, copied: ['x.jpg'] } },
   async setTaskImage() { if (imageThrows) throw new Error('REGISTER_THROW'); return { ok: false, error: 'REGISTER_FAIL' } },
   async archiveTask() {},
@@ -140,6 +142,11 @@ check(denied.error && !denied.code, 'generated output cannot be fetched from ano
 nextRead = { folder: 'Example', files: [], code: 'READABLE', coverage: { complete: true } }
 const notes = await reader.execute({ folder: 'Example', notes: true })
 check(rendered(reader.output.render({}, notes)).includes('READABLE') && notes.notes[0] === 'REAL_NOTE', 'read execution and rendering keep notes alongside source')
+check(notes.notes.length === 1 && !/OLD_NOTE|UNKNOWN_NOTE/.test(JSON.stringify(notes)) && rendered(reader.output.render({}, notes)).includes('1.11.6'), 'engine mismatch and unversioned notes never reach the model')
+sandbox.readNonameVersion = async () => ''
+nextRead = { folder: 'Example', files: [], code: 'READABLE' }
+const noVersion = await capture('noname_read_extension').execute({ folder: 'Example', notes: true })
+check(noVersion.notes.length === 0 && noVersion.code === 'READABLE' && rendered(reader.output.render({}, noVersion)).includes('未识别'), 'unknown engine skips notes and retains source')
 const copied = await images.execute({ folder: 'Example', taskId: 'task', images: [{ target: 'x.jpg' }] })
 check(copied.ok && copied.copyStatus === 'success' && copied.copied[0] === 'x.jpg' && copied.errors.length === 0 && copied.registration.status === 'failed' && copied.registration.error.includes('REGISTER_FAIL'), 'image registration failure is explicit without relabeling a successful file copy')
 const copiedText = rendered(images.output.render({}, copied))

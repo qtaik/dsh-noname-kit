@@ -44,8 +44,8 @@
   name: ./zero-tool-bootstrap.mjs
   config:
     suppressedContextSources: [agent-instructions, skill-catalog]
-    residentTools: [read, glob, grep, ask_user_question, noname_list_catalog, noname_read_catalog, noname_search_reference, noname_validate, noname_read_extension, noname_write_extension, noname_skills_written, noname_copy_images, noname_copy_audio, noname_copy_videos]
-    compactionTools: [read, glob, grep, dev_tool_search, skill_search, skill_load, ask_user_question, noname_list_catalog, noname_read_catalog, noname_search_reference, noname_validate, noname_read_extension, noname_write_extension, noname_skills_written, noname_copy_images, noname_copy_audio, noname_copy_videos]
+    residentTools: [read, glob, grep, ask_user_question, noname_list_catalog, noname_read_catalog, noname_search_reference, noname_validate, noname_read_extension, noname_write_extension, noname_skills_written, noname_record_notes, noname_copy_images, noname_copy_audio, noname_copy_videos]
+    compactionTools: [read, glob, grep, dev_tool_search, skill_search, skill_load, ask_user_question, noname_list_catalog, noname_read_catalog, noname_search_reference, noname_validate, noname_read_extension, noname_write_extension, noname_skills_written, noname_record_notes, noname_copy_images, noname_copy_audio, noname_copy_videos]
 
 - id: tool-bash
   name: '@deepseek-ai/dsh-tool-bash'

@@ -399,7 +399,6 @@ html:not([data-platform]) [data-sidebar-drawer][data-sidebar-collapsed] > div > 
   padding:13px 10px; border:0; border-radius:0; border-bottom:1px solid var(--nnp-line); background:none
 }
 .nnp-history .nnk-taskrow:is(:hover,:focus-within) { background:var(--nnp-hover) }
-.nnp-root .nnp-history .nnk-taskrow[data-selected] { background:var(--nnp-panel); box-shadow:inset 2px 0 var(--nnp-blue) }
 .nnp-root .nnp-history .nnk-history-heading { display:flex; align-items:center; flex-wrap:wrap; gap:5px 9px }
 .nnp-history .nnk-history-heading>b { color:var(--nnp-strong); font-size:14px }
 .nnp-root .nnp-history .nnk-history-heading>.nnk-badge,.nnp-history .nnk-history-current {
@@ -409,17 +408,10 @@ html:not([data-platform]) [data-sidebar-drawer][data-sidebar-collapsed] > div > 
 .nnp-root .nnp-history .nnk-history-current { background:var(--nnp-selected); color:var(--nnp-selected-ink) }
 .nnp-root .nnp-history .nnk-taskrow>:is(.nnk-taskmeta,.nnk-err) { grid-column:1; margin:0 }
 .nnp-root .nnp-history .nnk-taskrow>.nnk-copy { grid-area:1/2/3/3; margin:0; color:var(--nnp-accent); background:none }
-.nnp-root .nnp-history .nnk-history-detail {
-  padding:14px; margin:0 0 18px; border:1px solid var(--nnp-line); border-radius:6px; background:var(--nnp-panel)
-}
-.nnp-history .nnk-history-detail>b { font-size:14px; color:var(--nnp-strong) }
-.nnp-history .nnk-history-backups { display:flex; flex-wrap:wrap; gap:6px; margin:9px 0; max-height:210px; overflow:auto; padding:3px }
-.nnp-root .nnp-history .nnk-history-backups .nnk-copy {
-  margin:0!important; font:12px/1.6 Consolas,monospace; background:var(--nnp-field); text-align:left
-}
-.nnp-history .nnk-history-detail .nnk-label { margin:14px 0 5px; padding-top:10px; border-top:1px solid var(--nnp-line) }
-.nnp-history .nnk-history-note .nnk-note { flex:1; min-width:0; white-space:pre-wrap; padding:6px 9px; border-radius:4px }
-.nnp-history .nnk-history-note .nnk-smallbtn { margin:0; flex:none }
+.nnp-root .nnp-history .nnk-history-detail .nnk-history-list { background:var(--nnp-panel); border-radius:5px }
+.nnp-root .nnp-history .nnk-history-detail .nnk-history-item { padding:10px 14px }
+.nnp-root .nnp-history .nnk-history-item:hover { background:var(--nnp-hover) }
+.nnp-root .nnp-history .nnk-history-detail .nnk-history-text { font-size:13px }
 /* 联机助手。房间弹窗按窗口排版，表单按两侧栏之间的可用宽度排版。 */
 .nnp-root .nnp-online .nnk-online-dashboard { display:flex; flex-direction:column; align-items:stretch; gap:12px }
 .nnp-root .nnp-online .nnk-card {

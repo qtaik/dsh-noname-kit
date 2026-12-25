@@ -85,7 +85,7 @@ export function createMediaDelivery({ copyImages, copyAudios, withTaskMediaLock,
       if (result.autoCompleted) {
         try {
           const completed = result.task
-          const archived = await bookkeeping(() => archiveTask(game, { folder: completed.folder, taskId: completed.id, kind: completed.type, summary: '全部技能确认无误(媒体交付后自动完成)', rounds: completed.rounds, notes: completed.notes }))
+          const archived = await bookkeeping(() => archiveTask(game, { folder: completed.folder, taskId: completed.id, kind: completed.type, summary: '全部技能确认无误(媒体交付后自动完成)', rounds: completed.rounds, notes: completed.notes, noteVersions: completed.noteVersions }))
           result.archived = archived.totalTasks
           result.archive = { status: 'success' }
         } catch (error) {

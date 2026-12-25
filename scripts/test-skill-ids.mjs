@@ -48,6 +48,43 @@ const taskArgs = (folder, args, target) => resolveWriteContext({
 }).args
 
 try {
+  await test('庞德返工：标题与翻译无关、没有 target 和 skillId，反馈前后均可修改原实现', async () => {
+    const folder = '庞德返工'
+    const original = entry(skill).replaceAll('first','js_pangde').replaceAll('cs_panjue','js_juesi')
+      .replace('甲','庞德').replace('判决','决死')
+    const task = { id:'job', folder, title:'测试任务', type:'character', status:'open', target:null,
+      skills:[{ name:'决死', textMode:'draft', status:'open' }] }
+    const save = changes => writeExtension(game, resolveWriteContext({ active:true, task,
+      args:{ folder, taskId:task.id, ...changes } }).args)
+    assert.ok((await save({code:original})).wrote)
+    for (const rounds of [0,1]) {
+      task.rounds = rounds
+      if (rounds) task.skills[0].name = '旧表单名'
+      const result = await save({ edits:[{ find:rounds ? 'draw(2)' : 'draw()', replace:rounds ? 'draw(3)' : 'draw(2)' }] })
+      assert.ok(result.wrote, JSON.stringify(result))
+    }
+    assert.match(await readFile(join(root(folder),'extension.js'),'utf8'), /player\.draw\(3\)/)
+  })
+  await test('卡牌分文件：标题不匹配可返工；不带任务也不允许新增引用顺带覆盖原实现或翻译', async () => {
+    const folder = '卡牌返工', file = 'card/skill.js'
+    await fixture(folder,file,migrateCode(table,{file}).code)
+    await fixture(folder,'card/card.js','export default {blade:{type:"equip",skills:["cs_panjue"]}}')
+    await fixture(folder,'card/translate.js','export default {blade:"刀",cs_panjue:"判决"}')
+    const task = { folder, type:'card', title:'任务标题', cardSkills:[{name:'判决',textMode:'draft'}] }
+    const blocks = [{kind:'skill',id:'cs_panjue',code:another}]
+    const {args} = resolveWriteContext({active:true,task,args:{folder,taskId:'job',file,blocks}})
+    const result = await writeExtension(game,args)
+    assert.ok(result.wrote,JSON.stringify(result))
+    conflict(await write(folder,'character/skill.js',table))
+    conflict(await write(folder,'character/translate.js','export default {cs_panjue:"覆盖旧名称"}'))
+    const card = 'blade:{type:"equip",skills:["cs_panjue"]}'
+    const old = entry(skill).replace('character:{character:',`card:{card:{${card}}},character:{character:`)
+    const shared = old.replace(card,card + ',shield:{type:"equip",skills:["cs_panjue"]}')
+    assert.ok(validateFileCode({code:shared},old).ok)
+    conflict(validateFileCode({code:shared.replace(skill,another)},old))
+    conflict(validateFileCode({code:shared.replace('判决','同名覆盖')},old))
+    conflict(validateFileCode({code:entry(another,hero + ',' + second)},entry(skill)))
+  })
   await test('老式入口拒绝重键，即便两份实现内容相同，手动复制也检查', async () => {
     const code = entry(skill + ',\n' + skill)
     const message = conflict(validateFileCode({ code }))
