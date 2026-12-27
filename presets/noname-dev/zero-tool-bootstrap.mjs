@@ -172,7 +172,8 @@ export async function apply(ctx, config) {
     })
 
   } else {
-    // Older hosts expose declarations on the assembly waterfall.
+    // Legacy presets need native tool names even when the host defaults to PTC.
+    if (typeof ctx.tools?.presentAs === 'function') ctx.tools.presentAs('native')
     ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
       const assembled = await next()
       return { ...assembled, tools: selectTools(assembled.tools, context.agent) }

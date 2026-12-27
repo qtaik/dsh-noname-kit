@@ -345,6 +345,15 @@ await test('registry discovery respects the current scope and hides deferred too
 const root = new URL('../', import.meta.url)
 const composition = readFileSync(new URL('presets/noname-dev/agent.cordis.yml', root), 'utf8')
 const patch = readFileSync(new URL('cordis.patch.yml', root), 'utf8')
+await test('legacy native presentation uses the host API without loading a leftover presentation package', async () => {
+  for (const manifest of [composition, patch]) {
+    assert.doesNotMatch(manifest, /name:\s*['"]?@deepseek-ai\/dsh-agent-tool-presentation\b/)
+  }
+  const modes = []
+  await applyBootstrap({ tools: { presentAs(mode) { modes.push(mode) } }, on() {} }, {})
+  assert.deepEqual(modes, ['native'])
+})
+
 const residentTools = text => text.match(/residentTools: \[([^\]]+)\]/)[1].split(',').map(name => name.trim())
 await test('both presets offer general readers and reference tools without requiring a shell', () => {
   const names = residentTools(composition)
