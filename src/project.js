@@ -107,7 +107,7 @@ function mechanicCalls(node) {
   return [...refs]
 }
 
-function describe({kind, id, file, start, end, value, field, portrait}) {
+export function describe({kind, id, file, start, end, value, field, portrait}, { forImport = false } = {}) {
   if (!value || !isEntryId(id)) return
   const row = { kind, id, file, start, end }
   const raw = (k, index) => value.type === 'ArrayExpression' ? value.elements[index] : fieldAt(value, k)
@@ -115,9 +115,14 @@ function describe({kind, id, file, start, end, value, field, portrait}) {
   const str = (k, index) => text(scalar(get(k, index)))
   if (kind === 'skill') {
     if (!['ObjectExpression','CallExpression'].includes(value.type)) return
-    const mechanismIds = mechanicCalls(value)
+    const mechanismIds = !forImport || value.type === 'CallExpression' ? mechanicCalls(value) : []
     if (value.type === 'CallExpression' && !mechanismIds.length) return
+    if (forImport) row.inherit = str('inherit')
     const audio = raw('audio')
+    const names = get('audioname')?.elements?.map(n => scalar(field(n)))
+    const aliases = get('audioname2')?.properties?.map(p => [propKey(p), scalar(field(p.value))])
+    if (names) row.audioname = names.filter(isEntryId)
+    if (aliases) row.audioname2 = Object.fromEntries(aliases.filter(([key, val]) => isEntryId(key) && isEntryId(val)))
     return { ...row, mechanismIds, audio: audio ? staticValue(audio, field) ?? null : undefined }
   }
   if (value.type !== 'ObjectExpression' && !(kind === 'character' && value.type === 'ArrayExpression')) return
@@ -127,9 +132,15 @@ function describe({kind, id, file, start, end, value, field, portrait}) {
   row.dynamic = !!arr && (!arr.elements || ids.length !== arr.elements.length) || !arr && (kind === 'character' || !!fieldAt(value,'skills'))
   if (kind === 'character') {
     row.group = str('group', 1)
+    row.faction = groups.get(row.group) || row.group
     row.sex = str('sex', 0)
     row.hp = scalar(get('hp', 2)) ?? null
     row.maxHp = scalar(get('maxHp')) ?? null
+    row.hujia = scalar(get('hujia'))
+    const tags = get('trashBin', 4)?.elements?.map(n => scalar(field(n))).filter(v => typeof v === 'string') || []
+    if (scalar(get('isZhugong')) || tags.includes('zhu')) row.isZhugong = true
+    const die = get('dieAudios')
+    row.dieAudios = die?.elements?.map(n => scalar(field(n))) || (die ? [scalar(die)] : tags.filter(v => v.startsWith('die:')).map(v => v.slice(4)))
   }
   const img = kind==='card' ? raw('image') || raw('img') : raw('img')
   const ref = staticValue(img, field)
@@ -388,6 +399,7 @@ async function buildProject(dir, folder, settings, signal, home) {
     const nested = row.kind==='card' && !row.ambiguous && !model.displayNames.has(row.id) ? nestedCards.get(row.id) : undefined
     row.name = text(row.menuName) || text(model.displayNames.get(row.id)) || text(nested?.name) || row.id
     row.description = descriptions.get(row.id) ?? text(nested?.description,3500)
+    if (row.kind === 'character') Object.assign(row, model.characterText.get(row.id))
     row.line = lines.get(row.file)?.(row.start) || 1
     if (row.group) {
       const group = labels.get(row.group)
@@ -441,6 +453,19 @@ async function buildProject(dir, folder, settings, signal, home) {
 
 export async function readHeroSource(dir,folder,selection) {
   return heroSource(await folderRoot(dir,folder),selection)
+}
+
+// 导入列表只按当前武将的立绘引用或常规文件名查找，不为缩略图重扫整个扩展。
+export async function readIndexedPortrait(dir, folder, hero) {
+  const root = await folderRoot(dir, folder)
+  for (const file of pictureCandidates(hero, folder, new Map())) {
+    try { return await readImage(dir, root, file) }
+    catch (error) { if (error.code !== 'ENOENT') throw error }
+  }
+  const preview = {}
+  await externalPreviews(dir, root, folder, '', new Map())(preview, hero)
+  if (preview.picture) return readImage(dir, root, preview.picture)
+  throw Error('未找到本地立绘。')
 }
 
 export async function readProjectImage(dir,folder,file,home) {

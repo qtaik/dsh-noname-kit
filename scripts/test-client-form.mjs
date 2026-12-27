@@ -41,10 +41,12 @@ function extractFunction(source, name) {
   }
   throw new Error('括号不配平: ' + name)
 }
-const parts = ['h', 'e', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'FormField', 'textField', 'renderRadioGroup', 'formGroup', 'prepareTaskDispatch', 'NewTaskForm'].map((n) => extractFunction(src, n)).join('\n')
+const parts = ['h', 'e', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'FormField', 'textField', 'renderRadioGroup', 'formGroup', 'prepareTaskDispatch', 'characterThumbnail', 'NewTaskForm'].map((n) => extractFunction(src, n)).join('\n')
 const presentationDependencies = [
   "var appearanceBus = { value: 'classic', focusTarget: null, sub: function () { return function () {} } };",
   'var skillMotion = new Map(); var skillScopeSerial = 0;',
+  "function CharacterPicker(props) { return React.createElement('picker', props) }",
+  "var window = { confirm: function () { return false } };",
   'var document = { getElementById: function () { return null } };',
   "function useAppearance() { return appearanceBus.value }",
 ].join('\n')
@@ -227,6 +229,7 @@ try {
   // ═══ 进入「编辑已有扩展包 + 目标=编辑已有」,选包 A(慢)再立刻切包 B(快) ═══
   console.log('场景 0:搭台(编辑模式 → 目标=编辑已有 → 连切两包)')
   mount({ holdIds: true })
+  ok(!tree.props['data-nnk-draft'], '打开空白任务表单不阻止更新')
   clickRadio('模式edit')
   await flush()
   const folders = req((r) => r.url.endsWith('/settings?allExtensions=1'))
@@ -317,10 +320,12 @@ try {
   entrySelect().props.onChange({target:{value:'e-night'}})
   await flush()
   ok(!req(r=>r.url.includes('/entry-skills') && r.url.includes('id=e-night')), '模式选择不发出跨类型技能查询')
+  ok(!tree.props['data-nnk-draft'], '加载已有包和模式不误报用户草稿')
   fieldByLabel('任务ID').props.onChange({ target: { value: 'probe-mode-01' } })
   await flush()
   fieldByLabel('新增或调整的规则').props.onChange({ target: { value: '雪天全场武力 -1' } })
   await flush()
+  ok(tree.props['data-nnk-draft'], '未提交的模式规则阻止更新')
   submitBtn().props.onClick()
   await flush()
   const settingsReq = req((r) => r.url.endsWith('/settings'))
@@ -328,9 +333,11 @@ try {
   await flush()
   const postTasks = req((r) => r.url.endsWith('/tasks') && r.opts && r.opts.method === 'POST')
   ok(postTasks, '提交会注册任务(POST /tasks)')
+  ok(tree.props['data-nnk-draft'], '登记和投递期间继续保护表单')
   postTasks.reply({ ok: true })
   await flush()
   ok(sent.length === 1, '任务消息发给了会话')
+  ok(!tree.props['data-nnk-draft'], '成功投递后保留的内容不算未保存草稿')
   ok(sent[0].includes('无名杀 1.11.6 下有 1 条注意点') && sent[0].includes('notes:true') && !/同版经验|旧版经验|A 的注意点/.test(sent[0]),
     '已有包任务提示同版经验数量，不向消息注入包内经验正文')
   const msg = sent[0] || ''
@@ -477,6 +484,32 @@ try {
     assert.ok(!/硬门禁|回答只消除歧义|仍须等待|每技能:|版本差异对照表/.test(message), '各类任务不再注入第二套确认和校验流程')
     return { body, message }
   }
+  mount()
+  const pickHero = async data => {
+    findAll(n => n.type === 'button' && textOf(n) === '从已有武将导入')[0].props.onClick()
+    await flush()
+    const result = findAll(n => n.type === 'picker')[0].props.onImport(data)
+    await flush()
+    return result
+  }
+  const prototype = { origin: { source: 'builtin', pack: 'standard', id: 'old', name: '原将' },
+    title: '原将', charInfo: '吴，体力 3', image: 'D:/image/old.jpg', dieAudios: ['D:/die/old.mp3'], warnings: [],
+    skills: [{ name: '原技', sourceId: 'original', desc: '原文。', audios: ['D:/a,b.mp3'], builtinAudio: true },
+      { name: '新技', sourceId: 'other', desc: '描述。', audios: ['D:/voice.mp3'] }] }
+  ok(await pickHero(prototype) && tree.props['data-nnk-draft'] && form().skills.length === 2, '导入填写制作表单并保护草稿')
+  ok(findAll(n=>n.type==='img' && n.props.src?.includes('project/character-image?source=builtin&pack=standard&id=old')).length===1, '导入后缩略图与来源武将绑定')
+  await change('武将名称', '衍生武将')
+  ok(!await pickHero(prototype) && form().title === '衍生武将', '拒绝覆盖时保留已改过的资料')
+  findAll(n => n.type === 'picker')[0].props.onClose()
+  await flush()
+  const derived = await submitTask('derive-case')
+  ok(!derived.body.target && derived.body.origin.id === 'old' && derived.body.skills[0].sourceId === 'original'
+    && !derived.body.skills[0].skillId && !derived.body.skills[0].audios && derived.body.skills[1].audios[0] === 'D:/voice.mp3',
+    '来源、目标和本体参考音频分开，移植配音仍走正常交付')
+  ok(derived.message.includes('characterTitle') && derived.message.includes('characterIntro'), '衍生任务区分武将称号、简介和姓名前缀')
+  ok(derived.message.includes('前缀只用于新增 ID') && derived.message.includes('优先直接引用原 ID') && derived.message.includes('新增或改写技能时，局内原文'), '衍生任务允许按源码复用本体技能与原有翻译、配音')
+  ok(derived.message.includes('来源只读') && derived.message.includes('原文。') && derived.message.includes('D:/a,b.mp3')
+    && !tree.props['data-nnk-draft'], '成功派发后保留原文与含逗号的文件路径，解除草稿提示')
   const expectBlocked = async (expected) => {
     const requestCount = requests.length, sentCount = sent.length
     submitBtn().props.onClick()
@@ -1004,6 +1037,10 @@ try {
   req(r => r.url.endsWith('/mechanics?folder=A')).reply({ ok: true, mechanics: [{ ...reserve, name: 'A 包机制' }] })
   await flush()
   await toggle('预约技（技能类型（XX 技） · cs_reserve）', true)
+  ok(tree.props['data-nnk-draft'], '只选了技能引用的机制也能保护草稿')
+  await toggle('预约技（技能类型（XX 技） · cs_reserve）', false)
+  ok(!tree.props['data-nnk-draft'], '撤销唯一的机制选择后不再拦截更新')
+  await toggle('预约技（技能类型（XX 技） · cs_reserve）', true)
   await expectBlocked('请为引用了机制的技能填写名称')
   const skillInput = findAll(n => n.type === 'input' && String(n.props.placeholder).startsWith('技能名'))[0]
   skillInput.props.onChange({ target: { value: '破阵' } })
@@ -1021,6 +1058,7 @@ try {
   fieldByLabel('选择已有机制').props.onChange({ target: { value: 'cs_draw' } })
   await flush()
   checkMechanicExample('轮首补给')
+  ok(!tree.props['data-nnk-draft'], '已提交上一项后，载入另一条机制的原文不是新草稿')
   await expectBlocked('请至少修改一项机制内容')
   await setOnline(true)
   const adaptMechanic = await submitTask('online-mechanic-edit')

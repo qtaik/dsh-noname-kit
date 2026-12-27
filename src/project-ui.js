@@ -326,7 +326,7 @@ export function createProjectUI(React, parts) {
   }
 
   function Workbench(props) {
-    const root=ref(null), view=ref(null), searchBox=ref(null), draft=ref(false)
+    const root=ref(null), view=ref(null), searchBox=ref(null)
     const reader=ref(null)
     const keys=useProjectKeys(props.host?.shortcuts,root)
     const [settings,setSettings]=state({folders:[],dir:'',pending:true})
@@ -408,7 +408,7 @@ export function createProjectUI(React, parts) {
         if (!settings.pending && (dir!==settings.dir || (folder && !folders.includes(folder)))) {
           // A bound edit cannot safely continue against a different game directory.
           setViews({});setSource(null);selectHero('');focusTask(null)
-          if(target?.folder){setTarget(null);draft.current=false}
+          if(target?.folder)setTarget(null)
           const keepForm=target && !target.folder
           tabset(keepForm?['home','character','new']:['home','character'])
           active(current=>keepForm && current==='new'?'new':'home')
@@ -503,12 +503,17 @@ export function createProjectUI(React, parts) {
       if(!original && next===tab && patch)view.current?.scrollTo(0,0)
       if(!['tasks','settings','new','history','online'].includes(next))setChat(false)
     }
+    function canLeaveForm(message) {
+      return !root.current?.querySelector('.nnp-compose [data-nnk-draft]') || window.confirm(message)
+    }
     function exitProject() {
-      if(!draft.current || window.confirm('切回对话会关闭未提交的制作表单，确定继续？'))props.onExit()
+      if(canLeaveForm('切回对话会关闭未提交的制作表单，确定继续？'))props.onExit()
     }
     function forget(k){
-      if(k==='new' && draft.current && !window.confirm('关闭制作表单会丢弃尚未提交的填写内容。确定关闭？'))return
-      if(k==='new'){setTarget(null);draft.current=false}
+      if(k==='new') {
+        if(!canLeaveForm('关闭制作表单会丢弃尚未提交的填写内容。确定关闭？'))return
+        setTarget(null)
+      }
       if(k==='heroCode')selectHero('')
       if(k===tab)go('home')
       tabset(a=>a.filter(x=>x!==k))
@@ -516,8 +521,7 @@ export function createProjectUI(React, parts) {
     }
     function switchPackage(name){
       if(!name||folder===name){close();return}
-      if(draft.current&&!window.confirm('切换扩展包会关闭当前制作表单，确定继续？'))return
-      draft.current=false
+      if(!canLeaveForm('切换扩展包会关闭当前制作表单，确定继续？'))return
       setFolder(name);saveLocal('last:'+settings.dir,name)
       setViews({});setSource(null);selectHero('');setTarget(null);focusTask(null);active('home');tabset(['home','character'])
       setBottom('');setChat(false);fail('');close();if(small)hideTree(true)
@@ -538,8 +542,7 @@ export function createProjectUI(React, parts) {
     }
     function edit(type,row,f=folder) {
       if(target && target.type===type && target.folder===f && target.id===row?.id){go('new');return}
-      if(draft.current&&!window.confirm('打开另一项制作需求会替换当前表单，确定继续？'))return
-      draft.current=false
+      if(!canLeaveForm('打开另一项制作需求会替换当前表单，确定继续？'))return
       setTarget({type,id:row?.id,folder:f,folders:settings.folders})
       go('new')
     }
@@ -880,7 +883,7 @@ export function createProjectUI(React, parts) {
       ib('refresh','刷新任务',newTasks)),
       legacy(h(TaskListContent,{prepareDispatch:props.prepareDispatch,refreshKey:taskRevision,onList:listTasks,
         focusTask:taskTarget,taskFilter,projectEmpty})))
-    const submit=(_,newSession)=>{draft.current=false;if(!newSession)showSide(true);newTasks()}
+    const submit=(_,newSession)=>{if(!newSession)showSide(true);newTasks()}
     return h('div',{className:'nnp-root',ref:root,tabIndex:-1,'data-compact':small||undefined,
       style:{'--left':sizes.left+'px','--right':sizes.right+'px','--bottom':sizes.bottom+'px'}},
       h('link',{rel:'stylesheet',href:'/noname-kit-api/project.css'}),
@@ -894,7 +897,7 @@ export function createProjectUI(React, parts) {
             pending?h('span',{role:'status',className:'nnp-quiet'},'正在补充项目内容…'):null,
             ib('log','最近查看',()=>pane('recent'))),
           h('div',{className:'nnp-area',hidden:taskMain||original,ref:view},collection()),
-          target?h('div',{hidden:tab!=='new',className:'nnp-legacy nnp-compose',onChangeCapture:()=>{draft.current=true}},
+          target?h('div',{hidden:tab!=='new',className:'nnp-legacy nnp-compose'},
             legacy(h(NewTaskForm,{key:JSON.stringify([target.folder,target.type,target.id]),projectTarget:target,projectHeading,taskRecords:tasks,prepareDispatch:props.prepareDispatch,onRegistered:newTasks,onSent:submit}))):null,
           Native?div('legacy nnp-'+tab,legacy(h(Native,{...props.host,inside:true,projectFolder:folder,
             shortcutHelp:tab==='settings'?shortcutHelp():null}))):null,

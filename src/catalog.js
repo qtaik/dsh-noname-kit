@@ -1,6 +1,6 @@
 import { lstat, readdir, realpath, open } from 'node:fs/promises'
 import { join, resolve, relative, isAbsolute, basename } from 'node:path'
-import { sourceModel } from './module-parser.js'
+import { sourceModel, builtinTipNames } from './module-parser.js'
 import { createHash } from 'node:crypto'
 import { pageRead } from './package-read.js'
 
@@ -143,7 +143,7 @@ async function collectPackages(root, options, coverage, budget) {
   return candidates
 }
 
-function modelPackage(candidate, coverage) {
+function modelPackage(candidate, coverage, projectEntry) {
   const modules = new Map(candidate.files.map(f => [f.file, f.code]))
   const tables = [], registrations = [], tableKeys = new Set(), registrationKeys = new Set()
   let names = new Map()
@@ -151,10 +151,12 @@ function modelPackage(candidate, coverage) {
   if (f) {
     // Catalog paths include extension/<folder>, unlike paths relative to a single pack.
     const model = sourceModel(f.code, {
-      file: f.file, modules, allModules: candidate.source === 'extension',
+      file: f.file, modules, allModules: candidate.source === 'extension', catalog: true,
+      projectEntry: projectEntry && (data => projectEntry(data, candidate.pack)),
       engineFile: candidate.source === 'extension' ? 'noname.js' : undefined,
     })
     names = model.displayNames
+    if (projectEntry) candidate.characterText = model.characterText
     coverage.filesRead += candidate.files.length
     if (!model.parsed && !(model.errors || []).length) issue(coverage, 'parse-failed', f.file, '无法静态解析。')
     for (const error of model.errors || []) issue(coverage, 'parse-failed', error?.file || f.file, typeof error === 'string' ? error : error.message || '无法静态解析。')
@@ -214,10 +216,10 @@ function summaries(candidate, options) {
   })
 }
 
-async function catalogState(nonameDir, options) {
+async function catalogState(nonameDir, options, projectEntry) {
   const root = await rootsOf(nonameDir), coverage = { staticOnly: true, runtimeEvaluated: false, complete: false, filesRead: 0, bytesRead: 0, auxiliaryFiles: [], gaps: [] }, budget = { bytes: 0 }
   const candidates = await collectPackages(root, options, coverage, budget)
-  const packages = candidates.map(candidate => modelPackage(candidate, coverage))
+  const packages = candidates.map(candidate => modelPackage(candidate, coverage, projectEntry))
   const seen = new Set()
   coverage.gaps = coverage.gaps.filter(g => { const key = `${g.code}:${g.file}:${g.message}`; if (seen.has(key)) return false; seen.add(key); return true })
   coverage.bytesRead = budget.bytes; coverage.complete = coverage.gaps.length === 0
@@ -227,6 +229,26 @@ async function catalogState(nonameDir, options) {
   snapshot.update(JSON.stringify(coverage.gaps))
   coverage.snapshot = snapshot.digest('hex')
   return { root, packages, coverage }
+}
+
+// 导入只取武将目录。保留尚未静态识别出武将的扩展，选中包后可按工作台设置补充。
+export function characterPacks(dir, source, projectEntry) {
+  return catalogState(dir, normalizeOptions({ source, kind: 'character' }), projectEntry)
+}
+
+// 仅在武将包中找不到提示词时补读公共词典和卡牌名。旧版本可以没有这些文件。
+export async function supplementTips(root, missing, names) {
+  for (const file of ['poptip.js', 'zhanfa.js']) {
+    try {
+      const { code } = await readJs(root, join(root, 'noname', 'library', file))
+      builtinTipNames(code, names)
+    } catch {}
+  }
+  if (missing.every(id => names.has(id))) return
+  const { packages } = await catalogState(root, { source: 'builtin', kind: 'card' })
+  for (const p of packages) for (const t of p.tables) {
+    if (t.kind === 'card' && t.name && !names.has(t.id)) names.set(t.id, '【' + t.name + '】')
+  }
 }
 
 /** Static content inventory only. Official files never enter the extension write channel. */

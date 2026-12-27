@@ -103,7 +103,7 @@ export function createMediaDelivery({ copyImages, copyAudios, withTaskMediaLock,
     try {
       const locked = await withTaskMediaLock(home, binding, task => copy(task))
       if (result) return result
-      if (requireTask) return failure(locked.error || '任务关联无效')
+      if (requireTask || locked.protectedSource) return failure(locked.error || '任务关联无效')
       return copy(null, locked.error || '任务不适用，未更新任务。')
     } catch (error) {
       // Never repeat a completed file operation if lock release/bookkeeping fails.

@@ -297,6 +297,7 @@ export function validateExtensionCode({ code, file, style, kind, folder, idPrefi
   const separateModules = effective === 'module' && detected.importsLocal
   const missingTranslate = kind !== 'mechanic' && !/lib\s*\.\s*translate\s*\.\s*\w+\s*=|translate\s*:/.test(code)
   const missingCharacter = kind === 'character' && (!/\bsex\s*:/.test(code) || !/\bhp\s*:/.test(code) || !/\bskills\s*:/.test(code))
+    && !sourceStructure(code).tables.some(row => row.characterTuple)
   if (separateModules && (missingTranslate || missingCharacter)) {
     warnings.push({ message: '入口引用了包内模块。请在对应模块核对' + [missingCharacter && '武将属性与技能引用', missingTranslate && '名称和说明翻译'].filter(Boolean).join('、') + '，无需在入口重复定义。' })
   }

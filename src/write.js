@@ -18,6 +18,8 @@ const FOLDER_RE = /^[\w\u4e00-\u9fff-]{1,64}$/
 /** 多文件包扫描时跳过素材、备份和依赖目录。 */
 const SKIP_DIRS = new Set(['backup', 'image', 'audio', 'node_modules', '.git'])
 const packageWriters = new Map()
+// 供只读武将目录察觉工坊写入和回滚，外部编辑由用户手动刷新。
+export let extensionRevision = 0
 
 // 同一扩展包内，读取旧源码、检查 ID 和写入必须排队，否则并发新增的两个模块都可能看到 ID 空闲。
 async function withPackageWriteLock(folder, run) {
@@ -135,6 +137,7 @@ async function writeFileAtomic(target, content) {
   try {
     await writeFile(tmp, content, 'utf8')
     await rename(tmp, target)
+    if (target.endsWith('.js')) extensionRevision++
   } catch (error) {
     try { await unlink(tmp) } catch { /* 没建成 */ }
     throw error
@@ -609,6 +612,7 @@ async function migrateAnchorsInner(nonameDir, folder, file) {
   await copyFile(target, join(backupDir, basename(backup)))
   await pruneHistoryBackups(nonameDir, folder, await pruneBackups(backupDir, relative(nonameDir, backupDir)))
   await writeFile(target, r.code, 'utf8')
+  extensionRevision++
   return { ...summary, inserted: r.inserted, commas: r.commas, backup }
 }
 

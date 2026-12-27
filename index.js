@@ -18,6 +18,7 @@ import { referenceSnapshot, searchReference } from './src/reference.js'
 import { detectCandidates } from './src/detect.js'
 import { createPathPicker } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
+import { listCharacters, importCharacter, readCharacterImage } from './src/character-import.js'
 import { downloadProjectImages } from './src/project-download.js'
 import { readProject, simulateProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
 import { assertNoLinkPath, validatePackageFile, writeExtension, readExtension, listBackups, describeBackup, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
@@ -161,20 +162,27 @@ export function apply(ctx, config) {
   }
   // 版本检查只在启动时跑一次(结果缓存 6 小时,失败不缓存);link 安装直接短路,
   // 一个请求都不发。结果只进内存不落盘——一次网络查询不值得在用户家目录留状态。
+  const updateOptions = { currentVersion: pkg.version, dshHome: dshHomeDir, profile: ctx.get?.('profileContext')?.name }
+  // 首次挂载工坊按钮时，启动检查可能还在路上。共享这次查询，避免按钮一直读到空缓存。
+  let startupCheck
   if (readSettingsFile().updateCheck !== false) {
-    checkForUpdate({ currentVersion: pkg.version, dshHome: dshHomeDir }).then((result) => {
+    startupCheck = checkForUpdate(updateOptions).then((result) => {
       if (result.error) {
         console.log(`[noname-kit] 版本检查未完成:${result.error}(不影响使用,可在 ⚙ 设置页手动重试)`)
+      } else if (result.pendingRestart) {
+        console.log(`[noname-kit] v${result.pendingRestart} 已安装，当前仍运行 v${result.current}，请重启 DSH。`)
       } else if (result.hasUpdate) {
         console.log(`[noname-kit] ⬆ 有新版本 v${result.latest}(当前 v${result.current},来源 ${result.source});升级:${result.installHint || '见 README'}`)
       }
-    }).catch(() => {})
+      return result
+    }).catch(() => null).finally(() => { startupCheck = null })
   }
 
-  /** 设置页「版本与一致性」的载荷:本地探测不联网,网络结果只来自缓存或显式检查。 */
+  /** 设置页和工坊按钮共享缓存，只有显式检查才另发请求。 */
   const updatePayload = async (force) => {
-    const install = detectInstall({ dshHome: dshHomeDir, packageName: pkg.name })
-    const check = force ? await checkForUpdate({ currentVersion: pkg.version, dshHome: dshHomeDir, force: true }) : cachedUpdate()
+    const install = detectInstall(updateOptions)
+    const check = startupCheck ? await startupCheck
+      : force ? await checkForUpdate({ ...updateOptions, install, force: true }) : cachedUpdate(install, pkg.version)
     return {
       current: pkg.version,
       preset: readPresetStatus(),
@@ -182,7 +190,7 @@ export function apply(ctx, config) {
       installForm: install.form,
       installProfile: install.profile,
       installSpec: install.spec,
-      installHint: installHint({ form: install.form, profile: install.profile, packageName: pkg.name, latest: check?.latest }),
+      installHint: check?.pendingRestart ? null : installHint({ form: install.form, profile: install.profile, packageName: pkg.name, latest: check?.latest }),
       check: check || null,
     }
   }
@@ -924,7 +932,11 @@ export function apply(ctx, config) {
           })
           return res.end(bytes)
         }
-        if (req.method === 'POST' && ['/noname-kit-api/project/simulate', '/noname-kit-api/project/download-images'].includes(url.pathname)) {
+        if (req.method === 'GET' && url.pathname === '/noname-kit-api/catalog/characters') {
+          if (!active) return json(503, { error: '请先配置游戏目录。' })
+          return json(200, await listCharacters(nonameDir, url.searchParams.get('source'), url.searchParams.get('refresh') === '1'))
+        }
+        if (req.method === 'POST' && ['/noname-kit-api/project/simulate', '/noname-kit-api/project/download-images', '/noname-kit-api/catalog/characters'].includes(url.pathname)) {
           if (!active) return json(503, { error: '请先配置游戏目录。' })
           if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') return json(403, { error: '请从本机工作台操作。' })
           if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { error: '请使用有效的 JSON 数据。' })
@@ -934,7 +946,9 @@ export function apply(ctx, config) {
           const cancel = () => closed.abort()
           res.once('close', cancel)
           try {
-            const project = url.pathname.endsWith('/download-images')
+            const project = url.pathname.endsWith('/characters')
+              ? await importCharacter(nonameDir, body, closed.signal, dshHomeDir)
+              : url.pathname.endsWith('/download-images')
               ? await downloadProjectImages(nonameDir, dshHomeDir, body, closed.signal)
               : await simulateProject(nonameDir, body.folder, body, closed.signal, dshHomeDir)
             if (!res.destroyed) return json(200, project)
@@ -966,8 +980,10 @@ export function apply(ctx, config) {
               }))
             }
             if (route === 'project/source') return json(200, await readProjectSource(nonameDir, folder, file, url.searchParams.has('line') ? Number(url.searchParams.get('line')) : null))
-            if (route === 'project/image') {
-              const { bytes, type } = await readProjectImage(nonameDir, folder, file, dshHomeDir)
+            if (route === 'project/image' || route === 'project/character-image') {
+              const { bytes, type } = route === 'project/image'
+                ? await readProjectImage(nonameDir, folder, file, dshHomeDir)
+                : await readCharacterImage(nonameDir, url.searchParams.get('source'), url.searchParams.get('pack'), url.searchParams.get('id'))
               res.writeHead(200, { ...headers, 'content-type': type, 'content-length': bytes.length })
               return res.end(bytes)
             }

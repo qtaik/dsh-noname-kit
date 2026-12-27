@@ -5,6 +5,7 @@
 import { readJsonSafe, writeJsonAtomic, withJsonFileLock } from './store.js'
 import { recordTaskNotes } from './history-notes.js'
 import { isEntryId } from './entry-id.js'
+import { isSourceFolder } from './write-context.js'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -106,6 +107,7 @@ function skillTextSpec(item) {
     textMode: desc ? 'exact' : skillId ? 'keep' : 'draft',
     implementationNote: typeof item.implementationNote === 'string' ? item.implementationNote.trim() : '',
     ...(skillId ? { skillId } : {}),
+    ...(isEntryId(item.sourceId) ? { sourceId: item.sourceId } : {}),
   }
 }
 
@@ -190,13 +192,19 @@ function descriptionOf(skills) {
  * target 标记编辑已有条目。packageMeta 记录新包需求，名称取目标目录名。
  * 写入工具以登记的 writeMode 为准。
  */
-export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, newFaction, portraitVideo, onlineRequested, onlineScope, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
+export async function createTask(dshHome, { id, folder, packageMeta, packageLayout, characterLayout, type, title, mechanic, charInfo, origin, newFaction, portraitVideo, onlineRequested, onlineScope, pile, skills, image, imageSource, dieAudios, target, writeMode, modeBrief, modeNum, modeWin, modeRules }, { generationOnly = false } = {}) {
   return withJsonFileLock(tasksPath(dshHome), async () => {
     if (typeof id !== 'string' || !ID_RE.test(id.trim())) {
       return { ok: false, error: `任务ID「${id}」不合法:只允许中文/字母/数字/下划线/连字符,长度 1-64。` }
     }
     if (typeof folder !== 'string' || !ID_RE.test(folder.trim())) {
       return { ok: false, error: `扩展文件夹名「${folder}」不合法。` }
+    }
+    if (origin) {
+      if (type !== 'character' || target || !['builtin', 'extension'].includes(origin.source) || !isEntryId(origin.id) || typeof origin.pack !== 'string' || !origin.pack) {
+        return { ok: false, error: '来源武将只能用于创建新武将。' }
+      }
+      if (isSourceFolder(origin, folder)) return { ok: false, error: '请为衍生武将选择不同于来源的目标扩展包。' }
     }
     const mechanism = validateTaskMechanics({ type, title, mechanic, target, skills })
     if (!mechanism.ok) return mechanism
@@ -280,6 +288,7 @@ export async function createTask(dshHome, { id, folder, packageMeta, packageLayo
       folder: folder.trim(),
       type: taskType,
       target: taskTarget,
+      ...(origin ? { origin: { source: origin.source, pack: origin.pack, id: origin.id, name: origin.name } } : {}),
       title: taskType === 'mechanic' ? title.trim() : String(title || '').slice(0, 60),
       ...(taskType === 'mechanic' ? { mechanic: mechanism.mechanic } : {}),
       ...(metadata ? { packageMeta: metadata } : {}),
@@ -447,6 +456,7 @@ export async function withTaskMediaLock(dshHome, { taskId, folder, kind, skill, 
     const task = await getTask(dshHome, taskId)
     if (!task) return { ok: false, error: `找不到任务「${taskId}」` }
     if (task.status !== 'open') return { ok: false, error: '只能给进行中的任务复制素材。' }
+    if (isSourceFolder(task.origin, folder)) return { ok: false, protectedSource: true, error: '不得把衍生武将的素材写回来源扩展。' }
     if (folder !== task.folder) return { ok: false, error: '媒体目标扩展与任务所属扩展不一致。' }
     if (kind === 'image') {
       if (!['character', 'card'].includes(task.type)) return { ok: false, error: '此任务类型不接受图片。' }

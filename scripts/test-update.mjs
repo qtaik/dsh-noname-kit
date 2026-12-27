@@ -105,6 +105,9 @@ try {
   eq(mixed.form, 'git', 'link 与 git 并存 → 优先取非 link 的那个')
   eq(mixed.profile, 'prod', '并报告该 profile 名')
   eq(mixed.profiles.length, 2, '两个 profile 都出现在明细里')
+  eq(update.detectInstall({ dshHome, profile: 'web' }).form, 'link', '当前配置的源码链接优先于另一个配置的正式安装')
+  eq(update.detectInstall({ dshHome, profile: 'desktop' }).form, 'unknown', '当前配置缺少安装记录时不借用其他配置')
+  eq((await update.checkForUpdate({ dshHome, profile: 'web', currentVersion: '1.0.0' })).skipped, 'link', '只按当前配置决定是否联网')
   eq(update.installHint({ form: 'link', profile: 'web' }), null, 'link 安装没有升级命令')
   eq(update.installHint({ form: 'git', profile: 'prod', latest: '1.8.1' }), 'dsh plugin --profile prod add dsh-noname-kit@1.8.1', 'git 安装给出 add 精确版本命令(冷却期可豁免)')
   eq(update.installHint({ form: 'registry', profile: 'web', latest: '1.8.1' }), 'dsh plugin --profile web add dsh-noname-kit@1.8.1', 'registry 安装同款')
@@ -174,6 +177,14 @@ try {
   })
   eq(calls.length, 1, '6 小时内复用缓存,不再发请求')
   ok(cached.cached === true && cached.latest === '1.2.0', '缓存返回的是上次的结果')
+  // Desktop 原生更新保存了精确版本，正在运行的模块可能仍是上个版本。
+  const activeInstall = { form: 'registry', spec: '1.2.0' }
+  const pending = update.cachedUpdate(activeInstall, '1.0.0')
+  ok(pending.pendingRestart === '1.2.0' && !pending.hasUpdate, '新版已安装但仍运行旧版时提示重启，不重复更新')
+  ok(update.cachedUpdate({ ...activeInstall, spec: '1.0.0' }, '1.0.0').hasUpdate, '回退到原版本后仍能再次更新')
+  const reloaded = update.cachedUpdate(activeInstall, '1.2.0')
+  ok(!reloaded.hasUpdate && reloaded.current === '1.2.0', '热加载已经生效时不再沿用旧版的升级提示')
+  ok(!update.cachedUpdate({ ...activeInstall, spec: '^1.2.0' }, '1.0.0').pendingRestart, '版本范围不当作已安装的精确版本')
   // force 绕过缓存
   const forced = await update.checkForUpdate({
     ...checkBase, force: true, fetchImpl: routeFetch({ 'registry.npmjs.org': { status: 200, body: { version: '9.9.9' } } }),

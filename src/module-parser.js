@@ -59,25 +59,102 @@ function poptipReference(arg) {
   return { key: JSON.stringify([...values].sort()), label: values.get('id') || values.get('name') }
 }
 
+// 导入表单只需提示词的可见名称，不求值 info、dialog，也不把它当成可直接改写的原文。
+function displayTip(arg) {
+  const id = staticText(arg)
+  if (id !== undefined) return { id }
+  if (arg.type !== 'ObjectExpression') return
+  const tip = {}
+  for (const prop of arg.properties) {
+    if (prop.computed || prop.type === 'SpreadElement') return
+    const key = keyOf(prop)
+    if (['id', 'name', 'type'].includes(key)) tip[key] = staticText(prop.value)
+  }
+  if (tip.name) return tip
+}
+
+function isPoptip(node) {
+  const call = node.callee
+  return node.type === 'CallExpression' && call.type === 'MemberExpression' && !call.computed && call.object.type === 'Identifier' &&
+    call.object.name === 'get' && call.property.name === 'poptip' && node.arguments.length === 1
+}
+
+// 本体有两类静态列表：用提示词列出技能，或为选项加序号。仅展开字面数组，不调用回调。
+function expandDisplayList(node, pending) {
+  const map = node.callee?.object, array = map?.callee?.object
+  if (array?.type !== 'ArrayExpression' || map.callee.computed || map.callee.property.name !== 'map' ||
+      node.callee.computed || node.callee.property.name !== 'join') return
+  const sep = staticText(node.arguments[0]), fn = map.arguments[0]
+  if (sep === undefined || fn?.type !== 'ArrowFunctionExpression' || fn.async) return
+  const { body, params: [item, index] } = fn
+  if (item?.type !== 'Identifier') return
+  const tips = isPoptip(body) && body.arguments[0].name === item.name
+  const [number, text] = body.expressions || []
+  const numbered = body.type === 'TemplateLiteral' && body.expressions.length === 2 &&
+    index?.type === 'Identifier' && number.type === 'BinaryExpression' && number.operator === '+' &&
+    number.left.name === index.name && number.right.value === 1 && text.name === item.name
+  if (!tips && !numbered) return
+  for (let i = array.elements.length - 1; i >= 0; i--) {
+    const entry = array.elements[i]
+    if (!entry) return
+    if (tips) pending.push({ ...body, arguments: [entry] })
+    else {
+      const [a, b, c] = body.quasis
+      pending.push(c, entry, b, String(i + 1), a)
+    }
+    if (i) pending.push(sep)
+  }
+  return true
+}
+
 // 只允许字符串、模板和 get.poptip 的静态组合，不执行扩展代码。
-function poptipText(value, code) {
+function poptipText(value, code, displayOnly = false) {
   const pending = [value], refs = []
   while (pending.length) {
     const node = pending.pop()
-    if (node.type === 'Literal' && typeof node.value === 'string') continue
-    if (node.type === 'BinaryExpression' && node.operator === '+') {
+    if (typeof node === 'string') {
+      refs.push(node)
+    } else if (node.type === 'Literal' && typeof node.value === 'string') {
+      if (displayOnly) refs.push(node.value)
+    } else if (node.type === 'TemplateElement') {
+      refs.push(node.value.cooked)
+    } else if (node.type === 'BinaryExpression' && node.operator === '+') {
       pending.push(node.right, node.left)
     } else if (node.type === 'TemplateLiteral') {
-      for (let i = node.expressions.length - 1; i >= 0; i--) pending.push(node.expressions[i])
-    } else if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression' &&
-        !node.callee.computed && node.callee.object.type === 'Identifier' && node.callee.object.name === 'get' &&
-        node.callee.property.name === 'poptip' && node.arguments.length === 1) {
-      const ref = poptipReference(node.arguments[0])
+      for (let i = node.expressions.length; i >= 0; i--) {
+        if (displayOnly) pending.push(node.quasis[i])
+        if (i) pending.push(node.expressions[i - 1])
+      }
+    } else if (isPoptip(node)) {
+      const ref = displayOnly ? displayTip(node.arguments[0]) : poptipReference(node.arguments[0])
       if (!ref) return
       refs.push(ref)
+    } else if (displayOnly && node.type === 'CallExpression') {
+      if (!expandDisplayList(node, pending)) return
     } else return
   }
+  if (displayOnly) return { displayParts: refs }
   if (refs.length) return { poptipSource: code.slice(value.start, value.end), poptipRefs: refs }
+}
+
+// 本体公共提示词和战法的名称存放在引擎的静态表，随游戏版本读取。
+export function builtinTipNames(code, names) {
+  for (const statement of parseSource(code).ast?.body || []) {
+    for (const { id, init } of statement.declarations || []) {
+      if (id.name === '_poptipMap' && init?.callee?.name === 'Map') {
+        for (const pair of init.arguments[0]?.elements || []) {
+          const key = staticText(pair?.elements?.[0]), label = pair?.elements?.[1]
+          const name = label && translationLabel(label)
+          if (key && name) names.set(key, name)
+        }
+      } else if (id.name === '_zhanfa' && init?.type === 'ObjectExpression') {
+        for (const prop of init.properties) {
+          const name = staticText(prop.value?.properties?.find(p => keyOf(p) === 'translate')?.value)
+          if (keyOf(prop) && name) names.set(keyOf(prop), name)
+        }
+      }
+    }
+  }
 }
 
 // 手动复制的上一版可能只存在于任务里，按相同语法读取它的引用。
@@ -255,6 +332,8 @@ export function sourceModel(code, options = {}) {
   const tables = []
   const displayNames = new Map()
   const modeTitles = new Map()
+  const characterText = new Map()
+  const characterLabelTables = new Set()
   const registrations = []
   const cardPackages = []
   const seenCardPackages = new Set()
@@ -1034,6 +1113,11 @@ export function sourceModel(code, options = {}) {
         if (checkingSkills) addIssue(m, '技能 ID 无法静态确认。', 'skill')
         continue
       }
+      if (wrapper && kind === 'character' && (id === 'characterIntro' || id === 'characterTitle')) {
+        characterLabelTables.add(prop)
+        if (options.projectEntry) characterLabels(prop.value, m, id)
+        continue
+      }
       if (wrapper && kinds.has(id)) {
         if (derived && kind === 'translate' && id !== 'translate') { addIssue(m, 'Non-translation field in a derived translation table', 'translate'); continue }
         addTable(prop.value, m, id, false, depth + 1, derived); continue
@@ -1059,10 +1143,12 @@ export function sourceModel(code, options = {}) {
       const indirect = !!computed || derived || m.file !== file
       tables.push({ kind, id, file: m.file, start: prop.start, end: prop.end - 1, sectionStart: node.start, sectionEnd: node.end - 1, valueType: prop.value.type,
         readOnly: !!data.readOnly || indirect, indirect, skillIds: data.skillIds, skillsDynamic: data.skillsDynamic,
+        ...(kind === 'character' && prop.value.type === 'ArrayExpression' && prop.value.elements[3] &&
+          prop.value.elements.slice(0, 4).every(Boolean) ? { characterTuple: true } : {}),
         ...(data.literalValue !== undefined ? { literalValue: data.literalValue }
           : kind === 'translate' && prop.value.type === 'TemplateLiteral' && !prop.value.expressions.length
             ? { literalValue: translationLabel(prop.value) }
-            : kind === 'translate' && id.endsWith('_info') ? poptipText(prop.value, m.code) : {}), text: m.code.slice(prop.start, prop.end) })
+            : kind === 'translate' && id.endsWith('_info') ? poptipText(prop.value, m.code, options.catalog && !!options.projectEntry) : {}), text: m.code.slice(prop.start, prop.end) })
     }
     activeTables.delete(token)
   }
@@ -1078,6 +1164,21 @@ export function sourceModel(code, options = {}) {
       addTable(p.value, ref.m, kind)
     }
     activeGroups.delete(token)
+  }
+  // 传记与称号是只读资料，不是可写的翻译条目。
+  function characterLabels(node, m, name, seen = new Set()) {
+    for (const ref of staticObjects(node, m) || []) {
+      if (seen.has(ref.node)) continue
+      seen.add(ref.node)
+      for (const p of ref.node.properties) {
+        if (p.type === 'SpreadElement') { characterLabels(p.argument, ref.m, name, seen); continue }
+        const id = keyOf(p), text = valueOf(p.value, ref.m)
+        if (isEntryId(id) && typeof text === 'string') {
+          if (!characterText.has(id)) characterText.set(id, {})
+          characterText.get(id)[name] = text
+        }
+      }
+    }
   }
   function descriptor(node, m, depth = 0, required = false) {
     if (depth > MAX_DEPTH) { if (required) addIssue(m, 'Package descriptor depth limit'); return }
@@ -1114,6 +1215,7 @@ export function sourceModel(code, options = {}) {
       else if (name === 'package') {
         descriptor(prop.value, m, depth + 1, true)
       }
+      else if (options.projectEntry && (name === 'characterIntro' || name === 'characterTitle')) characterLabels(prop.value, m, name)
       else if (name === 'characterPack') grouped(prop.value, m, 'character')
       else if (name === 'cardPack') grouped(prop.value, m, 'card')
       else if (lifecycle.has(name) && /Function/.test(prop.value?.type || '')) allowedFunctions.add(m.file + ':' + prop.value.start)
@@ -1464,9 +1566,11 @@ export function sourceModel(code, options = {}) {
     if (chain?.length === 3 && ['pack', 'lib'].includes(chain[0]) && ['skill', 'character', 'card'].includes(chain[1]) && isEntryId(chain[2])) assignedIds.push(chain[2])
   }
   const ownObjects = new Map()
-  for (const [open, node] of main.objects) {
+  // 只读目录用不到为源码编辑生成的对象属性索引。
+  if (!options.catalog) for (const [open, node] of main.objects) {
     const object = { close: node.end - 1, properties: [] }
     for (const p of node.properties) {
+      if (characterLabelTables.has(p)) continue
       const data = propertyData(p, main)
       if (data) {
         object.properties.push(derivedProperties.has(main.file + ':' + p.start) ? { ...data, readOnly: true, indirect: true } : data)
@@ -1486,7 +1590,7 @@ export function sourceModel(code, options = {}) {
   return { parsed: !!main.ast, syntaxOk: !!main.ast, parseError: main.error, parseSourceType: main.sourceType, errors,
     objects: ownObjects, sections: ownSections, comments: main.comments, assignedIds: [...new Set(assignedIds)],
     imports: main.imports, exports: main.exports.map(e => ({ name: e.name, ...(e.node.type === 'Identifier' ? { local: e.node.name } : {}) })),
-    registrations, tables, displayNames, unresolved, ...(options.cardChecks ? { cardPackages, cardCheckIncomplete } : {}) }
+    registrations, tables, displayNames, unresolved, ...(options.projectEntry ? { characterText } : {}), ...(options.cardChecks ? { cardPackages, cardCheckIncomplete } : {}) }
 }
 
 export function sourceStructure(code, options = {}) {

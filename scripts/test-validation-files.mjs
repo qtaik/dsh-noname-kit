@@ -14,6 +14,15 @@ const moduleCode = 'export const skills = { cs_a: { value: 1 } };\r\n'
 const entryCode = `game.import('extension', function () { return { name: '${folder}', content: function () {}, package: { skill: { skill: {}, translate: {} } } }; });`
 const entryOptions = { code: entryCode, folder, style: 'classic' }
 
+await test('a classic character tuple supplies the same fields as an object', () => {
+  const check = value => validateFileCode({ kind: 'character', code: entryCode.replace('skill: { skill: {}', 'character: { character: { hero: ' + value + ' }') })
+  const missing = value => check(value).warnings.some(w => w.message.includes('通常需要 sex'))
+  assert.equal(missing('["female", "wu", 3, ["first", "second"], ["img:extension/demo/image/hero.png"]]'), false)
+  assert.equal(missing("['male', 'wei', 4, []]"), false)
+  assert.equal(missing("['male', 'wei', 4]"), true)
+  assert.equal(missing("{ sex: 'male', group: 'wei', hp: 4 }"), true)
+})
+
 const triggered = 'trigger: { player: "phaseBegin" }, content() { player.draw() }'
 const suspect = entryCode.replace('skill: {}, translate: {}', `skill: { sample: { locked: true, ${triggered} } }, translate: {}`)
 const asks = result => result.warnings.filter(w => w.message.includes('询问是否发动')).map(w => w.message)

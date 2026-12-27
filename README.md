@@ -6,6 +6,7 @@ NONAME-KIT 是 DeepSeek Harness（DSH）的无名杀扩展开发插件，用 AI 
 
 - 在[项目工作台](#项目工作台)按势力浏览武将，查看卡牌图鉴、技能、素材和开发任务。
 - 在同一个扩展包里制作武将、卡牌、自定义机制和游戏模式，支持[按模块分文件](#扩展包的文件结构)。
+- [从已有武将导入](docs/usage.md#从已有武将导入)，把本体或其他扩展中的武将资料、技能、立绘和配音填入表单，在自己的包里制作新武将。
 - 查阅本地游戏源码中的同类技能和引擎接口，按原有结构修改已有扩展。
 - 写入前检查语法和改动范围，覆盖源码前自动备份。
 - 在任务列表确认效果、提交反馈，复制图片、配音和视频。
@@ -28,19 +29,21 @@ dsh plugin --profile web add dsh-noname-kit
 
 第一次用可以点工坊顶部的「使用教程」，跟着截图做第一个武将。项目工作台右上角也有同一个入口，图文随插件安装，离线可看。
 
+发现新版本时，点击带橙点的「工坊」，选择「立即更新」或「稍后」。工坊会先检查运行中的会话和未提交的表单，再通过 DSH 更新。旧版 DSH 仍可[手动更新](docs/usage.md#安装更新与卸载)。
+
 桌面版自带运行时。命令行请使用与 DSH 版本匹配的 Node.js 和 pnpm。DSH 0.3.0-rc.1 至 0.3.0-rc.5 支持 Node.js 24.22.3 起的 24.x，或 26.13.1 及以上版本。
 
 <details>
-<summary>从 1.x 升级到 2.4.2，仍提示「已是最新」怎么办？</summary>
+<summary>从 1.x 升级到 2.5.0，仍提示「已是最新」怎么办？</summary>
 
-在 DSH「插件」页打开 `dsh-noname-kit`，优先点击「更新到 2.4.2」。如果没有更新按钮或仍停在 1.x，请按下面对应的步骤手动更新。桌面版和 Web 版使用不同的插件配置。
+在 DSH「插件」页打开 `dsh-noname-kit`，优先点击「更新到 2.5.0」。如果没有更新按钮或仍停在 1.x，请按下面对应的步骤手动更新。桌面版和 Web 版使用不同的插件配置。
 
 **Windows 桌面版**
 
 完全退出 DSH，包括系统托盘中的程序。打开 `DeepSeek Harness.exe` 所在文件夹，在资源管理器地址栏输入 `powershell` 并回车，然后执行以下命令。
 
 ```powershell
-.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-noname-kit@2.4.2
+.\resources\runtime\cli\bin\dsh.cmd plugin --profile desktop add dsh-noname-kit@2.5.0
 ```
 
 **Web 版**
@@ -48,10 +51,10 @@ dsh plugin --profile web add dsh-noname-kit
 停止 DSH Web 服务后，在终端执行以下命令。
 
 ```sh
-dsh plugin --profile web add dsh-noname-kit@2.4.2
+dsh plugin --profile web add dsh-noname-kit@2.5.0
 ```
 
-重新启动 DSH，打开工坊「设置 → 版本与一致性」，确认当前版本为 2.4.2。
+重新启动 DSH，打开工坊「设置 → 版本与一致性」，确认当前版本为 2.5.0。
 
 </details>
 

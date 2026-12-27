@@ -32,6 +32,12 @@ window.__ModuleLoader__.load({
       '.nnk-modal-mask{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px}',
       '.nnk-modal{background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:var(--nnk-r);box-shadow:0 12px 48px rgba(0,0,0,.35);width:580px;max-width:100%;max-height:88vh;overflow:auto;padding:18px 20px}',
       '.nnk-modal-title{font-size:16px;font-weight:700;margin-bottom:4px}',
+      '.nnk-import-row{display:flex;align-items:center;gap:10px;margin:8px 0;flex-wrap:wrap}',
+      '.nnk-import-row select.nnk-input{flex:1;min-width:105px}',
+      '.nnk-import-list{max-height:45vh;overflow:auto;margin-top:8px}',
+      '.nnk-import-list .nnk-import-row{padding:6px 2px;border-bottom:1px solid var(--dsw-alias-border-l2)}',
+      '.nnk-import-thumb{display:inline-grid;place-items:center;position:relative;flex:none;width:44px;height:54px;overflow:hidden;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);font-size:17px}',
+      '.nnk-import-thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 22%;background:var(--dsw-alias-bg-layer-2);visibility:hidden}',
       '.nnk-modal-actions{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}',
       '.nnk-dash{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;align-items:start}',
       '.nnk-dash .nnk-card{margin-bottom:0}',
@@ -753,7 +759,7 @@ window.__ModuleLoader__.load({
         else if (!ev.shiftKey && (outside || active === last || active === dialog)) { ev.preventDefault(); first.focus(); }
       }
       return h('div', { className: 'nnk-modal-mask', ref: maskRef, onKeyDown: onKeyDown, onClick: function (ev) { if (ev.target === ev.currentTarget && isTop()) closeRef.current() } },
-        h('div', { className: 'nnk-modal', ref: dialogRef, role: 'dialog', 'aria-modal': true, 'aria-label': props.title, tabIndex: -1 },
+        h('div', { className: 'nnk-modal', style: props.style, ref: dialogRef, role: 'dialog', 'aria-modal': true, 'aria-label': props.title, tabIndex: -1 },
           h('button', { type: 'button', className: 'nnk-modal-close nnk-modern-only', 'aria-label': '收起', title: '收起', onClick: function () { if (isTop()) closeRef.current() } }, '✕'),
           props.children));
     }
@@ -794,23 +800,115 @@ window.__ModuleLoader__.load({
 
 
     // ── 工坊任务表单 ──────────────────────────────────────────
+    function characterThumbnail(source, row, picture, defer) {
+      var url = picture
+        ? '/noname-kit-api/project/image?' + new URLSearchParams({ folder: row.pack, file: picture })
+        : '/noname-kit-api/project/character-image?' + new URLSearchParams({ source: source, pack: row.pack, id: row.id });
+      return h('span', { className: 'nnk-import-thumb', 'aria-hidden': true }, Array.from(row.name || row.id)[0],
+        h('img', { key: url, alt: '', decoding: 'async', 'data-src': url, src: defer ? undefined : url,
+          onLoad: function (ev) { ev.currentTarget.style.visibility = 'visible' } }));
+    }
+
+    function CharacterPicker(props) {
+      var state = React.useState({ source: 'builtin', pack: '', query: '', packs: [], limit: 40, loading: true });
+      var view = state[0];
+      function set(next) { state[1](function (prev) { return Object.assign({}, prev, next) }) }
+      var automatic = view.source === 'extension' && readSupplement();
+      var selectedPack = automatic && view.pack;
+      var list = React.useRef(null);
+      // 只为滚动区域内和紧邻的行加载立绘，避免一次打开几十张大图。
+      React.useEffect(function () {
+        if (view.loading) return;
+        var observer = new IntersectionObserver(function (entries) {
+          entries.forEach(function (entry) {
+            if (!entry.isIntersecting) return;
+            var img = entry.target;
+            observer.unobserve(img);
+            img.src = img.dataset.src;
+          });
+        }, { root: list.current, rootMargin: '64px 0px' });
+        list.current.querySelectorAll('img[data-src]:not([src])').forEach(function (img) { observer.observe(img) });
+        return function () { observer.disconnect() };
+      }, [view]);
+      React.useEffect(function () {
+        if (!view.pick && !selectedPack && view.packs.length) return;
+        var controller = new AbortController();
+        var url = '/noname-kit-api/catalog/characters';
+        var request = { signal: controller.signal };
+        if (view.pick || selectedPack) {
+          request.method = 'POST';
+          request.headers = { 'content-type': 'application/json' };
+          request.body = JSON.stringify({ source: view.source, pack: view.pick?.pack || selectedPack, id: view.pick?.id, automatic: automatic });
+        } else url += '?source=' + view.source + (view.refresh ? '&refresh=1' : '');
+        fetch(url, request).then(function (r) { return r.json() }).then(function (data) {
+          if (controller.signal.aborted) return;
+          if (!data.ok) throw Error(data.error || '未能读取武将目录。');
+          if (view.pick) {
+            if (props.onImport(data)) return;
+            set({ loading: false });
+          } else if (selectedPack) {
+            set({ loading: false, packs: view.packs.map(function (p) { return p.pack === selectedPack ? { pack: p.pack, entries: data.entries } : p }), message: data.warnings.join('。') });
+          } else set({ loading: false, packs: data.packs, message: automatic ? '选择具体扩展包可补充动态注册的武将。' : data.partial ? '部分内容未能静态识别。' : '' });
+        }).catch(function (error) {
+          if (!controller.signal.aborted) set({ loading: false, message: error.message });
+        });
+        return function () { controller.abort() };
+      }, [view.source, selectedPack, view.pick, view.refresh]);
+      var query = view.query.trim().toLowerCase(), hits = [];
+      for (var pack of view.packs) {
+        if (view.pack && pack.pack !== view.pack) continue;
+        for (var row of pack.entries) {
+          if (!query || (row.name + ' ' + row.id).toLowerCase().includes(query)) hits.push({ pack: pack.pack, id: row.id, name: row.name, picture: row.picture });
+          if (hits.length > view.limit) break;
+        }
+        if (hits.length > view.limit) break;
+      }
+      return h(ModalFrame, { title: '从已有武将导入', onClose: props.onClose },
+        e('div', 'nnk-modal-title', '从已有武将导入'),
+        e('div', 'nnk-hint', '只填入当前表单，提交并确认后再制作新武将。'),
+        h('div', { className: 'nnk-import-row' },
+          h('select', { className: 'nnk-input', 'aria-label': '武将来源', value: view.source, onChange: function (ev) {
+            set({ source: ev.target.value, pack: '', pick: null, loading: true, packs: [], message: '', limit: 40, refresh: 0 });
+          } }, h('option', { value: 'builtin' }, '游戏本体'), h('option', { value: 'extension' }, '扩展包')),
+          h('select', { className: 'nnk-input', 'aria-label': '来源包', value: view.pack, disabled: !view.packs.length, onChange: function (ev) {
+            set({ pack: ev.target.value, loading: !!ev.target.value && automatic, pick: null, limit: 40, message: '' });
+          } }, h('option', { value: '' }, '全部来源包'), view.packs.map(function (p) {
+            return h('option', { key: p.pack, value: p.pack }, p.pack === 'standard' && view.source === 'builtin' ? '标准包 · standard' : p.pack);
+          })),
+          h('button', { type: 'button', className: 'nnk-smallbtn', title: '重新读取当前来源的武将目录', disabled: view.loading, onClick: function () {
+            set({ pack: '', pick: null, loading: true, packs: [], message: '', limit: 40, refresh: (view.refresh || 0) + 1 });
+          } }, '刷新')),
+        h('input', { className: 'nnk-input', placeholder: '搜索武将名称或 ID', value: view.query, onChange: function (ev) { set({ query: ev.target.value, limit: 40 }) } }),
+        view.message ? h('div', { className: 'nnk-hint', role: 'status' }, view.message) : null,
+        h('div', { className: 'nnk-import-list', ref: list },
+          view.loading ? e('div', 'nnk-hint', view.pick ? '正在读取武将和素材…' : '正在读取武将目录…') :
+          !hits.length ? e('div', 'nnk-hint', '没有找到匹配的武将。') :
+          hits.slice(0, view.limit).map(function (row, i) {
+            return h('div', { className: 'nnk-import-row', key: row.pack + '/' + row.id + '/' + i },
+              characterThumbnail(view.source, row, row.picture, true),
+              h('div', { style: { flex: 1, overflowWrap: 'anywhere' } }, h('b', null, row.name), e('div', 'nnk-hint', row.pack + ' · ' + row.id)),
+              h('button', { type: 'button', className: 'nnk-smallbtn', onClick: function () { set({ pick: row, loading: true, message: '' }) } }, '导入'));
+          }),
+          !view.loading && hits.length > view.limit ? h('button', { className: 'nnk-smallbtn', type: 'button', onClick: function () { set({ limit: view.limit + 40 }) } }, '显示更多') : null),
+        h('div', { className: 'nnk-modal-actions' }, h('button', { type: 'button', className: 'nnk-smallbtn', onClick: props.onClose }, '取消')));
+    }
+
     function NewTaskForm(props) {
       var initial = props.projectTarget;
-      var state = React.useState(Object.assign({
-        mode: 'new', type: 'character', folder: '我的扩展', taskId: '', title: '', idPrefix: '',
-        packageAuthor: '', packageIntro: '', packageVersion: '1.0',
-        charInfo: '', skills: [{ name: '', desc: '', note: '', audios: '' }], cardEffect: '', image: '', dieAudios: '', archiveIds: null, archiveFailed: false, notes: [],
+      // 表单初值也是草稿比较基准。加载状态、条目列表和已保存的界面偏好不参与比较。
+      var inputs = Object.assign({
+        folder: '我的扩展', style: 'classic', taskId: '', title: '', idPrefix: '',
+        packageAuthor: '', packageIntro: '', packageVersion: '1.0', packageLayout: 'single', writeMode: 'auto',
+        charInfo: '', cardEffect: '', image: '', dieAudios: '', reference: '', editNotes: '',
         createFaction: false, factionName: '', factionImage: '', factionColor: '', usePortraitVideo: false, portraitVideo: '',
-        pileJoin: false, pileRows: [{ suit: 'spade', point: '' }],
-        style: 'classic', packageLayout: 'single', layoutHint: '', writeMode: 'auto',
-        reference: '', busy: false, err: '',
-        extList: [], extLoading: false, extError: '', currentInfo: '',
-        goal: 'create', entryId: '', entryError: '', entryList: [], entryLoading: false, editNotes: '', addSkills: false,
-        entrySkills: [], entrySkillsLoading: false, pickedSkills: [],
-        // 🎲 新玩法(自定义模式)专属字段
         brief: '', numConfig: '5', numCustom: '', winConfig: '', rules: '',
-        mechanicKind: 'skill-type', mechanicId: '', mechanicName: '', mechanicDescription: '', mechanicRules: '',
-        mechanicParameters: '', mechanicInvocation: '', mechanicActivation: '', mechanicScope: '', mechanicEnd: ''
+        pileJoin: false, pileRows: [{ suit: 'spade', point: '' }], skills: [emptySkill()], pickedSkills: []
+      }, mechanicFields(null));
+      var state = React.useState(Object.assign({}, inputs, {
+        mode: 'new', type: 'character', goal: 'create', addSkills: false, busy: false, err: '',
+        archiveIds: null, archiveFailed: false, notes: [], layoutHint: '', currentInfo: '',
+        extList: [], extLoading: false, extError: '', entryId: '', entryError: '', entryList: [], entryLoading: false,
+        entrySkills: [], entrySkillsLoading: false
       }, initial ? {
         type: initial.type, mode: initial.folder ? 'edit' : 'new',
         goal: initial.id || (initial.folder && initial.type === 'mode') ? 'edit' : 'create',
@@ -833,6 +931,7 @@ window.__ModuleLoader__.load({
         try { return localStorage.getItem(sessionChoiceKey) === '1' } catch (error) { return false }
       });
       var submitting = React.useRef(false);
+      var savedInputs = React.useRef(inputs);
       var skillViewState = React.useState({ ids: [1], serial: 1, folded: {} });
       var skillView = skillViewState[0], setSkillView = skillViewState[1];
       var appearanceState = React.useState(function () { return typeof appearanceBus === 'undefined' ? 'classic' : appearanceBus.value });
@@ -981,8 +1080,12 @@ window.__ModuleLoader__.load({
       var mechanisms = currentCatalog ? currentCatalog.items : [];
       var selectedMechanic = form.type === 'mechanic' && form.goal === 'edit' ? mechanisms.find(function (item) { return item.id === form.entryId }) : null;
 
+      function emptySkill() {
+        return { name: '', desc: '', note: '', audios: '', mechanicIds: [] };
+      }
+
       function clearSkillMechanics(skills) {
-        return skills.map(function (s) { return Object.assign({}, s, { mechanicIds: [] }) });
+        return skills.map(function (s) { return s.mechanicIds?.length ? Object.assign({}, s, { mechanicIds: [] }) : s });
       }
 
       function mechanicFields(item) {
@@ -991,9 +1094,53 @@ window.__ModuleLoader__.load({
           mechanicActivation: '', mechanicScope: '', mechanicEnd: '' };
       }
 
+      function loadMechanic(item) {
+        var values = mechanicFields(item);
+        Object.assign(savedInputs.current, values);
+        return values;
+      }
+
+      var picker = React.useState(false);
+      var characterKeys = ['title', 'charInfo', 'skills', 'image', 'dieAudios'];
+      function fillCharacter(data) {
+        if (hasTaskDraft(characterKeys) && !window.confirm('导入会替换已填写的武将名称、基本信息、技能、立绘和配音。确定继续？')) return false;
+        function paths(files) {
+          return files.map(function (path) { return /[,，;；]/.test(path) ? '"' + path + '"' : path }).join(', ');
+        }
+        var skills = data.skills.map(function (s) {
+          var audio = paths(s.audios);
+          return Object.assign(emptySkill(), s, { audios: audio, builtinAudios: s.builtinAudio ? audio : '' });
+        });
+        if (!skills.length) skills.push(emptySkill());
+        setSkillView({ ids: skills.map(function (_, i) { return skillView.serial + i + 1 }), serial: skillView.serial + skills.length, folded: {} });
+        patch({ origin: data.origin, sourcePicture: data.picture, title: data.title, charInfo: data.charInfo, skills: skills, image: data.image,
+          dieAudios: paths(data.dieAudios), importHint: data.warnings.join('。'), err: '' });
+        picker[1](false);
+        return true;
+      }
+
+      function leaveImported() {
+        if (!form.origin) return true;
+        if (hasTaskDraft(characterKeys) && !window.confirm('切换后会清空导入的武将资料及其修改，确定继续？')) return false;
+        var cleared = { origin: null, sourcePicture: null, importHint: '' };
+        characterKeys.forEach(function (key) { savedInputs.current[key] = cleared[key] = inputs[key] });
+        setSkillView({ ids: [1], serial: 1, folded: {} });
+        patch(cleared);
+        return true;
+      }
+
+      function hasTaskDraft(keys) {
+        var saved = savedInputs.current;
+        return form.busy || (keys || Object.keys(saved)).some(function (key) {
+          if (form.mode === 'edit' && (key === 'folder' || key === 'style')) return false;
+          var value = form[key];
+          return value !== saved[key] && (!Array.isArray(value) || JSON.stringify(value) !== JSON.stringify(saved[key]));
+        });
+      }
+
       function pickMechanic(id) {
         var item = mechanisms.find(function (row) { return row.id === id });
-        patch(Object.assign({ entryId: id, err: '' }, mechanicFields(item)));
+        patch(Object.assign({ entryId: id, err: '' }, loadMechanic(item)));
       }
 
       // 总数与序号可以不同。预览和提交都要跳过全局登记及本包归档占用的 ID。
@@ -1035,7 +1182,7 @@ window.__ModuleLoader__.load({
         var goal = (form.type === 'mode' && mode === 'edit') ? 'edit' : 'create';
         patch(Object.assign({ mode: mode, goal: goal, err: '', entryError: '', currentInfo: '', layoutHint: '', archiveIds: null, archiveFailed: false, notes: [],
           entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
-          skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
+          skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? loadMechanic(null) : {}));
         if (mode === 'edit' && form.extList.length === 0 && !form.extLoading) loadExtensionFolders();
       };
 
@@ -1102,13 +1249,15 @@ window.__ModuleLoader__.load({
       };
 
       var switchGoal = function (goal) {
+        if (goal !== form.goal && !leaveImported()) return;
         invalidateEntries();
         patch(Object.assign({ goal: goal, entryId: '', err: '', entryError: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '' },
-          form.type === 'mechanic' ? mechanicFields(null) : {}));
+          form.type === 'mechanic' ? loadMechanic(null) : {}));
         if (goal === 'edit') loadEntries(form.folder, form.type);
       };
 
       var switchType = function (t) {
+        if (t !== form.type && !leaveImported()) return;
         invalidateEntries();
         // 沿用模式包的默认编辑入口，用户可改选新增独立模式。
         var patchBody = { type: t, entryList: [], entryId: '', entryError: '', entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false };
@@ -1121,7 +1270,7 @@ window.__ModuleLoader__.load({
         if (folder === selectedFolder && folder) return;
         invalidateEntries();
         patch(Object.assign({ folder: folder, currentInfo: '', layoutHint: '', entryError: '', archiveIds: null, archiveFailed: false, notes: [], err: '', entryId: '', entryList: [], entrySkills: [], pickedSkills: [], entrySkillsLoading: false, entryLoading: false, editNotes: '', addSkills: false,
-          skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? mechanicFields(null) : {}));
+          skills: clearSkillMechanics(form.skills) }, form.type === 'mechanic' ? loadMechanic(null) : {}));
         if (!folder) return;
         if (form.goal === 'edit') loadEntries(folder, form.type, desired);
       };
@@ -1191,7 +1340,7 @@ window.__ModuleLoader__.load({
       // 注释随技能一起排序，始终与局内文本分开。
       var addSkill = function () {
         setSkillView(function (prev) { return { ids: prev.ids.concat([prev.serial + 1]), serial: prev.serial + 1, folded: prev.folded } });
-        patch({ skills: form.skills.concat([{ name: '', desc: '', note: '', audios: '' }]) });
+        patch({ skills: form.skills.concat(emptySkill()) });
       };
       var removeSkill = function (idx) {
         var skills = form.skills.filter(function (row, i) { return i !== idx });
@@ -1306,7 +1455,9 @@ window.__ModuleLoader__.load({
             textMode: original ? 'exact' : s.id ? 'keep' : 'draft',
             implementationNote: s.note.trim(), mechanicIds: s.mechanicIds || [],
           };
+          if (s.sourceId) row.sourceId = s.sourceId;
           if (s.id) row.skillId = s.id;
+          else if (s.builtinAudios && s.audios === s.builtinAudios) row.builtinAudios = splitAudioPaths(s.audios);
           else row.audios = splitAudioPaths(s.audios);
           return row;
         }
@@ -1352,7 +1503,7 @@ window.__ModuleLoader__.load({
           dispatch.check();
           return fetch('/noname-kit-api/tasks', {
             method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, packageLayout: packageLayout, type: type, title: title, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, onlineRequested: onlineRequested || undefined, onlineScope: onlineRequested ? 'package' : undefined, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
+            body: JSON.stringify({ id: taskId, folder: form.folder.trim(), packageMeta: packageMeta, packageLayout: packageLayout, type: type, title: title, origin: creatingCharacter ? form.origin : undefined, mechanic: mechanic, charInfo: form.charInfo.trim(), newFaction: newFaction, portraitVideo: portraitVideo, onlineRequested: onlineRequested || undefined, onlineScope: onlineRequested ? 'package' : undefined, pile: pile, skills: skills, imageSource: isMechanic ? '' : form.image.trim(), dieAudios: dieAudioList, target: editingExisting ? { kind: type, id: form.entryId } : null, writeMode: form.writeMode, modeBrief: isMode ? form.brief.trim() : '', modeNum: isMode ? (form.numConfig === 'custom' ? (form.numCustom || 'custom') : form.numConfig) : '', modeWin: isMode ? form.winConfig.trim() : '', modeRules: isMode ? form.rules.trim() : '' }),
           }).then(function (r) { return r.json() }).then(function (reg) {
             if (!reg.ok) { recheckIds(); throw new Error(reg.error || '任务注册失败') }
             registeredTaskId = taskId;
@@ -1372,6 +1523,8 @@ window.__ModuleLoader__.load({
           function skillLines(rows) {
             return rows.map(function (s, i) {
               var heading = (i + 1) + '. ' + s.name + (s.skillId ? '(内部ID ' + s.skillId + ')' : '');
+              if (s.sourceId) heading += '（来源技能 ' + s.sourceId + '）';
+              if (s.builtinAudios) heading += '\n可沿用的本体配音 ' + s.builtinAudios.join('、');
               if (!s.textMode) return heading + (s.desc ? ':' + s.desc : '');
               return [heading,
                 s.textMode === 'exact' ? '局内技能文本（逐字保留）：' + JSON.stringify(s.desc)
@@ -1380,8 +1533,17 @@ window.__ModuleLoader__.load({
               ].filter(Boolean).join('\n');
             }).join('\n');
           }
+          var origin = creatingCharacter && form.origin;
+          var derive = origin ? [
+            '衍生新武将，来源只读 ' + JSON.stringify(origin) + '。只向目标扩展包新增，武将使用独立 ID，不能修改原武将、来源包或本体。',
+            '用 ' + (origin.source === 'builtin' ? 'noname_read_catalog' : 'noname_read_extension') + ' 按包和 ID 查原武将、技能源码及依赖。以本次表单为准，不恢复已删除的技能。把复用和改动列入原有确认清单。',
+            '武将称号和简介分别核对 characterTitle 和 characterIntro 的注册方式。_prefix 只表示姓名前缀。',
+            '表单中的提示词显示为可见文字，核对来源 get.poptip 时按显示内容比较，复用时保留原引用。',
+            '核对源码后，未改动且可用的本体或目标包技能优先直接引用原 ID，沿用原文和配音。前缀只用于新增 ID，复用时无需重写技能、翻译或复制配音。',
+            '改动技能、文案或配音时用独立 ID。其他扩展的技能连同必要依赖移植并更新内部引用。立绘与需要移植的配音按新 ID 复制到目标包并登记，避开已有文件。核对关闭来源扩展后技能和素材仍可用。'
+          ].join('\n') : '';
           var skillTextRule = pickedSkillRows.length || newSkillRows.length
-            ? '局内原文按 JSON 字符串解码后原样写入对应的 _info，保留标点、空格和换行。注释只用于理解实现，不写入局内文本、动态描述或提示。两者冲突先问我。每次写入都带上本任务的 taskId。后续我明确要求改文案时，用 reviseSkillText=true 提交新稿供我核对。'
+            ? (origin ? '新增或改写技能时，' : '') + '局内原文按 JSON 字符串解码后原样写入对应的 _info，保留标点、空格和换行。注释只用于理解实现，不写入局内文本、动态描述或提示。两者冲突先问我。每次写入都带上本任务的 taskId。后续我明确要求改文案时，用 reviseSkillText=true 提交新稿供我核对。'
             : '';
           var mechanicReferences = skills.filter(function (s) { return s.mechanicIds && s.mechanicIds.length }).map(function (s) {
             return '- ' + s.name + '：' + s.mechanicIds.map(function (id) {
@@ -1613,10 +1775,14 @@ window.__ModuleLoader__.load({
               form.idPrefix.trim() ? '内部 ID 命名规则:所有新增技能/武将/卡牌的内部 ID 必须 = 「' + form.idPrefix.trim() + '」前缀 + 拼音或英文(如 ' + form.idPrefix.trim() + 'tianfa),中文显示名写入 translate——防止跨扩展包命名冲突。' : '',
             ].filter(Boolean).join('\n');
           }
+          if (derive) text += '\n' + derive;
           if (generationOnly) {
             text += '\n本任务未配置有效的本机游戏目录。结合用户提供的参考或可核对的目标版本源码调研。确认后用 noname_write_extension 的手动方式按文件校验全文，交付完整源码、info.json 和素材放置清单。缺少目标引擎证据时说明具体兼容性限制。';
           }
           return dispatch.send(text).then(function (result) {
+            var saved = savedInputs.current;
+            Object.keys(saved).forEach(function (key) { saved[key] = form[key] });
+            saved.reference = saved.taskId = '';
             setForm(function (prev) { return Object.assign({}, prev, { busy: false, reference: '', taskId: '', notice: result?.notice || '' }) });
             if (props.onSent) props.onSent(taskId, sessionChoice[0]);
           });
@@ -1780,7 +1946,7 @@ window.__ModuleLoader__.load({
           })));
       }
       try {
-      return h('div', { className: 'nnk-card nnk-task-form' },
+      return h('div', { className: 'nnk-card nnk-task-form', 'data-nnk-draft': hasTaskDraft() ? '任务表单' : undefined },
         inProject ? props.projectHeading(form.type, editingExisting) : e('div', 'nnk-task-heading', h('b', null, isEdit ? '编辑已有扩展包' : '创建新扩展包'), h('span', { className: 'nnk-hint' }, '　任务粒度:' + (isMechanic ? '一项自定义机制' : form.type === 'mode' ? '一个完整的自定义游戏模式' : '一个完整武将(含全部技能)或一张卡牌'))),
         h('div', { className: 'nnk-form-fields' },
         radioGroup('模式', form.mode, [{ value: 'new', text: '🆕 创建新扩展包' }, { value: 'edit', text: '📂 编辑已有扩展包' }], switchMode),
@@ -1882,6 +2048,13 @@ window.__ModuleLoader__.load({
                     form.type === 'character' ? radioGroup('是否新增技能', form.addSkills ? 'yes' : 'no', [{ value: 'no', text: '不新增' }, { value: 'yes', text: '新增技能(填下面的技能列表)' }], function (v) { patch({ addSkills: v === 'yes' }) }) : null,
           form.addSkills && form.type === 'character' ? skillRows() : null
         ] : null,
+        !editingExisting && form.type === 'character' ? h('div', { className: 'nnk-character-option' },
+          h('div', { className: 'nnk-import-row' },
+            h('button', { className: 'nnk-smallbtn', type: 'button', disabled: form.busy, onClick: function () { picker[1](true) } }, '从已有武将导入'),
+            form.origin ? characterThumbnail(form.origin.source, form.origin, form.sourcePicture) : null,
+            form.origin ? e('span', 'nnk-hint', '来源 ' + form.origin.pack + ' · ' + form.origin.name + '（' + form.origin.id + '）') : null),
+          form.importHint ? e('div', 'nnk-hint', form.importHint + '。可在下方补充或由 AI 核对。') : null,
+          picker[0] ? h(CharacterPicker, { onImport: fillCharacter, onClose: function () { picker[1](false) } }) : null) : null,
         !isMechanic ? textField(form.type === 'mode' ? '模式名称(显示名,注册为模式翻译)' : (form.type === 'card' ? '卡牌名称' : '武将名称') + (editingExisting ? '(新显示名,可选;留空 = 不改名)' : '(显示名,会写入 translate)'), form.title, set('title'), { placeholder: form.type === 'mode' ? '例: 季节乱斗' : (form.type === 'card' ? '例: 疾风符' : '例: 凌霜') }) : null,
         (isMechanic || (editingExisting && !(form.addSkills && form.type === 'character'))) ? null : textField(inProject ? 'ID 前缀（建议填写，避免跨包重名）' : 'ID 前缀(防止与其他扩展包的技能/武将/卡牌重名;可选但强烈建议)', form.idPrefix, set('idPrefix'), { placeholder: '例: cs_ (则内部 ID 形如 cs_tianfa)' }),
         !editingExisting && form.type === 'character' ? textField('武将基本信息(势力、体力、性别…;可选)', form.charInfo, set('charInfo'), { placeholder: '例:群势力,3 体力,男性,风格偏辅助' }) : null,
@@ -2187,8 +2360,11 @@ window.__ModuleLoader__.load({
       var set = function (patch) { setForm(function (prev) { return Object.assign({}, prev, patch) }) };
       var load = function () {
         fetch('/noname-kit-api/settings').then(function (r) { return r.json() }).then(function (s) {
+          var directory = { nonameDir: s.nonameDir || '', source: s.source || 'none', extensions: s.extensions || [] };
+          // 保存目录后只刷新目录信息，保留尚未保存的输出上限。
+          if (!form.loading) return set(directory);
           var bytes = s.bashMaxOutputBytes || 64000;
-          set({ loading: false, version: s.version || '', nonameDir: s.nonameDir || '', source: s.source || 'none', extensions: s.extensions || [], bashMax: bytes, bashMaxK: String(Math.round(bytes / 1000)), updateCheck: s.updateCheck !== false });
+          set(Object.assign(directory, { loading: false, version: s.version || '', bashMax: bytes, bashMaxK: String(Math.round(bytes / 1000)), updateCheck: s.updateCheck !== false }));
         }, function () { set({ loading: false, err: '设置服务不可用(插件更新后需重启 DSH)' }) });
       };
       React.useEffect(function () { load() }, []);
@@ -2215,7 +2391,7 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ nonameDir: dir.trim() }),
         }).then(function (r) { return r.json() }).then(function (body) {
           if (!body.ok) throw new Error(body.error || '保存失败');
-          set({ busy: false, msg: body.adjustedFrom
+          set({ busy: false, manual: body.nonameDir, msg: body.adjustedFrom
             ? '✅ 已自动修正:你填的路径结尾多了一层 \\extension,游戏目录已设为上一层 ' + body.nonameDir
             : '✅ 游戏目录已更新: ' + body.nonameDir });
           load();
@@ -2272,6 +2448,8 @@ window.__ModuleLoader__.load({
           line = e('div', 'nnk-hint', 'link 方式加载的插件不参与版本检测');
         } else if (check && check.error) {
           line = e('div', 'nnk-hint', '检查失败:' + check.error + '(不影响使用,可稍后重试)');
+        } else if (check?.pendingRestart) {
+          line = e('div', 'nnk-hint', 'v' + check.pendingRestart + ' 已安装，请重启 DSH 使更新生效。');
         } else if (check && check.hasUpdate) {
           line = e('div', 'nnk-err', '⬆ 有新版本 v' + check.latest + '(当前 v' + (check.current || form.version) + ',来源 ' + check.source + ')');
         } else if (check) {
@@ -2330,7 +2508,9 @@ window.__ModuleLoader__.load({
 
       if (form.loading) return e('div', 'nnk-hint', '加载中…');
       var PRESETS = [['64K', 64000], ['128K', 128000], ['256K', 256000]];
-      return h('div', { className: 'nnk-card nnk-settings' },
+      var unsaved = form.busy || (form.manual.trim() && form.manual.trim() !== form.nonameDir) ||
+        form.bashMaxK !== String(Math.round(form.bashMax / 1000));
+      return h('div', { className: 'nnk-card nnk-settings', 'data-nnk-draft': unsaved ? '工坊设置' : undefined },
         typeof ProjectPreference === 'function' ? h(ProjectPreference, props) : null,
         form.msg ? e('div', 'nnk-ok', form.msg) : null,
         form.err ? e('div', 'nnk-err', form.err) : null,
@@ -3091,6 +3271,10 @@ window.__ModuleLoader__.load({
       try {
       var kernel = status.kernel;
       var bridge = status.bridge || {};
+      var savedName = status.savedIdentity?.name ?? bridge.cfg?.onlineName ?? '';
+      var savedAvatar = status.savedIdentity?.avatar ?? bridge.cfg?.onlineAvatar ?? '';
+      var idName = idNameState[0] ?? savedName, idAvatar = idAvatarState[0] ?? savedAvatar;
+      var identityEdited = idName !== savedName || idAvatar !== savedAvatar;
       var evs = Array.isArray(bridge.events) ? bridge.events : [];
       var phase = (bridge.state && bridge.state.phase) || 'idle';
       var onlineRound = bridge.state && bridge.state.round;
@@ -3397,12 +3581,9 @@ window.__ModuleLoader__.load({
       function renderIdentityCard() {
         var saved = status.savedIdentity;
         var cfg = bridge.cfg || {};
-        var idName = idNameState[0] !== null ? idNameState[0] : saved ? saved.name : cfg.onlineName || '';
-        var idAvatar = idAvatarState[0] !== null ? idAvatarState[0] : saved ? saved.avatar : cfg.onlineAvatar || '';
-        var saving = !!(idSave && idSave.pending);
-        var edited = idNameState[0] !== null || idAvatarState[0] !== null;
-        var error = idSave && idSave.error || (!edited && !saving && bridgeOnline && saved && bridge.identityError);
-        var message = saving ? '正在保存到工坊…' : edited ? '修改尚未保存。'
+        var saving = !!idSave?.pending;
+        var error = idSave && idSave.error || (!identityEdited && !saving && bridgeOnline && saved && bridge.identityError);
+        var message = saving ? '正在保存到工坊…' : identityEdited ? '修改尚未保存。'
           : !saved ? '' : !bridgeOnline ? '已保存到工坊，游戏内核连接后自动同步。'
           : bridge.identityPending || cfg.onlineName !== saved.name || cfg.onlineAvatar !== saved.avatar
             ? '已保存到工坊，等待游戏内核确认。' : '人物标识已同步到游戏。';
@@ -4090,7 +4271,14 @@ window.__ModuleLoader__.load({
         var roomSignalLost = hasSignalFailure();
         var noCodeText = roomSignalLost ? '房号暂不可用' : '通过邀请码加入';
         var activityRows = onlineActivityRows(bridge, evs);
-        return h('div', { className: 'nnk-dash nnk-online-dashboard' },
+        var network = bridge.cfg?.network || {};
+        var unsaved = identityEdited || idSave?.pending || sigUrl !== sigSavedUrl ||
+          (transferLimitDraft !== null && transferLimitDraft !== transferLimitCfg) ||
+          ['url', 'username', 'credential', 'backup'].some(function (key) {
+            var value = netDraftState[0][key];
+            return value != null && value !== (network[key] || '');
+          });
+        return h('div', { className: 'nnk-dash nnk-online-dashboard', 'data-nnk-draft': unsaved ? '联机设置' : undefined },
         h('div', { className: 'nnk-card nnk-dash-full nnk-online-notice' },
           h('b', { className: 'nnk-ui-text', style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' } }, '⚠️ 联机功能仅适配官方版无名杀(无 UI 美化),第三方套壳尽力而为:'),
           h('a', { href: 'https://github.com/libnoname/noname', target: '_blank', rel: 'noopener', style: { color: 'var(--dsw-alias-brand-primary)', marginLeft: '6px' } }, 'github.com/libnoname/noname'),
@@ -4795,6 +4983,7 @@ window.__ModuleLoader__.load({
             '【无名杀工坊·问题反馈】',
             '任务ID: ' + task.id,
             '目标扩展文件夹: ' + task.folder,
+            fb.task.origin ? '衍生武将的只读来源 ' + JSON.stringify(fb.task.origin) + '。只修复目标包，保持不依赖来源扩展。' : '',
             task.mechanic ? '自定义机制: ' + task.mechanic.id + '（' + task.mechanic.kind + '）。核对机制定义及其相关调用方，参考 references/custom-mechanic.md。' : '',
             (specs.length || onlineRequested) && targetLabel && targetName ? targetLabel + ' ' + targetName : '',
             onlineRequested ? '联机适配：' + (fb.task.onlineScope === 'package'
@@ -5049,7 +5238,12 @@ window.__ModuleLoader__.load({
       var projectEmpty = props?.projectEmpty;
       var empty = projectEmpty || e('div', 'nnk-hint', '没有进行中的任务。在工坊「🛠 任务」页创建一个吧。');
       if (box.loadError || (projectEmpty && done.length)) empty = null;
-      return h('div', { className: 'nnk-task-list' },
+      var unsaved = box.sending || box.imageBusy || box.audioBusy || box.renameBusy || box.list.some(function (task) {
+        return (box.imageFor === task.id && (box.imageSource || box.imageName)) ||
+          (box.audioFor === task.id && (box.audioSource || box.audioName)) ||
+          (box.renameFor === task.id && box.draftName !== (task.displayName || '')) || box.details.get(task.id)?.feedback?.issue;
+      });
+      return h('div', { className: 'nnk-task-list', 'data-nnk-draft': unsaved ? '任务列表' : undefined },
         box.loadError ? e('div', 'nnk-err', box.loadError) : null,
         box.err ? e('div', 'nnk-err', box.err) : null,
         box.msg ? e('div', 'nnk-ok', box.msg) : null,
@@ -5161,7 +5355,7 @@ window.__ModuleLoader__.load({
       sub: function (f) { var self = this; this.subs.push(f); return function () { self.subs = self.subs.filter(function (x) { return x !== f }) } },
     };
 
-    /** 版本/一致性状态:🛠 按钮的红点与 ⚙ 设置页共用一份,避免两处各查一次。
+    /** 工坊橙点、更新提示与设置页共用版本检测结果。
      *  GET /noname-kit-api/update 只做本地探测(读 profile 的 package.json + 算
      *  preset 哈希),版本信息取服务端进程内的 6 小时缓存,不发网络请求。 */
     var healthBus = {
@@ -5195,10 +5389,121 @@ window.__ModuleLoader__.load({
         var s = this.state;
         if (s.preset && s.preset.state === 'missing') return '「无名杀开发模式」preset 未安装'
         if (s.preset && s.preset.state === 'stale') return 'preset 与插件版本不一致'
+        if (s.update?.pendingRestart) return 'v' + s.update.pendingRestart + ' 已安装，请重启 DSH'
         if (s.update && s.update.hasUpdate) return '插件有新版本 v' + s.update.latest
         return ''
       },
     };
+
+    function updateBlocker(sessions) {
+      var list = sessions.list?.getSnapshot?.();
+      if (!list?.byId || list.phase === 'pending') return '正在同步会话状态，请稍后重试。';
+      if (Object.values(list.byId).some(function (row) { return row.running })) {
+        return '有会话正在执行任务，请等任务结束后再更新。';
+      }
+      var draft = document.querySelector('[data-nnk-draft]:not(.nnk-motion-snapshot *)');
+      if (draft) return '「' + draft.dataset.nnkDraft + '」有未保存或正在提交的内容，请先处理后再更新。';
+      return '';
+    }
+
+    // 与 DSH 插件页采用相同的稳定版筛选。镜像可能尚未列出 npm 的最新版本，
+    // updateBundle 仍会在移除旧版之前按精确版本核实来源、包类型和当前宿主兼容性。
+    function updateTarget(check, list) {
+      var candidate = list.versions.find(function (v) { return v.bundle && !v.incompatible && v.deprecated === undefined && !v.prerelease });
+      var latest = check.latest;
+      if (list.installed === check.current && check.source === 'npm' && !check.deprecated && /^\d+\.\d+\.\d+$/.test(latest) &&
+          !list.versions.some(function (v) { return v.version === latest }) &&
+          (!candidate || latest.localeCompare(candidate.version, 'en', { numeric: true }) > 0)) return latest;
+      return candidate?.version;
+    }
+
+    function UpdatePrompt(props) {
+      var check = props.check, name = 'dsh-noname-kit';
+      var state = React.useState({});
+      var notice = state[0], show = state[1];
+      var pending = React.useRef(null);
+      function stop() {
+        if (pending.current) pending.current();
+        pending.current = null;
+      }
+      React.useEffect(function () { return stop }, []);
+      function later() {
+        stop();
+        healthBus.set({ offer: null });
+      }
+      function manual(message) {
+        stop();
+        show({ message: message || '无法连接 DSH 插件管理器，请在插件页检查更新。', manual: true });
+      }
+      function start() {
+        if (pending.current) return;
+        try {
+          var blocked = updateBlocker(props.sessions);
+          if (blocked) return show({ message: blocked });
+          // 借用已注册的插件页，同一个控制器继续展示进度、错误、恢复和重启提示。
+          var entry = props.ctx.get('slots').entriesOfSlot?.('main').find(function (item) { return item.options.key === 'plugins' });
+          var manager = entry?.inject?.(), store = manager?.hooks?.pluginManager;
+          var navigation = props.ctx.get('pluginNavigation');
+          if (!store?.subscribe || !manager.checkVersions || !manager.openUpdate || !manager.runUpdate || !navigation?.openBundle) {
+            return manual('当前 DSH 无法从工坊发起更新，请使用原有的手动方式。');
+          }
+          if (store.getSnapshot().update) return show({ message: '请先在 DSH 插件页处理已有的更新。' });
+          show({ checking: true });
+          manager.checkVersions(name);
+          function checked() {
+            if (!pending.current) return;
+            var snapshot = store.getSnapshot(), result = snapshot.versions?.[name];
+            if (result?.phase === 'checking') return;
+            stop();
+            var list = result?.list;
+            if (list?.status !== 'listed') return manual(list?.problem === 'not-updatable'
+              ? '当前安装方式不支持从 DSH 插件页更新。' : 'DSH 未能查询可安装的版本，请稍后重试或手动更新。');
+            var version = updateTarget(check, list);
+            if (!version) return show({ message: list.installed === check.latest
+              ? '此版本已安装，请按 DSH 的提示重启。' : 'DSH 未找到适用于当前环境的新版，请在插件页查看版本兼容性。' });
+            // 查询期间会话或表单可能已变化。「稍后」也会取消对查询结果的订阅。
+            var reason = updateBlocker(props.sessions);
+            if (reason || snapshot.update) return show({ message: reason || 'DSH 正在处理其他更新。' });
+            manager.openUpdate(name, version);
+            var dialog = store.getSnapshot().update;
+            if (dialog?.phase !== 'confirm' || dialog.packageName !== name || dialog.to !== version) {
+              return manual('DSH 未能打开更新窗口，请在插件页检查。');
+            }
+            navigation.openBundle(name);
+            workshopBus.set(false);
+            // 仅对用户刚选择的版本开始更新。目标有变时由原生窗口展示新版本并确认。
+            if (version === check.latest) manager.runUpdate();
+            later();
+          }
+          pending.current = store.subscribe(function () {
+            try { checked() } catch (error) { manual() }
+          });
+          checked();
+        } catch (error) { manual() }
+      }
+      if (check.pendingRestart) return h(ModalFrame, { title: '重启 DSH', style: { width: '440px' }, onClose: later },
+        e('div', 'nnk-modal-title', 'NONAME-KIT v' + check.pendingRestart + ' 已安装'),
+        e('div', 'nnk-label', '当前仍在运行 v' + check.current + '。请先保存工作，再完全退出并重新打开 DSH。'),
+        h('div', { className: 'nnk-modal-actions' }, h('button', { type: 'button', className: 'nnk-smallbtn', onClick: later }, '知道了')));
+      var command = notice.manual && (check.installHint || healthBus.state.installHint);
+      return h(ModalFrame, { title: '更新 NONAME-KIT', style: { width: '440px' }, onClose: later },
+        e('div', 'nnk-modal-title', 'NONAME-KIT 有新版本'),
+        e('div', 'nnk-label', '当前 v' + check.current + ' → v' + check.latest),
+        e('div', 'nnk-hint', '更新由 DSH 执行，可能需要重启。请先保存正在编辑的内容。'),
+        notice.checking ? h('div', { className: 'nnk-hint', role: 'status' }, '正在通过 DSH 查询可安装版本…') : null,
+        notice.message ? h('div', { className: 'nnk-err', role: 'alert' }, notice.message) : null,
+        command ? h('code', { className: 'nnk-cmd' }, command) : null,
+        notice.manual ? e('div', 'nnk-hint', '手动更新前请先退出 DSH。操作方法见工坊「设置 → 版本与一致性」和使用说明。') : null,
+        h('div', { className: 'nnk-modal-actions', style: { justifyContent: 'flex-end', alignItems: 'center' } },
+          h('button', { type: 'button', className: 'nnk-smallbtn', onClick: later }, '稍后'),
+          h('button', { type: 'button', className: 'nnk-submit', style: { marginTop: 0 }, disabled: notice.checking, onClick: start }, '立即更新')));
+    }
+
+    function WorkshopUpdates(props) {
+      var state = React.useState(healthBus.state.offer);
+      React.useEffect(function () { return healthBus.sub(function (s) { state[1](s.offer) }) }, []);
+      return state[0] ? h(UpdatePrompt, { ctx: props.ctx, sessions: props.sessions, check: state[0] }) : null;
+    }
 
     /** 输入条工坊入口:conversation.input.left 是 list 插槽,追加不替换官方件。 */
     function WorkshopChipButton(props) {
@@ -5220,8 +5525,9 @@ window.__ModuleLoader__.load({
         title: '无名杀工坊:创建任务 / 任务列表 / 历史' + (attention ? '(⚠️ ' + attention + ')' : ''),
         onClick: function () {
           // The embedded conversation has the same chip. Keep the floating workshop accessible there.
-          if (!workshopBus.open && preferProject() && projectLayout?.panelInfo.getSnapshot().activePanelId !== panelKey && openProject(props)) return;
-          workshopBus.set(!workshopBus.open);
+          if (workshopBus.open) return workshopBus.set(false);
+          if (!(preferProject() && projectLayout?.panelInfo.getSnapshot().activePanelId !== panelKey && openProject(props))) workshopBus.set(true);
+          if (health.update?.hasUpdate || health.update?.pendingRestart) healthBus.set({ offer: health.update });
         },
       }, h(WorkshopIcon), isOpen ? '关闭工坊' : '工坊', attention ? h('span', { className: 'nnk-dot' }) : null);
     }
@@ -5474,7 +5780,9 @@ window.__ModuleLoader__.load({
       });
       ctx.slots.inject('shell.overlay', function () {
         return ctx.slots.register({ name: 'shell.overlay', id: 'noname-kit-workshop' }, function (props) {
-          return React.createElement(AppearanceScope, null, React.createElement(WorkshopPanelWindow, Object.assign({}, props, { sessions: sessions, uiSession: uiSession, taskNavigation: taskNavigation })));
+          return React.createElement(AppearanceScope, null,
+            React.createElement(WorkshopPanelWindow, Object.assign({}, props, { sessions: sessions, uiSession: uiSession, taskNavigation: taskNavigation })),
+            React.createElement(WorkshopUpdates, { ctx: ctx, sessions: sessions }));
         });
       });
     };

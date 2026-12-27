@@ -20,8 +20,13 @@ export function resetUpdateCache() {
  * 读进程内缓存,不发网络请求 —— 供设置页首屏用(界面打开不该触发联网)。
  * 没查过返回 null;结果里带 cached 标记与 checkedAt,便于界面如实说明"这是上次查的"。
  */
-export function cachedUpdate() {
-  return cache.result ? { ...cache.result, cached: true } : null
+export function cachedUpdate(install, currentVersion = cache.result?.current) {
+  // 原生更新会写入精确版本，Desktop 热加载后可能仍在运行旧代码。此时无需再次安装。
+  if (install?.form === 'registry' && /^\d+\.\d+\.\d+$/.test(install.spec) && isNewer(install.spec, currentVersion)) {
+    return { current: currentVersion, pendingRestart: install.spec, hasUpdate: false }
+  }
+  const result = cache.result
+  return result && { ...result, cached: true, current: currentVersion, hasUpdate: isNewer(result.latest, currentVersion) }
 }
 
 function errorText(error) {
@@ -53,17 +58,15 @@ export function repoFromSpec(spec) {
 
 /**
  * 扫描 DSH 各个 profile 的 package.json,找出本插件是怎么装的。
- * 多个 profile 都装了时,优先取非 link 的那个(link 意味着"开发中,不适用更新")。
+ * 宿主能说明当前 profile 时，检测和手动升级指令都只针对该配置。旧宿主沿用原来的选择顺序。
  */
-export function detectInstall({ dshHome, packageName = PACKAGE_NAME }) {
+export function detectInstall({ dshHome, packageName = PACKAGE_NAME, profile }) {
   const profilesDir = join(dshHome, 'profiles')
   const found = []
   let names = []
   try {
-    names = readdirSync(profilesDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
-  } catch {
-    return { form: 'unknown', spec: null, profile: null, profiles: [] }
-  }
+    names = profile ? [profile] : readdirSync(profilesDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name)
+  } catch {}
   for (const name of names) {
     let manifest
     try {
@@ -98,7 +101,7 @@ async function fetchNpmLatest({ fetchImpl, packageName, timeoutMs }) {
     if (!response.ok) return { ok: false, error: `npm registry 返回 ${response.status}` }
     const body = await response.json()
     if (!parseVersion(body?.version)) return { ok: false, error: 'npm 返回的版本号无法解析' }
-    return { ok: true, latest: body.version, source: 'npm' }
+    return { ok: true, latest: body.version, source: 'npm', deprecated: !!body.deprecated }
   } catch (error) {
     return { ok: false, error: errorText(error) }
   }
@@ -131,13 +134,14 @@ async function fetchGithubLatest({ fetchImpl, repo, timeoutMs }) {
 export async function checkForUpdate({
   currentVersion,
   dshHome,
+  profile,
   packageName = PACKAGE_NAME,
   repo = null,
   fetchImpl = fetch,
   timeoutMs = CHECK_TIMEOUT_MS,
   force = false,
+  install = detectInstall({ dshHome, packageName, profile }),
 } = {}) {
-  const install = detectInstall({ dshHome, packageName })
   const base = {
     current: currentVersion,
     installForm: install.form,
@@ -149,8 +153,10 @@ export async function checkForUpdate({
   if (install.form === 'link') {
     return { ...base, latest: null, source: null, hasUpdate: false, error: null, skipped: 'link', checkedAt: Date.now() }
   }
-  if (!force && cache.result && Date.now() - cache.at < CACHE_TTL_MS) {
-    return { ...cache.result, ...base, cached: true }
+  const cached = cachedUpdate(install, currentVersion)
+  if (cached?.pendingRestart) return { ...base, ...cached }
+  if (!force && cached && Date.now() - cache.at < CACHE_TTL_MS) {
+    return { ...cached, ...base, installHint: hintFor(cached.latest) }
   }
   const slug = repo || repoFromSpec(install.spec) || null
   const npm = await fetchNpmLatest({ fetchImpl, packageName, timeoutMs })
@@ -166,6 +172,7 @@ export async function checkForUpdate({
     latest: formatVersion(result.latest),
     installHint: hintFor(formatVersion(result.latest)),
     source: result.source,
+    deprecated: result.deprecated,
     hasUpdate: isNewer(result.latest, currentVersion),
     error: null,
     checkedAt: Date.now(),

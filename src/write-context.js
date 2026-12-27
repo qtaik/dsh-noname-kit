@@ -1,3 +1,9 @@
+// 衍生任务中来源扩展只读，不能把模型传错的来源目录当成独立写入。
+export function isSourceFolder(origin, folder) {
+  return origin?.source === 'extension' && typeof folder === 'string' &&
+    origin.pack.toLowerCase() === folder.trim().toLowerCase()
+}
+
 /** Apply a task's write policy only to its actual target package; never change the requested folder. */
 export function resolveWriteContext({ args, task, active, platform = process.platform }) {
   const sameFolder = typeof args.folder === 'string' && args.folder.length > 0 &&
@@ -29,6 +35,7 @@ export function resolveWriteContext({ args, task, active, platform = process.pla
       },
     } : checkedArgs,
     generationOnly,
-    error: blocked ? '请在工坊「设置」配置有效的游戏目录后再编辑已有扩展或自动写入。' : null,
+    error: args.taskId && task?.status === 'open' && isSourceFolder(task.origin, args.folder)
+      ? '来源扩展只读，请写入衍生武将的目标扩展。' : blocked ? '请在工坊「设置」配置有效的游戏目录后再编辑已有扩展或自动写入。' : null,
   }
 }
