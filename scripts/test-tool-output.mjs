@@ -121,6 +121,9 @@ function capture(name) {
   return tool
 }
 const writer = capture('noname_write_extension'), reader = capture('noname_read_extension'), images = capture('noname_copy_images')
+const validator = capture('noname_validate')
+check(rendered(validator.output.render({}, { ok: false, file: 'extension.js', errors: [{ message: '缺少名称' }], warnings: [] })).includes('extension.js（未传 file'), 'validation explains the implicit entry target')
+check(rendered(validator.output.render({ file: 'character/skill.js' }, { ok: true, file: 'character/skill.js', warnings: [] })).includes('character/skill.js'), 'validation shows the actual module path')
 const params = Object.keys(writer.parameters)
 check(params.indexOf('code') >= 0 && params.indexOf('code') < params.indexOf('file') &&
   !writer.parameters.file.required && !writer.parameters.code.required &&
@@ -128,12 +131,14 @@ check(params.indexOf('code') >= 0 && params.indexOf('code') < params.indexOf('fi
 const warningSchema = writer.output.schema.properties.warnings.items
 check(warningSchema.additionalProperties === false && ['message', 'code', 'cardId', 'file'].every(key => warningSchema.properties[key]?.type === 'string'), 'write output schema declares structured advisory metadata without losing legacy messages')
 const code = 'const complete_code = true;\r\n'.repeat(1000)
-nextWrite = { ok: true, wrote: false, style: 'classic', code, warnings: [] }
-const write = await writer.execute({ folder: 'Example', taskId: 'task', writeMode: 'auto' }, { agent: { id: 'a' } })
+nextWrite = { ok: true, wrote: false, file: 'more/long.js', style: 'classic', code, warnings: [] }
+const write = await writer.execute({ folder: 'Example', file: 'more\\long.js', taskId: 'task', writeMode: 'auto' }, { agent: { id: 'a' } })
+check(rendered(writer.output.render({ folder: 'Example' }, write)).includes('more/long.js'), 'manual delivery shows the destination path')
 check(write.draftId && write.code.length <= 16000 && !write.pagination.complete, 'large manual result is retained as resumable generated output')
 let combined = write.code, offset = write.pagination.nextOffset
 while (offset !== null) {
-  const page = await reader.execute({ folder: 'Example', draftId: write.draftId, offset }, { agent: { id: 'a' } })
+  const file = offset === write.pagination.nextOffset ? write.file : 'more\\long.js'
+  const page = await reader.execute({ folder: 'Example', file, draftId: write.draftId, offset }, { agent: { id: 'a' } })
   assert(!page.error); combined += page.code; offset = page.pagination.nextOffset
 }
 check(combined === code, 'tool-level manual draft pagination reconstructs the exact complete generated file')

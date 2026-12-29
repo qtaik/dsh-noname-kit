@@ -1,6 +1,7 @@
 /** 扩展源码读写：检查路径与代码，在覆盖前备份到包内 backup/。 */
 import { copyFile as copyFileRaw, mkdir as mkdirRaw, readFile, readdir, writeFile as writeFileRaw, unlink as unlinkRaw, stat, rename as renameRaw } from 'node:fs/promises'
 import { lstatSync } from 'node:fs'
+import { isUtf8 } from 'node:buffer'
 import {withBatchWrite} from './batch.js'
 import { ENTRY_ID_SOURCE, isEntryId } from './entry-id.js'
 import { join, resolve, basename, relative, sep, dirname, parse, posix } from 'node:path'
@@ -9,7 +10,7 @@ import { inspectMechanics, listMechanics, hasMechanicCandidates } from './mechan
 import { checkChangedCards } from './card-checks.js'
 import { changedRuleFacts, checkSkillTexts, onlySkillTextChanges } from './rule-review.js'
 import { normalizeEntryFile } from './entry-file.js'
-import { scanEffectiveAnchored, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, BLOCK_KINDS, bodyBlocks } from './blocks.js'
+import { scanEffectiveAnchored, unindexedHint, scanBlocks, extractBlock, assembleBlocks, checkFidelity, migrateCode, stripAnchors, findAllSections, sectionProperties, virtualCharacterBlocks, virtualCardBlocks, virtualBlocks, BLOCK_KINDS, bodyBlocks } from './blocks.js'
 
 import { PACKAGE_READ_LIMITS, loadPackageSources, packageBlocks, packageTables, readCoverage, readGap, readBoundedUtf8, pageRead } from './package-read.js'
 
@@ -292,6 +293,12 @@ export async function validatePackageFile(nonameDir, args) {
   }
 }
 
+const encodingError = '旧文件不是可无损读写的 UTF-8，已保留原文件。请先备份并确认编码。'
+async function readSourceForWrite(target) {
+  const bytes = await readFile(target)
+  return isUtf8(bytes) ? bytes.toString('utf8') : null
+}
+
 async function writeExtensionInner(nonameDir, args, textReview) {
   const { folder, file, code, blocks, edits, deletes, editScope, style, kind, infoJson, idPrefix, writeMode } = args
   const blockMode = Array.isArray(blocks) || Array.isArray(edits) || Array.isArray(deletes)
@@ -299,17 +306,15 @@ async function writeExtensionInner(nonameDir, args, textReview) {
   if (full) assertNoLinkPath(join(full, 'info.json'))
   const entryPath = full ? safeEntryFilePath(nonameDir, folder, file) : { rel: normalizeEntryFile(file) }
   const sourceOptions = { file: entryPath.rel }
+  const rejected = { ok: false, wrote: false, file: entryPath.rel }
   const target = entryPath.full
 
   // 旧文件:两种模式都先读(区块模式组装、全文模式保真/防丢都依赖它)
   let oldCode = null
   if (target) {
     try {
-      const bytes = await readFile(target)
-      oldCode = bytes.toString('utf8')
-      if (!bytes.equals(Buffer.from(oldCode, 'utf8'))) {
-        return { ok: false, wrote: false, errors: [{ message: '旧文件不是可无损读写的 UTF-8,拒绝覆盖;请先由用户备份并确认编码。' }], warnings: [] }
-      }
+      oldCode = await readSourceForWrite(target)
+      if (oldCode === null) return { ...rejected, errors: [{ message: encodingError }], warnings: [] }
     } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
@@ -319,22 +324,21 @@ async function writeExtensionInner(nonameDir, args, textReview) {
   const preErrors = []
   if (blockMode) {
     if (oldCode === null) preErrors.push('区块模式用于已有扩展:新文件首写请用全文模式(提交 code 参数)。')
-    else if (((blocks || []).length || (deletes || []).length) && !scanEffectiveAnchored(oldCode, sourceOptions).length) preErrors.push('该文件尚未建立区块索引:请在工坊点「建立区块索引」;非区块区域可用唯一原文 edits 精确修改。')
     else {
-      const r = assembleBlocks(oldCode, blocks || [], edits || [], deletes || [], sourceOptions)
+      const r = assembleBlocks(oldCode, blocks || [], edits || [], deletes || [], { ...sourceOptions, requireIndex: true })
       if (r.errors.length) preErrors.push(...r.errors)
       else finalCode = r.code
     }
-    if (preErrors.length) return { ok: false, wrote: false, errors: preErrors.map((m) => ({ message: m })), warnings: [] }
+    if (preErrors.length) return { ...rejected, errors: preErrors.map((m) => ({ message: m })), warnings: [] }
   } else if (oldCode !== null) {
     if (!Array.isArray(editScope)) {
-      return { ok: false, wrote: false, errors: [{ message: '覆盖已有文件必须显式提供 editScope(无内容条目改动时为 []);建议用 blocks 或精确 edits 保留其他原文。' }], warnings: [] }
+      return { ...rejected, errors: [{ message: '覆盖已有文件必须显式提供 editScope(无内容条目改动时为 []);建议用 blocks 或精确 edits 保留其他原文。' }], warnings: [] }
     }
     // 比较全部未授权文本,不是只检查被识别出的内容块。
     const f = checkFidelity(oldCode, code, editScope, sourceOptions)
     if (!f.ok) {
       return {
-        ok: false, wrote: false,
+        ...rejected,
         errors: f.changed.map((id) => ({ message: `全文保真检查拒写:「${id}」。editScope 只允许唯一的既有内容条目;范围外原文必须完全一致,其他修改请使用精确 edits。` })),
         warnings: [],
       }
@@ -395,7 +399,7 @@ async function writeExtensionInner(nonameDir, args, textReview) {
     }
     if (lost.length > 0) {
       return {
-        ok: false, wrote: false,
+        ...rejected,
         errors: [{ message: `检测到 ${lost.length} 个内部 ID 在新代码中消失: ${lost.join(', ')}——直接覆盖会丢失它们。若确要删除,请在需求中明确说明后再试;否则请把它们的定义补回新代码。` }],
         warnings: [],
       }
@@ -427,7 +431,7 @@ async function writeExtensionInner(nonameDir, args, textReview) {
 
   if (textReview?.expected && (oldCode !== textReview.expected.before || finalCode !== textReview.expected.after ||
       entryPath.rel !== textReview.expected.file)) {
-    return { ok: false, wrote: false, error: '确认期间源码或拟写内容已变化，请重新读取后再核对文案。' }
+    return { ...rejected, error: '确认期间源码或拟写内容已变化，请重新读取后再核对文案。' }
   }
   if (args.skillTexts?.length || textReview?.preview) {
     // 与技能 ID 检查共用本次读取的源码。确认后重新读取并核对快照。
@@ -437,7 +441,7 @@ async function writeExtensionInner(nonameDir, args, textReview) {
     if (sources && (wording.needsOwners || textReview?.expected?.ownerSnapshot)) {
       ownerSnapshot = sources.coverage.snapshot
       if (textReview?.expected?.ownerSnapshot && ownerSnapshot !== textReview.expected.ownerSnapshot) {
-        return { ok: false, wrote: false, error: '确认期间扩展源码已变化，请重新核对同名技能归属后再提交。' }
+        return { ...rejected, error: '确认期间扩展源码已变化，请重新核对同名技能归属后再提交。' }
       }
       if (wording.needsOwners) {
         review.owners = packageTables(sources, { textReview: true })
@@ -456,10 +460,10 @@ async function writeExtensionInner(nonameDir, args, textReview) {
           new Set(changes.map(change => change.id)).size !== changes.length) {
         const error = !changes.length && wording.errors.length ? wording.errors[0].message
           : '未找到可唯一核对的受保护文案修改。请核对任务和实际持有的技能 ID，单独修改对应的 _info。不能删除、清空或使用无法核对的动态表达式。'
-        return { ok: false, wrote: false, error, warnings: verdict.warnings }
+        return { ...rejected, error, warnings: verdict.warnings }
       }
       if (hasInfoJson || (oldCode === null ? writeMode !== 'manual' : !onlySkillTextChanges(oldCode, finalCode, entryPath.rel, changes, review))) {
-        return { ok: false, wrote: false, error: '文案确认只用于修改已有的受保护 _info。请用 edits 单独提交这些文本，其他改动按原流程处理。' }
+        return { ...rejected, error: '文案确认只用于修改已有的受保护 _info。请用 edits 单独提交这些文本，其他改动按原流程处理。' }
       }
       return { ok: false, wrote: false, preview: { before: oldCode, after: finalCode, file: entryPath.rel, changes, ownerSnapshot } }
     }
@@ -526,15 +530,16 @@ export async function readExtension(nonameDir, folder, opts = {}) {
   const { full } = safeFolderPath(nonameDir, folder)
   const entryPath = safeEntryFilePath(nonameDir, folder, opts.file), fileRel = entryPath.rel
   const names = await readdir(full)
-  const result = { folder, file: fileRel, files: names.filter(n => !n.startsWith('.')), warnings: [] }
+  const result = { folder, files: names.filter(n => !n.startsWith('.')), warnings: [] }
   const scoped = opts.file != null && opts.file !== ''
+  if (scoped || !(opts.listBlocks || opts.block)) result.file = fileRel
   try {
     if (opts.listBlocks || opts.block) {
       const state = packageBlocks(await loadPackageSources(full))
       result.coverage = state.coverage
       if (opts.snapshot && opts.snapshot !== state.coverage.snapshot) throw new Error('源码快照已变化，请从 offset:0 重新读取目录。')
-      let candidates = state.blocks.filter(b => !scoped || b.file === fileRel)
       if (opts.listBlocks) {
+        let candidates = scoped ? state.blocks.filter(b => b.file === fileRel) : state.blocks
         const query = String(opts.query || '').trim().toLocaleLowerCase()
         if (query) candidates = candidates.filter(b => `${b.key} ${b.file}`.toLocaleLowerCase().includes(query))
         const paged = pageRead(candidates, opts, 'entries')
@@ -552,16 +557,21 @@ export async function readExtension(nonameDir, folder, opts = {}) {
       } else {
         const match = new RegExp('^(' + BLOCK_KINDS.join('|') + '):(' + ENTRY_ID_SOURCE + ')$', 'u').exec(String(opts.block))
         if (!match || !isEntryId(match[2])) throw new Error('block 参数格式应为 kind:id，例如 skill:cs_tianfa。')
-        const exact = candidates.filter(b => b.key === opts.block)
+        const matches = state.blocks.filter(b => b.key === opts.block)
+        const exact = scoped ? matches.filter(b => b.file === fileRel) : matches
         if (exact.length !== 1 || exact[0].ambiguous && (exact[0].sources || []).length > 0) {
           if (exact.length) {
             result.ambiguous = { key: String(opts.block), sources: exact.flatMap(b => b.sources || [{ file: b.file, start: b.start, end: b.end }]) }
             result.error = '同名区块有多个物理来源；跨文件请用 file 选择，同文件重复定义不能猜选。可按文件分页读取原文。'
+          } else if (matches.length) {
+            const files = [...new Set(matches.map(b => b.file))]
+            result.error = `${fileRel} 中未找到区块「${opts.block}」。在 ${files.slice(0, 6).join('、')}${files.length > 6 ? ' 等文件' : ''} 中找到匹配项，请核对后指定 file 重读。`
           } else result.error = result.coverage.complete ? `未找到区块「${opts.block}」（可用 listBlocks 查看目录）。` : `已扫描部分未找到区块「${opts.block}」；扫描不完整，不能判定不存在。请查看 coverage。`
         } else {
           const block = exact[0], paged = pageRead(block.text, opts)
           result.file = block.file; result.code = paged.value; result.pagination = paged.pagination
           result.block = { kind: block.kind, id: block.id, file: block.file }
+          if (block.virtual) result.warnings.push(unindexedHint(block))
         }
       }
     } else {
@@ -594,12 +604,15 @@ export async function readExtension(nonameDir, folder, opts = {}) {
  */
 export async function migrateAnchors(nonameDir, folder, file) { assertNoLinkPath(nonameDir); return withBatchWrite(nonameDir,()=>migrateAnchorsInner(nonameDir,folder,file)) }
 async function migrateAnchorsInner(nonameDir, folder, file) {
-  const entryPath = safeEntryFilePath(nonameDir, folder, file)
+  let entryPath, oldCode
+  try {
+    entryPath = safeEntryFilePath(nonameDir, folder, file)
+    oldCode = await readSourceForWrite(entryPath.full)
+  } catch (error) { return { ok: false, error: error.code === 'ENOENT' ? '该文件不存在。' : error.message } }
+  if (oldCode === null) return { ok: false, error: encodingError }
   const target = entryPath.full
-  let oldCode
-  try { oldCode = await readFile(target, 'utf8') } catch { return { ok: false, error: '该文件不存在。' } }
   const r = migrateCode(oldCode, { file: entryPath.rel, allowPartial: true })
-  if (r.error) return { ok: false, error: r.error, ...(r.skipped?.length ? { skipped: r.skipped, totalEntries: r.totalEntries } : {}) }
+  if (r.error) return { ok: false, ...r }
   // 迁移只需语法检查，子模块无需入口的 name 等结构字段。
   const verdict = syntaxCheck(r.code)
   if (!verdict.ok) return { ok: false, error: '迁移后语法校验失败(不应发生,已放弃写入): ' + (verdict.message || '未知') }
@@ -626,12 +639,8 @@ async function migrateExtensionInner(nonameDir, folder) {
   if (!files.length) return { ok: false, error: '扩展包里没有任何 .js 文件。' }
   const results = []
   for (const file of files) {
-    let code
-    try { code = await readFile(safeEntryFilePath(nonameDir, folder, file).full, 'utf8') } catch { continue }
-    const virtual = virtualEntryCount(code, { file })
-    if (!virtual) continue // 壳文件/无条目文件:跳过
-    const r = await migrateAnchors(nonameDir, folder, file)
-    results.push({ file, ...r, entries: virtual })
+    const r = await migrateAnchorsInner(nonameDir, folder, file)
+    if (r.totalEntries !== 0) results.push({ file, ...r })
   }
   const done = results.filter((r) => r.ok)
   if (!done.length) {
@@ -643,7 +652,7 @@ async function migrateExtensionInner(nonameDir, folder) {
     ok: true,
     ...(skippedEntries.length || done.length !== results.length ? { partial: true } : {}),
     ...(skippedEntries.length ? { skippedEntries } : {}),
-    files: done.map((r) => ({ file: r.file, inserted: r.inserted, commas: r.commas, blocks: r.blocks, entries: r.totalEntries ?? r.entries, backup: r.backup, ...(r.partial ? { partial: true, skipped: r.skipped } : {}) })),
+    files: done.map((r) => ({ file: r.file, inserted: r.inserted, commas: r.commas, blocks: r.blocks, entries: r.totalEntries ?? r.blocks, backup: r.backup, ...(r.partial ? { partial: true, skipped: r.skipped } : {}) })),
     filesSkipped: files.length - results.filter((r) => r.ok || r.error).length,
     failed: results.filter((r) => r.error).map((r) => ({ file: r.file, error: r.error })),
     totalFiles: done.length,
@@ -809,7 +818,12 @@ export async function listEntrySkills(nonameDir, folder, entryId, kind = '') {
   const choices = state.tables.filter(t => (kind ? t.kind === kind : ['character', 'card'].includes(t.kind)) && t.id === entryId)
   if (choices.length !== 1) return { ok: false, skills: [], coverage: state.coverage, error: choices.length ? '同名条目有多个物理来源，不能猜选其技能。' : state.coverage.complete ? '未找到指定条目。' : '扫描不完整，不能判定条目不存在。' }
   const names = state.displayNames
-  const skills = [...new Set(choices[0].skillIds || [])].filter(isEntryId).map(id => ({ id, name: names.get(id) || '' }))
+  const skills = [...new Set(choices[0].skillIds || [])].filter(isEntryId).map(id => {
+    const skill = { id, name: names.get(id) || '' }
+    const definitions = state.tables.filter(t => t.kind === 'skill' && t.id === id)
+    if (definitions.length === 1 && definitions[0].file !== choices[0].file) skill.file = definitions[0].file
+    return skill
+  })
   return { ok: true, skills, coverage: state.coverage, ...(choices[0].skillsDynamic ? { warning: '技能引用包含动态内容，仅列出静态可确认的部分。' } : {}) }
 }
 

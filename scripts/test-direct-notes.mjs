@@ -98,9 +98,9 @@ await test('manual and unchanged outputs cannot register experience', async () =
 })
 await test('a failed module blocks submission until repaired and repeated submissions cannot race', async () => {
   assert.ok((await write(1,{file:'one.js'})).wrote)
-  assert.equal((await write('(',{file:'two.js'})).wrote,false)
+  assert.equal((await write('(',{file:'character\\two.js'})).wrote,false)
   assert.equal((await save([third])).ok,false)
-  assert.ok((await write(1,{file:'two.js'})).wrote)
+  assert.ok((await write(1,{file:'character/two.js'})).wrote)
   const replies = await Promise.all([save([third]),save([third])])
   assert.equal(replies.filter(r=>r.ok).length,1)
   assert.equal(replies.find(r=>r.ok).notesStored,1)

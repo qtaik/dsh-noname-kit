@@ -120,14 +120,14 @@ try {
     assert.equal(result.entries.find(x => x.id === '武将甲').file, 'modules/character.js')
   })
   await test('entry skills preserve Unicode IDs and resolve translated names', async () => {
-    assert.deepEqual((await listEntrySkills(game, folder, '武将甲')).skills, [{ id: '技能甲', name: '甲技' }, { id: 'éclat', name: '光辉' }])
+    assert.deepEqual((await listEntrySkills(game, folder, '武将甲')).skills, [{ id: '技能甲', name: '甲技', file: 'modules/skill.js' }, { id: 'éclat', name: '光辉', file: 'modules/skill.js' }])
   })
   await test('quoted skills and escaped literals are decoded without reading example strings', async () => {
     const escaped = character.replace('skills: ["技能甲", "éclat"]', 'example: \'skills: ["fake_skill"]\', "skills": ["\\u6280\\u80fd\\u7532", "éclat"]')
     assert.notEqual(escaped, character)
     try {
       await writeFile(join(packageDir, 'modules', 'character.js'), escaped)
-      assert.deepEqual((await listEntrySkills(game, folder, '武将甲')).skills, [{ id: '技能甲', name: '甲技' }, { id: 'éclat', name: '光辉' }])
+      assert.deepEqual((await listEntrySkills(game, folder, '武将甲')).skills, [{ id: '技能甲', name: '甲技', file: 'modules/skill.js' }, { id: 'éclat', name: '光辉', file: 'modules/skill.js' }])
     } finally { await writeFile(join(packageDir, 'modules', 'character.js'), character) }
   })
   await test('block reads route Unicode keys to the actual anonymous module', async () => {

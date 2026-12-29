@@ -21,8 +21,21 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 
 await put('Graph', 'extension.js', "import {assembled} from './defs.js';game.import('extension',function(lib,game,ui,get,ai,_status){return assembled;});")
 await put('Graph', 'defs.js', "throw new Error('never execute');export const assembled={name:'Graph',package:{character:{character:{hero:['male','wei',4,['guard']]}},skill:{skill:{guard:{content(){}}},translate:{guard:'守护',guard_info:'保留描述'}}}};")
-await check('shared imported descriptor lists physical blocks', async () => { const r = await read('Graph', {listBlocks:true}); assert.equal(r.coverage.complete,true); assert.ok(r.blocks.blocks.some(b=>b.key==='skill:guard'&&b.file==='defs.js')); assert.ok(r.blocks.blocks.some(b=>b.key==='character:hero')); assert.ok(isJson(r)) })
+await check('shared imported descriptor lists physical blocks', async () => { const r = await read('Graph', {listBlocks:true}); assert.equal(r.file,undefined); assert.equal(r.coverage.complete,true); assert.ok(r.blocks.blocks.some(b=>b.key==='skill:guard'&&b.file==='defs.js')); assert.ok(r.blocks.blocks.some(b=>b.key==='character:hero')); assert.ok(isJson(r)) })
 await check('shared imported descriptor reads exact skill text', async () => { const r = await read('Graph',{block:'skill:guard'}); assert.equal(r.code,'guard:{content(){}}'); assert.equal(r.file,'defs.js') })
+await check('wrong file suggests the actual definition without silently switching files', async () => {
+  const r = await read('Graph', { file: 'extension.js', block: 'skill:guard' })
+  assert.equal(r.code, undefined)
+  assert.equal(r.file, 'extension.js')
+  assert.match(r.error, /defs\.js/)
+})
+await put('Gap', 'translate.js', "const translate = { first:'名', other:'另一条', first_info:'说明' };")
+await check('a joined translation is labelled as unsuitable for literal replacement', async () => {
+  const r = await read('Gap', { block: 'translate:first' })
+  assert.equal(r.file, 'translate.js')
+  assert.match(r.warnings.join(''), /不连续.*edits/)
+  assert.ok(!r.code.includes('另一条'))
+})
 await check('shared imported descriptor groups translations', async () => { const r = await read('Graph',{block:'translate:guard'}); assert.equal(r.code,"guard:'守护',guard_info:'保留描述'") })
 await check('physical file selection sees imported definitions', async () => { const r = await read('Graph',{listBlocks:true,file:'defs.js'}); assert.ok(r.blocks.blocks.some(b=>b.id==='guard')); assert.ok(r.blocks.blocks.every(b=>b.file==='defs.js')) })
 await check('entry selection shares package graph', async () => { const r = await listEntries(game,'Graph','character'); assert.equal(r.entries[0].file,'defs.js'); assert.equal(r.entries[0].id,'hero'); const s=await listEntrySkills(game,'Graph','hero'); assert.deepEqual(s.skills,[{id:'guard',name:'守护'}]) })
@@ -67,9 +80,17 @@ await check('pure block list marks physical duplicates',()=>{const r=scanBlocks(
 await check('duplicate translation cannot acquire writable anchor',()=>{const code="const translate={\n//#noname-kit-begin translate:s\ns:'a',s:'b',\n//#noname-kit-end translate:s\n};";const r=assembleBlocks(code,[{kind:'translate',id:'s',code:"s:'x'"}]);assert.ok(r.errors.length);assert.equal(r.code,code)})
 
 await put('Cross','extension.js',"export default {name:'Cross'};")
-await put('Cross','a.js',"const skill={s:{a:1}};")
+await put('Cross','a.js',"const skill={\n//#noname-kit-begin skill:s\ns:{a:1},\n//#noname-kit-end skill:s\n};")
 await put('Cross','b.js',"const skill={s:{a:2}};")
 await check('cross-file duplicate read exposes every source',async()=>{const r=await read('Cross',{block:'skill:s'});assert.equal(r.ambiguous.sources.length,2);assert.equal(r.code,undefined)})
+await check('explicit file retains its own valid anchor despite an ID in another file', async () => {
+  const r = await read('Cross', { block: 'skill:s', file: 'a.js' })
+  assert.match(r.code, /s:\{a:1\}/)
+  assert.doesNotMatch(r.warnings.join(''), /索引/)
+  const all = await read('Cross', { listBlocks: true })
+  assert.ok(all.blocks.blocks.every(b => b.ambiguous))
+  assert.equal(all.blocks.blocks.find(b => b.file === 'a.js').virtual, false)
+})
 await check('cross-file explicit source resolves ambiguity',async()=>{const r=await read('Cross',{block:'skill:s',file:'b.js'});assert.equal(r.code,'s:{a:2}');assert.equal(r.block.file,'b.js')})
 
 const text='// 完整原文😀\r\n'+Array.from({length:75},(_,i)=>`// 第${i}行内容\r\n`).join('')+"const skill={s:{content(){}}};\r\n"

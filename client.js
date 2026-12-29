@@ -1326,13 +1326,18 @@ window.__ModuleLoader__.load({
           body: JSON.stringify({ folder: form.folder }),
         }).then(function (r) { return r.json() }).then(function (b) {
           var unindexed = b.skippedEntries || [];
-          var unindexedKeys = [];
-          unindexed.forEach(function (entry) { if (unindexedKeys.indexOf(entry.key) < 0) unindexedKeys.push(entry.key) });
+          var unindexedKeys = Array.from(new Set(unindexed.map(function (entry) { return entry.key })));
+          var unindexedFiles = Array.from(new Set(unindexed.map(function (entry) { return entry.file })));
           var incomplete = b.partial || unindexed.length || b.failed && b.failed.length;
           var summary = incomplete ? '⚠️ 已核对可安全定位的区块索引' : b.filesChanged === 0 ? '✅ 区块索引已是最新' : '✅ 区块索引已建立'
           var changes = b.filesChanged === 0 ? '，文件未改动' : '，写入 ' + b.totalInserted + ' 处索引标记' + (b.totalCommas ? '，补齐 ' + b.totalCommas + ' 个收尾逗号' : '') + '。已改动文件的原版已备份到同目录 backup/'
           patch({ busy: false, currentInfo: b.ok
-            ? summary + '，' + b.totalFiles + ' 个文件 / ' + b.totalBlocks + ' 个区块' + changes + (b.filesSkipped ? '(跳过 ' + b.filesSkipped + ' 个无条目文件)' : '') + (unindexed.length ? ';另有 ' + unindexed.length + ' 处重名或无法唯一定位的定义未索引，原内容保留（' + unindexedKeys.slice(0, 6).join('、') + (unindexedKeys.length > 6 ? '…' : '') + '），这些条目请用唯一原文精确修改。' : '') + (b.failed && b.failed.length ? ';另有 ' + b.failed.length + ' 个文件未能建立索引，原内容保留。' : '')
+            ? summary + '，' + b.totalFiles + ' 个文件 / ' + b.totalBlocks + ' 个区块' + changes +
+              (b.filesSkipped ? '(跳过 ' + b.filesSkipped + ' 个未识别到条目的文件)' : '') +
+              (unindexed.length ? '。' + unindexedFiles.slice(0, 4).join('、') + (unindexedFiles.length > 4 ? ' 等文件' : '') +
+                ' 有 ' + unindexed.length + ' 处定义未索引，原内容保留（' + unindexedKeys.slice(0, 6).join('、') +
+                (unindexedKeys.length > 6 ? '…' : '') + '）。请按文件用唯一原文精确修改。' : '') +
+              (b.failed && b.failed.length ? (unindexed.length ? '' : '。') + b.failed.length + ' 个文件未能建立索引，原内容保留。' + b.failed[0].file + ' ' + b.failed[0].error : '')
             : '❌ ' + (b.error || '建立失败') });
         }, function (e) { patch({ busy: false, currentInfo: '❌ 建立失败: ' + (e && e.message || e) }) });
       };
@@ -1523,6 +1528,8 @@ window.__ModuleLoader__.load({
           function skillLines(rows) {
             return rows.map(function (s, i) {
               var heading = (i + 1) + '. ' + s.name + (s.skillId ? '(内部ID ' + s.skillId + ')' : '');
+              var definition = s.skillId && form.entrySkills.find(function (entry) { return entry.id === s.skillId });
+              if (definition?.file) heading += '（技能定义 file=' + JSON.stringify(definition.file) + '）';
               if (s.sourceId) heading += '（来源技能 ' + s.sourceId + '）';
               if (s.builtinAudios) heading += '\n可沿用的本体配音 ' + s.builtinAudios.join('、');
               if (!s.textMode) return heading + (s.desc ? ':' + s.desc : '');
@@ -2011,13 +2018,13 @@ window.__ModuleLoader__.load({
           ] : null,
           form.type !== 'mode' ? e('label', 'nnk-label', '编辑目标(选择要修改的' + (form.type === 'card' ? '卡牌' : '武将') + ')' + (form.entryLoading ? '(加载中…)' : '')) : null,
           form.type !== 'mode' ? h('select', { className: 'nnk-input', value: form.entryId, onChange: function (ev) { pickEntry(ev.target.value) } },
-            [h('option', { key: '', value: '' }, '— 选择要修改的' + (form.type === 'card' ? '卡牌' : '武将') + ' —')].concat(form.entryList.map(function (en) {
+            [h('option', { key: '', value: '' }, '— 选择要修改的' + (form.type === 'card' ? '卡牌' : '武将') + ' —')].concat(form.entryList.map(function (en, i) {
               var tag = en.file && en.file !== 'extension.js' ? ' · ' + en.file.replace(/\.js$/, '') : '';
-              return h('option', { key: en.id, value: en.id }, en.id + (en.name ? '(' + en.name + ')' : '') + tag)
+              return h('option', { key: en.id + ':' + i, value: en.id, disabled: en.ambiguous }, en.id + (en.name ? '(' + en.name + ')' : '') + tag + (en.ambiguous ? '（同 ID 多处定义，请在对话中指定文件）' : ''))
             }))) : null,
           form.entryError ? h('div', { className: 'nnk-err', role: 'alert' }, form.entryError)
             : !form.entryLoading && form.entryList.length === 0 && form.type !== 'mode'
-            ? e('div', 'nnk-hint', '此包没有检测到可编辑的' + (form.type === 'card' ? '卡牌' : '武将') + '(若确实有,先点「🔨 建立区块索引」或确认该包有 extension.js)')
+            ? e('div', 'nnk-hint', '此包没有检测到可编辑的' + (form.type === 'card' ? '卡牌' : '武将') + '。可在对话中指定文件和 ID，请 AI 核对实际定义。')
             : null,
           form.entryId && form.entrySkills.length ? [
             e('label', 'nnk-label', '该' + (form.type === 'card' ? '卡牌' : '武将') + '的技能' + (onlineRequested ? '' : '(勾选要修改的并在框里写清改成什么;不勾 = 不改技能)') + (form.entrySkillsLoading ? '(加载中…)' : '')),
@@ -4985,7 +4992,7 @@ window.__ModuleLoader__.load({
             '目标扩展文件夹: ' + task.folder,
             fb.task.origin ? '衍生武将的只读来源 ' + JSON.stringify(fb.task.origin) + '。只修复目标包，保持不依赖来源扩展。' : '',
             task.mechanic ? '自定义机制: ' + task.mechanic.id + '（' + task.mechanic.kind + '）。核对机制定义及其相关调用方，参考 references/custom-mechanic.md。' : '',
-            (specs.length || onlineRequested) && targetLabel && targetName ? targetLabel + ' ' + targetName : '',
+            (fb.task.target?.id || specs.length || onlineRequested) && targetLabel && targetName ? targetLabel + ' ' + targetName : '',
             onlineRequested ? '联机适配：' + (fb.task.onlineScope === 'package'
               ? '原任务要求整个扩展包「' + fb.task.folder + '」兼容联机。本轮按反馈定位问题，核对相关内容，不重复改写已经兼容的部分。'
               : '沿用原任务的适配范围。') + '保留单机玩法，按「联机兼容与界面同步」核对主机和客机的操作、回传、状态同步与结算，未实测项标明未验证。' : '',
@@ -5000,7 +5007,7 @@ window.__ModuleLoader__.load({
             '执行请求: 请按已确认的方案修复上述问题。确实需要改变玩法或扩大范围时，请先列出变更部分，等我回复「确认」后再实现变更。' +
               (task.generationOnly
                 ? '用用户提供的当前源码定位问题，需要时请用户贴出实际文件。按 noname-extension-dev 校验并手动交付修改后的完整文件。'
-                : '先读取当前代码，按 noname-extension-dev 执行开发流程与按文件校验。') +
+                : '先读取当前代码。分文件包按各条目实际的 file 读写和校验，遵循 noname-extension-dev。') +
               '完成后调用 noname_skills_written，原样带回任务ID ' + task.id + '。',
             'skills 只填本轮实际修复的任务技能名称,不要照抄整个任务清单;其他技能的确认状态保持不变。' + (skill ? '本次反馈技能名: ' + JSON.stringify(skill) + '。' : ''),
             '如果本轮确实修改了其他已确认技能,将这些技能名称同时列入 skills 和 retestSkills,使其重新待测试;未修改的已确认技能不得列入 retestSkills。',

@@ -314,9 +314,10 @@ export function apply(ctx, config) {
       } },
       render: (_args, value) => [{
         type: 'text',
-        text: value.ok
+        text: (value.ok
           ? `校验通过。${value.warnings.length ? '警告(建议参考):\n' + value.warnings.map((w) => `- ${w.message}`).join('\n') : '无警告。'}`
-          : `校验失败,${value.errors.length} 个错误必须修复:\n${value.errors.map((e) => `- ${e.message}`).join('\n')}${value.warnings && value.warnings.length ? '\n警告:\n' + value.warnings.map((w) => `- ${w.message}`).join('\n') : ''}`,
+          : `校验失败,${value.errors.length} 个错误必须修复:\n${value.errors.map((e) => `- ${e.message}`).join('\n')}${value.warnings && value.warnings.length ? '\n警告:\n' + value.warnings.map((w) => `- ${w.message}`).join('\n') : ''}`)
+          + (value.file ? '\n校验目标为 ' + value.file + (!_args.file ? '（未传 file，按扩展入口校验）' : '') : ''),
       }],
     },
     isConcurrencySafe: () => true,
@@ -539,11 +540,11 @@ export function apply(ctx, config) {
           const errors = generatedOutputs.checkModule({
             owner: generatedOutputOwner(exec), task, folder: args.folder, file: result.file, code: result.code,
           })
-          if (errors.length) return { ok: false, wrote: false, errors, warnings: result.warnings }
+          if (errors.length) return { ok: false, wrote: false, file: result.file, errors, warnings: result.warnings }
         }
         if (!result.wrote && result.ok && typeof result.code === 'string' && result.code.length > 16000) {
           const owner = generatedOutputOwner(exec)
-          const draftId = generatedOutputs.add({ folder: args.folder, file: args.file || 'extension.js', code: result.code, owner })
+          const draftId = generatedOutputs.add({ folder: args.folder, file: result.file, code: result.code, owner })
           const page = generatedOutputs.read({ draftId, folder: args.folder, owner })
           return { ...result, code: page.code, draftId, pagination: page.pagination }
         }

@@ -1,3 +1,4 @@
+import { normalizeEntryFile } from './entry-file.js'
 import { readNonameVersion } from './history-notes.js'
 import { savePackageNotes } from './history.js'
 
@@ -35,9 +36,9 @@ export function createDirectNotes(onSessionEvent) {
         pack.ineligible = true
         return run()
       }
-      const file = args.file || 'extension.js'
+      const file = normalizeEntryFile(args.file)
       const attempt = { ok: false }
-      pack.files.set(file, attempt)
+      pack.files.set(process.platform === 'win32' ? file.toLowerCase() : file, attempt)
       const version = await readNonameVersion(root)
       const result = await run()
       if (result.ok && result.wrote && !result.infoError) {

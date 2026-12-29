@@ -437,6 +437,16 @@ try {
   check(!onlinePrompt.includes('整个扩展包') && onlinePrompt.includes('沿用原任务的适配范围') && onlinePrompt.includes('目标武将 sample_hero') && onlinePrompt.includes('["联机适配"]') && !onlinePrompt.includes('问题技能: 联机适配'),
     '整将适配反馈有目标武将和验收节点，避免把联机适配当成游戏技能')
   let refreshKey = 7
+  const cardId = '普通卡牌编辑'
+  await createTask(home, { id: cardId, folder: '当前包', type: 'card', target: { kind: 'card', id: 'edit_card' }, skills: [{ name: '调整' }] })
+  listedIds.add(cardId)
+  await reload(++refreshKey)
+  button(taskActions(cardId), '🔁 反馈').props.onClick()
+  feedbackBox(cardId).props.onChange({ target: { value: '调整效果' } })
+  button(row(cardId), '提交反馈').props.onClick()
+  await flush()
+  const cardPrompt = outputText(prompts.at(-1).content)
+  check(cardPrompt.includes('目标卡牌 edit_card') && cardPrompt.includes('file'), '普通编辑任务反馈也保留目标和分文件提示')
   for (const [type, target, label, extra] of [
     ['character', 'sample_hero', '目标武将', {}],
     ['card', 'sample_card', '目标卡牌', {}],

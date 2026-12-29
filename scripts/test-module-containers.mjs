@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { readProject } from '../src/project.js'
+import { renderExtensionWrite } from '../src/tool-output.js'
 import { listCatalog } from '../src/catalog.js'
 import testPaths from './fixtures/test-paths.cjs'
 import * as blocks from '../src/blocks.js'
@@ -252,9 +253,9 @@ try {
   })
   await test('object-form and array-form characters return their translated skill lists', async () => {
     assert.deepEqual((await listEntrySkills(readonly.nonameDir, folder, 'fixture_alpha')).skills, [
-      { id: 'fixture_rise', name: 'Rise' }, { id: 'fixture_guard', name: 'Guard' },
+      { id: 'fixture_rise', name: 'Rise', file: 'modules/skills.js' }, { id: 'fixture_guard', name: 'Guard', file: 'modules/skills.js' },
     ])
-    assert.deepEqual((await listEntrySkills(readonly.nonameDir, folder, 'fixture_beta')).skills, [{ id: 'fixture_guard', name: 'Guard' }])
+    assert.deepEqual((await listEntrySkills(readonly.nonameDir, folder, 'fixture_beta')).skills, [{ id: 'fixture_guard', name: 'Guard', file: 'modules/skills.js' }])
   })
   await test('reading a real block finds its file and excludes unrelated entries', async () => {
     const result = await readExtension(readonly.nonameDir, folder, { block: 'skill:fixture_rise' })
@@ -438,7 +439,9 @@ try {
     assert.equal(result.skipped[0].reason, 'non-contiguous')
     assert.equal(blocks.stripAnchors(result.code), GAP_TRANSLATE)
     assert.deepEqual(effective(result.code).map(x => x.key), ['translate:fixture_other'])
-    rejected(blocks.assembleBlocks(result.code, [{ kind: 'translate', id: 'fixture_gap', code: 'fixture_gap: "Changed",' }]), result.code)
+    const denied = blocks.assembleBlocks(result.code, [{ kind: 'translate', id: 'fixture_gap', code: 'fixture_gap: "Changed",' }])
+    rejected(denied, result.code)
+    assert.match(denied.errors.join(''), /不连续/)
   })
   await test('partial migration cannot report success when every entry is ambiguous', () => {
     const result = blocks.migrateCode(DUPLICATE, { allowPartial: true })
@@ -632,7 +635,21 @@ game.import("extension", fixtureFactory);
     assert.ok(!created.warnings.some(w=>/会显示原始 ID|通常需要 sex/.test(w.message)))
     const skills = await listEntrySkills(game, folder, 'fixture_alpha')
     assert.deepEqual(skills.skills.map(s=>s.name), ['Rise','Guard'])
-    const edit = await writeExtension(game, {folder, file:'character/skill.js', edits:[{find:'power: 1,',replace:'power: 3,'}]})
+    const source = await readExtension(game, folder, { block: 'skill:fixture_rise' })
+    assert.equal(source.file, 'character/skill.js')
+    assert.equal(skills.skills[0].file, source.file)
+    const edits = [{find:'power: 1,',replace:'power: 3,'}]
+    const blocks = [{kind:'skill', id:'fixture_rise', code:source.code.replace('power: 1,','power: 3,')}]
+    for (const args of [{folder, blocks}, {folder, edits}]) {
+      const failed = await writeExtension(game, args)
+      assert.equal(failed.wrote, false)
+      assert.equal(failed.file, 'extension.js')
+      const message = renderExtensionWrite(args, failed).map(p=>p.text).join('')
+      assert.match(message, /extension\.js/)
+      assert.match(message, /未传 file/)
+      assert.equal(await readFile(join(base,source.file),'utf8'), indexedSource(SKILLS,source.file))
+    }
+    const edit = await writeExtension(game, {folder, file:source.file, edits})
     assert.ok(edit.wrote && edit.backup)
     assert.equal(await readFile(join(base,'character/skill.js'), 'utf8'), indexedSource(SKILLS, 'character/skill.js').replace('power: 1,','power: 3,'))
     assert.equal(await readFile(join(base,'extension.js'), 'utf8'),entry)
@@ -731,6 +748,21 @@ game.import("extension", fixtureFactory);
     assert.equal(blocks.stripAnchors(edit.code,opts),raw.replace('return 1','return 2'))
     assert.ok(blocks.migrateCode('if(enabled) '+raw,opts).error)
     assert.ok(blocks.migrateCode(raw.replace('"pack_moon"','getId()'),opts).error)
+  })
+
+  await test('package indexing distinguishes an unreadable definition from an empty module', async () => {
+    const folder = 'SyntaxFixture', base = join(game, 'extension', folder)
+    const broken = 'const skill = { invalid: { content() { missing( } } };'
+    await mkdir(base, { recursive: true })
+    await writeFile(join(base, 'skill.js'), broken)
+    await writeFile(join(base, 'other.js'), 'const skill = { valid: {} };')
+    await writeFile(join(base, 'empty.js'), 'export default {};')
+    const indexed = await migrateExtension(game, folder)
+    assert.equal(indexed.filesSkipped, 1)
+    assert.equal(indexed.filesChanged, 1)
+    assert.equal(indexed.failed[0].file, 'skill.js')
+    assert.match(indexed.failed[0].error, /解析失败/)
+    assert.equal(await readFile(join(base, 'skill.js'), 'utf8'), broken)
   })
 
   await test('existing split packages can opt in, replace a mode and still edit its nested translation separately', async () => {

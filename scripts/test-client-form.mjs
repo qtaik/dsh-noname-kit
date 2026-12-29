@@ -249,12 +249,14 @@ try {
 
   // ── 1) entries 竞态:B 先回,A 迟到 → 列表必须保持 B 的 ──
   console.log('场景 1:entries 先发后至')
-  entriesB.reply({ ok: true, entries: [{ id: 'e-b1', name: 'B 条目一' }, { id: 'e-b2', name: 'B 条目二' }] })
+  entriesB.reply({ ok: true, entries: [{ id: 'e-b1', name: 'B 条目一' }, { id: 'e-b2', name: 'B 条目二' }, { id: 'e-repeat', name: '同名', ambiguous: true }] })
   await flush()
   entriesA.reply({ ok: true, entries: [{ id: 'e-a1', name: 'A 条目' }] })
   await flush()
-  ok(form().entryList.length === 2 && form().entryList[0].id === 'e-b1',
-    '切包 B 后旧包 A 的迟到响应被丢弃(列表仍是 B 的两条)')
+  ok(form().entryList.length === 3 && form().entryList[0].id === 'e-b1',
+    '切包 B 后旧包 A 的迟到响应被丢弃(列表仍是 B 的三条)')
+  const ambiguousEntry = findAll(n => n.type === 'option' && n.props.value === 'e-repeat')[0]
+  ok(ambiguousEntry.props.disabled && textOf(ambiguousEntry).includes('指定文件'), '同 ID 多处定义时避免默认选中第一个文件')
   ok(form().entryLoading === false, '加载态被正确收尾(不是卡在「加载中…」)')
 
   // ── 2) 文件夹元信息竞态:currentInfo / notes 不被旧包覆盖 ──
@@ -422,7 +424,7 @@ try {
   req(r => r.url.endsWith('/blocks/migrate')).reply({ ok: true, partial: true, totalFiles: 1, totalBlocks: 702, totalInserted: 1404, filesSkipped: 0, skippedEntries: [{ file: 'extension.js', key: 'translate:fixture_shared', reason: 'duplicate-key' }, { file: 'extension.js', key: 'translate:fixture_shared', reason: 'duplicate-key' }], failed: [] })
   await flush()
   ok(form().currentInfo.startsWith('⚠️') && form().currentInfo.includes('702 个区块'), '部分索引显示警示和真实成功区块数')
-  ok(form().currentInfo.includes('2 处') && form().currentInfo.includes('translate:fixture_shared'), '显示未索引定义数量和冲突键')
+  ok(form().currentInfo.includes('2 处') && form().currentInfo.includes('extension.js') && form().currentInfo.includes('translate:fixture_shared'), '显示未索引文件、定义数量和冲突键')
   ok(form().currentInfo.includes('原内容保留') && form().currentInfo.includes('唯一原文精确修改'), '提示原内容保留及可用修改方式')
   indexButton().props.onClick()
   await flush()
@@ -821,7 +823,7 @@ try {
   console.log('场景 15:视频节点不覆盖同名技能，卡牌编辑不携带视频')
   const pendingSkills = requests.filter(r => !r.answered && r.url.includes('/entry-skills') && r.url.includes('id=e-existing'))
   ok(pendingSkills.length && pendingSkills.every(r => r.url.includes('kind=character')), '查询技能时带上武将类型')
-  for (const request of pendingSkills) request.reply({ ok: true, skills: [{ id: 'skill-video-name', name: '视频动态立绘' }] })
+  for (const request of pendingSkills) request.reply({ ok: true, skills: [{ id: 'skill-video-name', name: '视频动态立绘', file: 'character/skill.js' }] })
   await flush()
   const sameNameSkill = checkbox('skill-video-name(视频动态立绘)')
   assert.ok(sameNameSkill, '已有同名技能显示在候选列表中')
@@ -830,6 +832,7 @@ try {
   await toggle('使用视频作为动态立绘', false)
   await setOnline(true)
   const selectedOnline = await submitTask('options-online-selected')
+  ok(selectedOnline.message.includes('file="character/skill.js"'), '修改已有技能时标明技能定义文件，避免沿用武将文件或默认入口')
   ok(requestsOnline(selectedOnline) && selectedOnline.body.skills.length === 1 && selectedOnline.body.skills[0].skillId === 'skill-video-name' &&
     selectedOnline.body.skills[0].textMode === 'keep' && selectedOnline.message.includes('只限定玩法与文案改动') && selectedOnline.message.includes('保留现有原文'),
     '勾选技能不缩小联机范围，也不增加其他技能的文案授权')

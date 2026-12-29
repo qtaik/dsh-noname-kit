@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { checkFidelity, assembleBlocks } from '../src/blocks.js'
-import { writeExtension } from '../src/write.js'
+import { migrateAnchors, migrateExtension, writeExtension } from '../src/write.js'
 import { createDirectNotes } from '../src/direct-notes.js'
 import { resolveWriteContext } from '../src/write-context.js'
 import * as guardModule from '../src/guard.js'
@@ -38,7 +38,7 @@ try {
   for (const mode of ['auto', 'manual']) {
     for (const scope of [undefined, null, 'cs_a']) await test(`${mode}: missing/invalid scope rejects before overwrite`, async () => {
       const r = await writeExtension(dir, { ...args, code: old.replace('draw(1)', 'draw(9)'), editScope: scope, writeMode: mode })
-      assert.equal(r.ok, false); assert.equal(r.wrote, false); assert.match(r.errors[0].message, /editScope/)
+      assert.equal(r.ok, false); assert.equal(r.wrote, false); assert.equal(r.file, 'extension.js'); assert.match(r.errors[0].message, /editScope/)
       assert.equal(await readFile(target, 'utf8'), old)
     })
   }
@@ -91,11 +91,35 @@ try {
     const r = await writeExtension(dir, { ...args, file: 'helper.js', code: mod.replace('7', '9'), editScope: [] })
     assert.equal(r.ok, false)
   })
+  await test('a file without anchors distinguishes split translations from new blocks', async () => {
+    const file = 'translate.js', path = join(dir, 'extension', '测试包', file)
+    const code = "const translate = { first:'名', other:'另一条', first_info:'说明' };"
+    await writeFile(path, code)
+    const write = id => writeExtension(dir, { ...args, file, blocks: [{ kind: 'translate', id, code: id + ":'新'," }] })
+    assert.match((await write('first')).errors[0].message, /不连续.*edits/)
+    assert.match((await write('new_item')).errors[0].message, /没有可写区块索引/)
+    assert.equal(await readFile(path, 'utf8'), code)
+  })
   await test('invalid UTF-8 refuses lossy round trip', async () => {
     const bad = Buffer.from([0xff, 0x0a]); const file = join(dir, 'extension', '测试包', 'bad.js')
     await writeFile(file, bad)
     const r = await writeExtension(dir, { ...args, file: 'bad.js', code: mod, editScope: [] })
     assert.equal(r.ok, false); assert.deepEqual(await readFile(file), bad)
+  })
+  await test('indexing preserves invalid UTF-8 and still indexes valid sibling modules', async () => {
+    const folder = 'Mixed', base = join(dir, 'extension', folder), file = 'broken.js'
+    const bytes = Buffer.concat([Buffer.from('const skill = { bad: {} }; // '), Buffer.from([0xff])])
+    await mkdir(base)
+    await writeFile(join(base, file), bytes)
+    await writeFile(join(base, 'good.js'), 'const skill = { good: {} };')
+    assert.match((await migrateAnchors(dir, folder, file)).error, /UTF-8/)
+    const indexed = await migrateExtension(dir, folder)
+    assert.equal(indexed.partial, true)
+    assert.deepEqual(indexed.failed.map(f => f.file), [file])
+    assert.equal(indexed.filesSkipped, 0)
+    assert.deepEqual(await readFile(join(base, file)), bytes)
+    assert.match(await readFile(join(base, 'good.js'), 'utf8'), /noname-kit-begin skill:good/)
+    assert.equal((await readdir(join(base, 'backup'))).length, 1)
   })
   await test('empty existing file still requires explicit scope', async () => {
     await writeFile(join(dir, 'extension', '测试包', 'empty.js'), '')

@@ -16,13 +16,15 @@ export function renderExtensionRead(_args, value) {
   if (value.noteHint) parts.push(value.noteHint)
   if (value.notes) parts.push('历史注意点 ' + value.notes.length + ' 条：\n' + value.notes.map((text, i) => `${i + 1}. ${text}`).join('\n'))
   if (value.blocks) {
-    parts.push('区块目录（当前页 ' + value.blocks.blocks.length + ' 项）：')
+    parts.push('区块目录（' + (value.file || '全包') + '，当前页 ' + value.blocks.blocks.length + ' 项）：')
     for (const block of value.blocks.blocks) parts.push(`- ${block.key}（${block.lines} 行${block.virtual ? '，虚拟' : ''}${block.readOnly ? '，只读' : ''}${block.ambiguous ? '，存在歧义' : ''}） @ ${block.file || value.file || 'extension.js'}`)
     parts.push('精确读取请传 block 和对应 file；有分页时继续读取目录，不将当前页当成全部条目。')
   }
   if (Object.hasOwn(value, 'code')) {
     const label = value.block ? `区块 ${value.block.kind}:${value.block.id}` : value.draftId ? '手动成品草稿' : '源码'
-    parts.push(`── ${label} ${value.folder}/${value.block?.file || value.file || 'extension.js'} ──`, value.code)
+    const file = value.block?.file || value.file || 'extension.js'
+    const target = file !== 'extension.js' ? value.folder + '  file=' + JSON.stringify(file) : value.folder + '/' + file
+    parts.push(`── ${label} ${target} ──`, value.code)
   }
   if (value.draftId) parts.push('draftId：' + value.draftId + '（仅当前会话；闲置 15 分钟过期，可按 offset/limit 续读，不落盘）')
   if (value.files?.length) {
@@ -46,7 +48,9 @@ export function renderExtensionWrite(_args, value) {
   if (value.error) parts.push('写入被拒：' + value.error)
   else if (!value.ok) parts.push('校验未通过，未写入。')
   else if (value.wrote) parts.push(`已写入 ${value.path}${value.backup ? '（旧版备份：' + value.backup + '）' : ''}。${cardFeedback ? '尚有卡牌检查反馈，请模型先核实修正；尚未验证游戏运行。' : '已完成静态校验。'}`)
-  else parts.push('手动模式：代码已校验，尚未写入游戏文件。以下是实际生成的代码：')
+  else parts.push('手动模式：代码已校验，尚未写入游戏文件。' + (value.file ? '请按包内路径保存到 ' + value.file + '。' : ''))
+  if (!value.ok && value.file) parts.push('本次目标为 ' + value.file + (!_args.file && value.file === 'extension.js'
+    ? '（未传 file，默认使用入口文件）。修改子模块请在顶层传 file。' : '。'))
   if (value.errors?.length) parts.push('错误：\n' + warnings(value.errors))
   if (value.warnings?.length) parts.push('警告：\n' + warnings(value.warnings))
   if (cardFeedback) {

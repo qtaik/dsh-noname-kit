@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { checkSkillIds } from './skill-ids.js'
+import { normalizeEntryFile } from './entry-file.js'
 
 const MAX_BYTES = 64 * 1024 ** 2
 const MAX_ENTRIES = 8
@@ -54,7 +55,7 @@ export function createGeneratedOutputStore({ now = Date.now } = {}) {
     read({ draftId, folder, file, owner = '', offset = 0, limit = 8000 }) {
       prune()
       const draft = entries.get(draftId)
-      if (!draft || draft.owner !== owner || draft.folder !== folder || (file && file !== draft.file)) throw new Error('手动成品不存在、已过期或不属于当前会话；请重新生成，不能据此判断游戏文件缺失。')
+      if (!draft || draft.owner !== owner || draft.folder !== folder || (file && normalizeEntryFile(file) !== draft.file)) throw new Error('手动成品不存在、已过期或不属于当前会话；请重新生成，不能据此判断游戏文件缺失。')
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > draft.code.length) throw new RangeError('offset 超出手动成品范围。')
       if (offset > 0 && /[\uD800-\uDBFF]/.test(draft.code[offset - 1]) && /[\uDC00-\uDFFF]/.test(draft.code[offset])) throw new RangeError('offset 位于完整 Unicode 字符中间；请使用上一页的 nextOffset。')
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 16000) throw new RangeError('limit 应在 1–16000 字符之间。')

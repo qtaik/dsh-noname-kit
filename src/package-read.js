@@ -173,7 +173,7 @@ export function packageBlocks(state) {
   for (const block of blocks) counts.set(block.key, (counts.get(block.key) || 0) + 1)
   for (const block of blocks) {
     block.ambiguous = !!block.ambiguous || counts.get(block.key) > 1
-    const hit = !block.ambiguous && anchors.get(block.file).find(a => a.key === block.key && block.start >= a.innerStart && block.end < a.innerEnd)
+    const hit = anchors.get(block.file).find(a => a.key === block.key && block.start >= a.innerStart && block.end < a.innerEnd)
     // 跨文件引用在入口里只读。仅当定义文件自身也验证了同一条目的边界，才允许按该文件的区块修改。
     if (hit) {
       block.text = hit.text

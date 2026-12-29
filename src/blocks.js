@@ -171,6 +171,13 @@ export function scanBlocks(code, options = {}) {
   return { anchored: anchored.size > 0, blocks, ...(model.parseError ? { error: model.parseError } : {}) }
 }
 
+// 目录中可读的条目不一定有可写锚点。读写两端使用同一条修改建议。
+export function unindexedHint(block) {
+  if (block.contiguous === false) return '名称和说明在源码中不连续。读取结果是拼接展示，请按 file 读取原文，用 edits 分别定位，勿整段替换。'
+  if (block.ambiguous || block.readOnly) return '该条目没有唯一可用的区块索引。请按 file 核对实际定义，用唯一原文 edits 精确修改。'
+  return '该条目尚无可写索引，可用唯一原文 edits 修改或在工坊为整个扩展包建立区块索引。'
+}
+
 /** Read true entries; invalid legacy marker keys cannot expose nested configuration. */
 export function extractBlock(code, kind, id, options = {}) {
   const key = kind + ':' + id
@@ -348,16 +355,17 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
     if (hit && effective.some(b => b.key !== key && targets.includes(b.key) && b.start < hit.end && b.end > hit.start)) {
       errors.push('不能同时修改重叠的区块，请分别选择模式主体或内部条目。')
     }
-    if (invalid.some(b => b.key === key || entries.some(e => b.start <= e.end && b.end > e.start))) {
-      errors.push('区块「' + key + '」涉及无效旧索引,请先重新建立区块索引')
-    } else if (!hit && entries.length) {
-      errors.push('区块「' + key + '」已存在但没有唯一有效索引,请先重新建立区块索引')
+    if (!hit && entries.length) {
+      errors.push('区块「' + key + '」' + unindexedHint(entries.length > 1 ? { ambiguous: true } : entries[0]))
+    } else if (invalid.some(b => b.key === key || entries.some(e => b.start <= e.end && b.end > e.start))) {
+      errors.push('区块「' + key + '」涉及无效旧索引，请核对文件后在工坊为扩展包建立区块索引。')
+    } else if (!hit && deletes.includes(key)) {
+      errors.push(`要删除的区块「${key}」不存在(现存区块可用 listBlocks 查看)`)
     }
   }
 
-  const presentKeys = new Set(effective.map((b) => b.key))
-  for (const key of deletes) {
-    if (!presentKeys.has(key)) errors.push(`要删除的区块「${key}」不存在(现存区块可用 listBlocks 查看)`)
+  if (options.requireIndex && targets.length && !effective.length && !errors.length) {
+    errors.push('当前文件没有可写区块索引。用 noname_read_extension 只传 folder 和 block 查找已有定义，按返回的 file 写入。未索引时可用唯一原文 edits 修改。')
   }
   const seen = new Set()
   for (const item of blocks) {
@@ -383,7 +391,7 @@ export function assembleBlocks(oldCode, blocks = [], edits = [], deletes = [], o
   }
 
   // 删除后重新扫描，再从后向前替换已有区块。
-  const cur = new Map(scanEffectiveAnchored(code, options).map((b) => [b.key, b]))
+  const cur = new Map((delRegions.length ? scanEffectiveAnchored(code, options) : effective).map((b) => [b.key, b]))
   const replacing = []
   const inserting = []
   for (const item of blocks) {
@@ -552,11 +560,13 @@ export function migrateCode(oldCode, options = {}) {
   /* 按源码位置排序区块，使共享插入偏移处的 begin/end 锚保持原文顺序，避免不同 kind 的相邻区块交叉。 */
   items.sort((a, b) => (a.start - b.start) || (a.end - b.end))
   if (!items.length) {
+    const { parseError } = sourceStructure(base, options)
+    if (parseError) return { error: '源码解析失败，未建立索引。' + parseError }
     // ES Module 入口可能只引用其他文件，索引应建立在实际声明条目的模块里。
     if (/(^|\n)\s*import\s+[\w{*\s"']/.test(base) || /(^|\n)\s*export\s+(default|let|const|var|\{)/.test(base)) {
-      return { error: '该文件未发现可锚定的内容条目;ES Module 多文件结构请指定实际定义条目的模块文件,也可在工坊建立全包索引。' }
+      return { totalEntries: 0, error: '该文件未发现可锚定的内容条目;ES Module 多文件结构请指定实际定义条目的模块文件,也可在工坊建立全包索引。' }
     }
-    return { error: '未能识别出可锚定的区块(武将、卡牌、技能、翻译、机制或模式)——该文件可能是非常规格式,请走全文模式处理。' }
+    return { totalEntries: 0, error: '未能识别出可锚定的区块(武将、卡牌、技能、翻译、机制或模式)——该文件可能是非常规格式,请走全文模式处理。' }
   }
   // 手动迁移可保留冲突定义，只为能唯一定位的条目建索引；默认严格模式不变。
   const totalEntries = items.length
