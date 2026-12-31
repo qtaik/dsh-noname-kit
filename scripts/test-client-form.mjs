@@ -41,13 +41,13 @@ function extractFunction(source, name) {
   }
   throw new Error('括号不配平: ' + name)
 }
-const parts = ['h', 'e', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'FormField', 'textField', 'renderRadioGroup', 'formGroup', 'prepareTaskDispatch', 'characterThumbnail', 'NewTaskForm'].map((n) => extractFunction(src, n)).join('\n')
+const parts = ['h', 'e', 'fieldLabelParts', 'splitAudioPaths', 'phoneLayout', 'PathInput', 'FormField', 'textField', 'renderRadioGroup', 'formGroup', 'prepareTaskDispatch', 'characterThumbnail', 'NewTaskForm'].map((n) => extractFunction(src, n)).join('\n')
 const presentationDependencies = [
   "var appearanceBus = { value: 'classic', focusTarget: null, sub: function () { return function () {} } };",
   'var skillMotion = new Map(); var skillScopeSerial = 0;',
   "function CharacterPicker(props) { return React.createElement('picker', props) }",
-  "var window = { confirm: function () { return false } };",
-  'var document = { getElementById: function () { return null } };',
+  "var window = { confirm: function () { return false }, matchMedia: () => ({ matches: appearanceBus.phone }) };",
+  'var document = { getElementById: function () { return null }, documentElement: { hasAttribute: () => false } };',
   "function useAppearance() { return appearanceBus.value }",
 ].join('\n')
 const makeFactory = new Function('return function (React, fetch, console, localStorage) {\n' + presentationDependencies + '\n' + parts + '\n return { NewTaskForm, prepareTaskDispatch, appearanceBus };\n}')
@@ -1216,6 +1216,31 @@ try {
   ok(fieldByLabel('任务ID').props.value === 'A-80' && idWarning().includes('归档') && submitBtn().props.disabled, '保留输入，删除登记后仍按归档判重')
   ok(summary().includes('共 80 个，其中 0 个进行中') && preview().includes('A-82'), '预览跳过只在归档中的编号')
   ok(requests.filter(r => r.url.endsWith('/tasks')).length === 1, '使用工作台刚刷新的任务列表，不再重复请求')
+
+  appearanceBus.phone = true
+  mount()
+  const selectAudio = files => findAll(n => n.props.type === 'file' && n.props.multiple)[0].props.onChange({ target: { files } })
+  const voices = [new File(['a'], '甲,1.mp3'), new File(['b'], '乙2.mp3')]
+  async function chooseVoices(fail) {
+    const pending = selectAudio(voices)
+    for (const file of voices) {
+      const upload = req(r => r.url.includes('/pick-path?'))
+      assert.equal(upload.opts.body, file)
+      assert.equal(new URL(upload.url, 'http://localhost').searchParams.get('name'), file.name)
+      upload.reply(fail && file === voices[1] ? { error: '读取失败' } : { ok: true, paths: ['/附件/' + file.name] })
+      await tick()
+    }
+    await pending
+    await flush()
+  }
+  await change('阵亡语音文件', '/已有.mp3')
+  await selectAudio([])
+  await selectAudio(Array(11).fill(voices[0]))
+  assert.equal(req(r => r.url.includes('/pick-path')), undefined)
+  await chooseVoices(true)
+  ok(form().dieAudios === '/已有.mp3', '手机取消、超量、第二段失败都保留先前的语音')
+  await chooseVoices(false)
+  ok(form().dieAudios === '"/附件/甲,1.mp3", /附件/乙2.mp3', '手机重选成功后整组填入，保留顺序和带逗号的文件名')
 
   console.log('\n全部通过:' + passed + ' 项')
 } catch (err) {

@@ -572,7 +572,8 @@ export function sourceModel(code, options = {}) {
         if (binding.imported) {
           const imported = binding.imported
           const target = imported.source.startsWith('.') ? posix.normalize(posix.join(posix.dirname(at.file), imported.source)) : imported.source
-          return imported.imported === 'Character' && ['noname', 'noname/library/element/index.js'].includes(target)
+          const engineDir = posix.dirname(options.engineFile || 'noname.js')
+          return imported.imported === 'Character' && ['noname', posix.join(engineDir, 'noname/library/element/index.js')].includes(target)
         }
         return provenance(binding.node, at, new Set(trail).add(key))
       }
@@ -1496,7 +1497,7 @@ export function sourceModel(code, options = {}) {
     }
     for (const { node, scope } of m.calls) {
       const chain = members(node.callee)
-      if (chain?.join('.') === 'game.import' && scope === m.root && hostBinding(m, scope, 'game')) {
+      if (chain?.join('.') === 'game.import' && scope === m.root && hostBinding(m, scope, 'game', options.catalog)) {
         const kind = valueOf(node.arguments[0], m)
         if (['extension', 'character', 'card', 'mode'].includes(kind)) {
           const factory = resolve(node.arguments[1], m)

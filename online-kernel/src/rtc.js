@@ -296,6 +296,11 @@
 	FakeWebSocket.prototype.onUp = function(fn) { this._upHooks.push(fn); };
 	FakeWebSocket.prototype.onDown = function(fn) { this._downHooks.push(fn); };
 	FakeWebSocket.prototype.isOpen = function() { return this._open; };
+	/* 原生客机加载模式后会检查 ws.readyState === WebSocket.OPEN 再确认入座。 */
+	var socketStates = { connecting: 0, open: 1, closing: 2, closed: 3 };
+	Object.defineProperty(FakeWebSocket.prototype, "readyState", {
+		get: function() { return this._closed ? socketStates.closed : socketStates[this.channel.readyState]; }
+	});
 	FakeWebSocket.prototype.replay = function() {
 		var self = this;
 		var buf = this._buffer;

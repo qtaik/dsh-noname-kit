@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { Script } from 'node:vm'
 import { nodes } from './source-functions.mjs'
+import { readNonameVersion } from '../../src/history-notes.js'
+import pkg from '../../package.json' with { type: 'json' }
+import { phoneEngine } from '../../src/detect.js'
 
 const { parse } = createRequire(import.meta.url)('acorn')
 const entry = new URL('../../index.js', import.meta.url)
@@ -28,6 +31,7 @@ const script = new Script('(' + body + ')', { filename: entry.href, lineOffset: 
 export function workshopHandler(context) {
   return script.runInNewContext({
     URL, Buffer, Date, console, readFileSync, createHash, iconResource: undefined, dshHomeDir: undefined,
-    entryMeta: Object.freeze({ url: entry.href }), ...context,
+    pkg, readNonameVersion, onlineGameVersion: undefined,
+    entryMeta: Object.freeze({ url: entry.href }), phoneEngine, ...context,
   })
 }

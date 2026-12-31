@@ -1,6 +1,6 @@
-/** 在本机常见位置探测无名杀本体目录。前两层允许任意目录名，更深层沿 noname、无名及 resources/app/www/src 等壳目录搜索。匹配路径最大深度为 8，其他路径限制为 4；候选目录须包含 extension 与 noname.js、noname 或 game 标记。 */
+/** 在本机常见位置探测无名杀本体目录。前两层允许任意目录名，更深层沿 noname、无名及 resources/app/www/src 等壳目录搜索。 */
 import { readdir } from 'node:fs/promises'
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const NAME_RE = /noname|无名/i
@@ -12,10 +12,45 @@ const SKIP_DIRS = new Set([
 ])
 const MAX_CANDIDATES = 8
 
-/** 目录是否像一个无名杀游戏本体根。 */
-function looksLikeGameRoot(dir) {
-  if (!existsSync(join(dir, 'extension'))) return false
-  return ['noname.js', 'noname', 'game'].some((marker) => existsSync(join(dir, marker)))
+// DSH Go 的兼容引擎直接挂载 /sdcard。Direct 引擎的 Node 使用主机路径，
+// 只翻译用户填写的共享存储前缀，挂载位置由宿主提供。
+export const phoneEngine = Boolean(process.env.DSH_GO_RUNTIME_ROOT)
+export function enginePath(path) {
+  if (!phoneEngine || typeof path !== 'string') return path
+  // 宿主的目录浏览器可能返回“手机存储”快捷方式。只识别该固定链接，其他链接仍由原写入边界处理。
+  const shortcut = process.env.HOME && join(process.env.HOME, '手机存储')
+  if (shortcut && path.startsWith(shortcut + '/')) {
+    try { if (readlinkSync(shortcut) === '/sdcard') path = '/sdcard' + path.slice(shortcut.length) }
+    catch { return path }
+  }
+  if (path !== '/sdcard' && !path.startsWith('/sdcard/')) return path
+  return globalThis[Symbol.for('dsh.go.direct')]?.toHost(path) ?? path
+}
+
+// 官方 APK 会优先读取共享目录中的同名文件。将参考源码解压到「本体」，
+// 让游戏继续使用 APK 内的引擎，扩展仍写入共享目录下的 extension/。
+export function builtinRoot(dir) {
+  if (phoneEngine && dir) {
+    const source = join(dir, '本体')
+    try {
+      if (lstatSync(source, { throwIfNoEntry: false })?.isDirectory() &&
+          !existsSync(join(dir, 'noname.js')) && statSync(join(source, 'noname.js'), { throwIfNoEntry: false })?.isFile()) return source
+    } catch { /* 扫描时跳过无权读取的目录 */ }
+  }
+  return dir
+}
+
+// 扫描和设置使用同一规则。仅恢复已知目录时允许批次切换中暂缺 extension/。
+export function isGameDir(dir, pending) {
+  if (!dir) return false
+  try {
+    const stat = name => statSync(join(dir, name), { throwIfNoEntry: false })
+    const extension = stat('extension')
+    if (extension && !extension.isDirectory()) return false
+    if (builtinRoot(dir) !== dir) return true
+    if (!extension && !pending?.(dir)) return false
+    return stat('noname.js')?.isFile() || ['noname', 'game'].some(name => stat(name)?.isDirectory())
+  } catch { return false }
 }
 
 async function scan(dir, depth, matched, out) {
@@ -30,7 +65,7 @@ async function scan(dir, depth, matched, out) {
     if (SKIP_DIRS.has(name) && !SHELL_DIRS.has(name.toLowerCase()) && !NAME_RE.test(name)) continue
     const full = join(dir, name)
     const nameMatched = matched || NAME_RE.test(name)
-    if (looksLikeGameRoot(full)) {
+    if (isGameDir(full)) {
       out.push(full)
       if (out.length >= MAX_CANDIDATES) return
       continue // 游戏根本身不再往下扫
@@ -68,7 +103,10 @@ export function listExtensionFolders(nonameDir, limit = 100) {
  */
 export async function detectCandidates(rootsOverride) {
   const roots = [...(rootsOverride || [])]
-  if (!rootsOverride) {
+  if (!rootsOverride && phoneEngine) {
+    roots.push(enginePath('/sdcard'))
+    if (process.env.HOME) roots.push(process.env.HOME)
+  } else if (!rootsOverride) {
     if (process.platform === 'win32') {
       for (const letter of ['C', 'D', 'E', 'F', 'G']) roots.push(`${letter}:\\`)
     } else {

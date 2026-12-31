@@ -11,6 +11,21 @@ const types = {
   directory: ['游戏目录'],
 }
 
+function accepts(kind, name) {
+  return Object.hasOwn(types, kind) && types[kind].slice(1).includes(extname(name).slice(1).toLowerCase())
+}
+
+// Android 系统选择器只给网页临时读权限。让 DSH 原样保存附件，任务仍使用本机文件路径。
+export async function storePickedFile(attachments, kind, name, data) {
+  if (!name || !accepts(kind, name)) return { ok: false, error: '文件格式不匹配，请重新选择。' }
+  if (attachments?.saveFileStream && attachments.fileHostPath) {
+    const file = await attachments.saveFileStream({ name, data })
+    const path = attachments.fileHostPath(file)
+    if (path) return { ok: true, paths: [path] }
+  }
+  return { ok: false, error: '当前引擎无法保存附件，请手动填写完整路径。' }
+}
+
 // 对话框只接收预定义的筛选条件，不把输入框内容或用户路径拼入命令。
 const dialogScript = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -74,7 +89,7 @@ export function createPathPicker({ directoryPicker, openDialog = windowsDialog }
         if (!isAbsolute(path) || /[\r\n\0]/.test(path)) return { ok: false, error: '未取得完整路径，请重新选择。' }
         if (kind !== 'directory') {
           if (path.length > 500) return { ok: false, error: '素材路径超过 500 个字符，请选择较短的路径。' }
-          if (!types[kind].slice(1).includes(extname(path).slice(1).toLowerCase())) return { ok: false, error: '文件格式不匹配，请重新选择。' }
+          if (!accepts(kind, path)) return { ok: false, error: '文件格式不匹配，请重新选择。' }
         }
       }
       return { ok: true, paths }

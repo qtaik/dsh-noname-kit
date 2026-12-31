@@ -1,9 +1,11 @@
 /** Copy user-selected video bytes to one extension's video/ directory. */
-import { copyFile, link, lstat, mkdir, rename, unlink } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, rename, unlink } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { safeFolderPath, assertNoLinkPath } from './write.js'
+import { enginePath } from './detect.js'
+import { publishNewMedia } from './media-file.js'
 import { withBatchWrite } from './batch.js'
 
 const VIDEO_NAME = /^[\w\u4e00-\u9fff-]+\.(mp4|webm|m4v|mov|ogv)$/i
@@ -47,7 +49,7 @@ function videoTarget(target) {
 }
 
 async function copyOne(root, item, overwrite, backups, warnings) {
-  const source = item?.source
+  const source = enginePath(item?.source)
   const name = videoTarget(item?.target)
   if (typeof source !== 'string' || !isAbsolute(source)) throw new Error('视频源必须是本地文件的绝对路径')
   if (extname(source).toLowerCase() !== extname(name).toLowerCase()) throw new Error('源视频与目标的扩展名必须一致；复制工具不转码，也不通过改后缀转换格式。')
@@ -88,7 +90,7 @@ async function copyOne(root, item, overwrite, backups, warnings) {
       } else {
         // Exclusive publication cannot replace a file created by another writer.
         assertNoLinkPath(temp); assertNoLinkPath(target)
-        await link(temp, target)
+        await publishNewMedia(temp, target)
       }
       return 'video/' + name
     } finally {

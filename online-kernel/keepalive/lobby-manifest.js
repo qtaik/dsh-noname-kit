@@ -117,7 +117,7 @@ export class LobbyManifest {
       afterSequence: owner.snapshot().lastAcceptedControlSeq };
     // A simultaneous incoming check must not hide the pending local request's result.
     if (direction !== 'incoming' || !this.pending.has(peer)) this.latest.set(peer, row);
-    row.timer = this.setTimer(() => this._finish(row, 'unverified', '对方体检未应答，本次尚未核验。'), this.timeoutMs);
+    row.timer = this.setTimer(() => this._finish(row, 'unverified', '本机体检超时，本次尚未核验。'), this.timeoutMs);
     this._emit(row, 'manifest_check', { status: 'pending', reason: '本次尚未核验，正在体检。' }); return row;
   }
   async _inventory(rows) {
@@ -218,6 +218,9 @@ export class LobbyManifest {
       const inventory = await this._inventory(rows);
       for (const row of rows) if (this._active(row)) {
         row.inventory = clone(inventory);
+        // The peer can start its scan only after receiving our inventory.
+        this.clearTimer(row.timer);
+        row.timer = this.setTimer(() => this._finish(row, 'unverified', '对方体检未应答，本次尚未核验。'), this.timeoutMs);
         try { this.sessions.sendControl(row.peer, REQUEST, this._data(row, inventory)); }
         catch { this._finish(row, 'unverified', '体检请求未能发送，本次尚未核验。'); }
       }

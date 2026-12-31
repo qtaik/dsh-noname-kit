@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
+import {PEER_LEFT} from '../online-kernel/keepalive/seat-recovery.js';
 import {fixture,until,drain,deferred,enter,enrollment,CarrierRuntime,runCases} from './fixtures/keepalive-lifecycle.mjs';
 import {createEngineOperationPort} from '../online-kernel/keepalive/engine-operation-port.js';
 globalThis.require=createRequire(import.meta.url);
@@ -258,6 +259,13 @@ async function rejoinSameGuest(f,method){
  }
  await until(()=>g.sessions.snapshot().length===1&&g.coordinator.guestPeer===g.sessions.snapshot()[0].peerId&&g.coordinator.remoteLobby?.selfPeerId,'same actual carrier accepts a fresh Guest owner');await drain();
 }
+cases.push(['an explicit pre-game departure for a restart is not a P2P failure',async()=>{
+ const f=await connected('single');try{
+  const h=f.host.runtime,peer=h.sessions.snapshot()[0].peerId;
+  h.sessions.getOwner(peer).stopTransport(PEER_LEFT);
+  await drain();assert.equal(h.sessions.snapshot().length,0);assert.ok(!h.lastLinkFault);
+ }finally{await f.close();}
+}]);
 cases.push(['unentered Guest cancel retires its actual owner and all lobby association without dissolving the Host public room',async()=>{
  const f=await connected('single');try{const h=f.host.runtime,g=f.guest.runtime,stayer=await f.join('Stayer'),lobby=h.lobby.lobby,publication=h.lobby.publication,code=h.lobby.snapshot().roomCode,peer=g.coordinator.guestPeer,old=g.sessions.getOwner(peer),actual=old.actualIdentity(),stayerOwner=stayer.runtime.sessions.getOwner(stayer.runtime.coordinator.guestPeer),stayerIdentity=stayerOwner.actualIdentity();assert.ok(g.coordinator.requestTimer!==null);
   await g.cancelAll();await drain();g.update();const phase=f.guest.bridge.phases.at(-1);

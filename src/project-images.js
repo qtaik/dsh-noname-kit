@@ -4,6 +4,7 @@ import { readBoundedBytes, inspectReadFile } from './package-read.js'
 import { localImagePath } from './card-checks.js'
 import { isEntryId } from './entry-id.js'
 import { assertNoLinkPath } from './write.js'
+import { builtinRoot } from './detect.js'
 
 export const IMAGE = /\.(?:jpe?g|png|gif|webp)$/i
 export const mediaKey = s => process.platform === 'win32' ? s.toLowerCase() : s
@@ -41,7 +42,7 @@ export async function readImage(dir, root, file, home) {
   } else if (typeof file === 'string' && file.startsWith('ref:')) {
     const path = file.slice(file.indexOf(':', 4) + 1)
     if (!validFile(path) || !IMAGE.test(path) || file !== previewId(root, path)) throw new Error('无效的图片引用，请刷新项目。')
-    base = dir
+    base = path.startsWith('extension/') ? dir : builtinRoot(dir)
     file = path
   } else if (!imageFile(file)) throw new Error('无效的立绘路径。')
   const bytes = await readBoundedBytes(base,join(base,file),maxImage)
@@ -120,13 +121,15 @@ function reference(owner, folder, alias) {
 
 // 每次扫描只探测明确引用的文件，不遍历游戏素材库或其他扩展。
 export function externalPreviews(dir, root, folder, snapshot, found, home) {
+  const builtin = builtinRoot(dir)
   const checked = new Map()
   const cached = new Set()
   async function probe(path) {
     if (!validFile(path) || !IMAGE.test(path) || path.split('/').some(p=>/^(backup|node_modules)$/i.test(p))) return 'blocked'
     if (checked.has(path)) return checked.get(path)
     if (checked.size >= 4096) return 'blocked'
-    const result = inspectReadFile(dir,join(dir,path)).then(
+    const base = path.startsWith('extension/') ? dir : builtin
+    const result = inspectReadFile(base,join(base,path)).then(
       info=>info.size > 0 && info.size <= maxImage ? 'ready' : 'blocked',
       error=>error.code === 'ENOENT' ? 'missing' : 'blocked'
     )

@@ -4,14 +4,15 @@ const PATH = '/noname-kit-api/online/bridge'
 const MAX_BODY = 1_048_576
 const host = '127.0.0.1'
 
-// 游戏窗口没有 DSH 的桌面会话。只在本机接收这一条带内核凭据的心跳，不转发工坊请求。
+// 游戏窗口没有 DSH 的桌面会话。只在本机接收带内核凭据的心跳和启动状态，不转发工坊请求。
 async function receive(req, res, bridge) {
   const reply = (status, body) => {
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
     res.end(body && JSON.stringify(body))
   }
   if (req.socket.remoteAddress !== host || req.headers.host !== host + ':' + req.socket.localPort) return reply(403)
-  if (req.url !== PATH) return reply(404)
+  const startup = req.url === PATH + '/startup'
+  if (req.url !== PATH && !startup) return reply(404)
   const origin = req.headers.origin
   if (origin !== undefined) {
     let url
@@ -39,6 +40,10 @@ async function receive(req, res, bridge) {
   let body
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return reply(400) }
   if (typeof body?.token !== 'string' || !body.token || body.token !== bridge.token) return reply(403)
+  if (startup) {
+    bridge.observeStartup(body.startup)
+    return reply(204)
+  }
   if (body.events != null && !Array.isArray(body.events)) return reply(400)
   return reply(200, bridge.poll(body))
 }

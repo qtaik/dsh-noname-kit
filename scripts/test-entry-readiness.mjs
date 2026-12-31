@@ -66,12 +66,52 @@ await test('Ordinary bridge waits for kernel boot, extensions, onload, document 
     f => { f.nnk.env._status.extensionLoading = []; return () => { delete f.nnk.env._status.extensionLoading; }; },
     f => { f.nnk.env.lib.onload = []; return () => { delete f.nnk.env.lib.onload; }; },
     f => { f.document.readyState = 'loading'; return () => { f.document.readyState = 'complete'; }; },
-    f => { f.storage.delete('isJITReloaded'); return () => { f.storage.set('isJITReloaded', 'true'); }; },
     f => { f.storage.delete('canUseTs'); return () => { f.storage.set('canUseTs', 'false'); }; }
   ];
   for (const block of blocks) await fixture('ordinary', async f => {
     const unblock = block(f); await f.tick(); assert.equal(f.calls.bridge, 0); assert.equal(f.intervals.size, 1);
     unblock(); await f.tick(); assert.equal(f.calls.bridge, 1); assert.equal(f.intervals.size, 0);
+  });
+});
+await test('A waiting ordinary document reports its blocked step without starting the bridge or requiring a legacy JIT flag', async () => {
+  const original = Date.now;
+  let now = original();
+  Date.now = () => now;
+  try {
+    await fixture('ordinary', async f => {
+      f.nnk.env.lib.version = '1.11.7';
+      f.storage.clear();
+      const probes = [];
+      f.nnk.modules.bridge.reportStartup = data => probes.push(data);
+      await f.tick();
+      assert.equal(probes.length, 0);
+      now += 6000;
+      await f.tick(); await f.tick();
+      assert.equal(probes.length, 1);
+      assert.equal(probes[0].gameVersion, '1.11.7');
+      assert.equal(probes[0].documentState, 'complete');
+      assert.equal(probes[0].canUseTs, null);
+      assert.equal(f.calls.bridge, 0);
+      f.storage.set('canUseTs', 'true');
+      await f.tick();
+      assert.equal(f.calls.bridge, 1);
+      assert.equal(f.nnk.keepaliveEntry.startup.canUseTs, true);
+      assert.equal(f.nnk.keepaliveEntry.startup.jitReloaded, null);
+      assert.equal(f.intervals.size, 0);
+    });
+  } finally { Date.now = original; }
+});
+
+await test('1.11.7 starts once after the TS probe without the legacy reload flag', async () => {
+  for (const role of ['ordinary', 'engine']) await fixture(role, async f => {
+    f.nnk.env.ui.window = {isConnected: true};
+    f.storage.clear();
+    await f.tick();
+    assert.equal(f.calls.bridge + f.calls.endpoint, 0);
+    f.storage.set('canUseTs', 'true');
+    await f.tick(); await f.tick();
+    assert.equal(f.calls.bridge, role === 'ordinary' ? 1 : 0);
+    assert.equal(f.calls.endpoint, role === 'engine' ? 1 : 0);
   });
 });
 await test('Pagehide and a retired lease cannot start an ordinary bridge or engine endpoint', async () => {
@@ -80,14 +120,14 @@ await test('Pagehide and a retired lease cannot start an ordinary bridge or engi
     assert.equal(f.calls.bridge, 0); assert.equal(f.calls.endpoint, 0); assert.equal(f.intervals.size, 0);
   });
 });
-await test('Engine keeps waiting for an actual connected arena and both JIT markers', async () => {
-  for (const missing of ['arena', 'connected', 'isJITReloaded', 'canUseTs']) await fixture('engine', async f => {
+await test('Engine waits for a connected arena and the TS probe', async () => {
+  for (const missing of ['arena', 'connected', 'canUseTs']) await fixture('engine', async f => {
     f.nnk.env.ui.window = {isConnected: true};
     if (missing === 'arena') delete f.nnk.env.ui.window;
     else if (missing === 'connected') f.nnk.env.ui.window.isConnected = false;
     else f.storage.delete(missing);
     await f.tick(); assert.equal(f.calls.endpoint, 0); assert.equal(f.calls.bridge, 0); assert.equal(f.intervals.size, 1);
-    f.nnk.env.ui.window = {isConnected: true}; f.storage.set('isJITReloaded', 'true'); f.storage.set('canUseTs', 'true');
+    f.nnk.env.ui.window = {isConnected: true}; f.storage.set('canUseTs', 'true');
     await f.tick(); assert.equal(f.calls.endpoint, 1); assert.equal(f.calls.bridge, 0); assert.equal(f.intervals.size, 0);
     assert.equal(f.calls.options.info.role, 'host'); assert.equal(f.calls.options.info.engineRoot, 'fixture-root');
   });

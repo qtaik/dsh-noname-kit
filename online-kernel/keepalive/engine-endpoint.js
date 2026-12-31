@@ -80,7 +80,10 @@ export function createEngineEndpoint(nnk,{native,info,port,isCurrent,documentTok
     settlement:settlement.snapshot(),wire:wire.slice(),resourceSnapshot:resources(),...environmentProof};}
   function reportStatus(type='current-status',extra={}){
     if(!current())return;
-    const value={type,...snapshot(),...extra};post({type:'status',value});
+    const value={type,...snapshot(),...extra};
+    // Keep raw history for explicit snapshots. Routine updates carry the applied sequence and handshake proof.
+    delete value.wire;
+    post({type:'status',value});
     if(native?.report&&nativeReportPending===0){
       nativeReportPending++;
       nativeReportPromise=Promise.resolve().then(()=>{guard();return native.report(scope,value);}).catch(error=>{
@@ -332,7 +335,7 @@ export function createEngineEndpoint(nnk,{native,info,port,isCurrent,documentTok
       return result;
     }
     facade.onopen=function(...args){callOfficial('onopen',args);};
-    facade.onmessage=function(...args){callOfficial('onmessage',args);if(peerCurrent(peer))reportStatus('guest-native-handler-returned');};
+    facade.onmessage=function(...args){callOfficial('onmessage',args);};
     facade.onerror=function(...args){callOfficial('onerror',args);};
     facade.onclose=function(...args){callOfficial('onclose',args);};
     settlement.install();shim.onopen();facade.replay();flush(peer);reportStatus('guest-facade-attached');return {peerId:peer.peerId,prepared:true};

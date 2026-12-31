@@ -58,7 +58,12 @@ foreach ($entry in $request.entries) {
             $ancestor = [IO.Path]::GetDirectoryName($ancestor)
             if (-not $ancestor) { throw 'Path escape' }
         }
-        [NNKBatchAclPreflight]::Check($file, [string]$entry.ino, [bool]$entry.isDirectory)
+        try {
+            [NNKBatchAclPreflight]::Check($file, [string]$entry.ino, [bool]$entry.isDirectory)
+        } catch {
+            if ($_.Exception.GetBaseException().NativeErrorCode -eq 5) { exit 5 } # ERROR_ACCESS_DENIED
+            throw
+        }
         continue
     }
     $acl = if ($entry.isDirectory) { [IO.Directory]::GetAccessControl($file,$section) } else { [IO.File]::GetAccessControl($file,$section) }

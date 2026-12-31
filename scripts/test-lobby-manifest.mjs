@@ -87,6 +87,13 @@ await test('capability snapshots contain only current actual owner bindings and 
     f.records.get('peer-1').owner={role:'host',ready:true,stopped:false};assert.equal(f.module.capabilitySnapshot().length,1);f.module.forgetPeer(f.peer);assert.deepEqual(f.module.capabilitySnapshot(),[]);
   }finally{f.module.dispose();assert.deepEqual(f.module.capabilitySnapshot(),[]);}
 });
+await test('local and peer scans each have their own bounded wait',async()=>{
+  const scan=deferred(),f=fixture({collect:()=>scan.promise});
+  try{
+    const work=f.module.recheck();await drain();f.tick(8000);scan.resolve(inventory());await work;
+    f.tick(8000);await f.deliver(f.response());assert.equal(f.events.at(-1).data.status,'verified');assert.equal(f.timers.size,0);
+  }finally{f.module.dispose();}
+});
 await test('timeout suppresses a late successful reply and permits a new bounded request',async()=>{
   const f=fixture();try{await f.module.recheck();const old=f.response();f.tick(15000);assert.equal(f.events.at(-1).data.status,'unverified');assert.notEqual(f.module.validate(f.owner,old),true);await f.module.recheck();assert.notEqual(f.module.validate(f.owner,old),true);assert.equal(f.module.readiness().pending,1);}finally{f.module.dispose();}
 });

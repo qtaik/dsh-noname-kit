@@ -158,6 +158,18 @@ await test('actual Guest cancellation disposes the check and cannot resume from 
     assert.equal(k.events.length,count);assert.equal(k.port.closed,1);assert.equal(k.core.snapshot().facadeAttached,false);
     assert.equal(ack.moduleResources.manifest.live,0);assert.equal(ack.moduleResources.manifest.pendingTimers,0);assert.equal(k.stats().reloads,0);
 });
+await test('a guest game frame reports its applied sequence once without resending wire history',async()=>{
+    const k=endpointManifestFixture();try{
+        await k.prepare();await k.game(JSON.stringify(['init','current-online-id']),1);
+        const start=k.port.messages.length;
+        await k.game(JSON.stringify(['exec','fixture']),2);
+        const updates=k.port.messages.slice(start).filter(m=>m.type==='status').map(m=>m.value);
+        assert.equal(updates.length,1);
+        assert.equal(updates[0].peerProofs[0].appliedSeq,2);
+        assert.ok(!Object.hasOwn(updates[0],'wire'));
+        assert.equal(k.core.snapshot().wire.at(-1).seq,2);
+    }finally{await k.cancel();}
+});
 await test('current endpoint native preparation and init remain informational while health is pending',async()=>{
     const k=endpointManifestFixture();try{
         const socket=await k.prepare();assert.equal(k.nnk.modules.manifest.beforeEnter(socket),false);assert.equal(k.stats().nativeOpens,1);

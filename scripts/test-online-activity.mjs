@@ -161,6 +161,111 @@ await test('重复的成员快照不会挤掉入房记录，退出后不沿用�
   assert.ok(!bridge.snapshot().events.some(e => e.type === 'room_members'));
 });
 
+await test('同一批连续完成回执只显示最新一条，保留其他玩家、批次、阶段和原因', async () => {
+  const data = { role:'host', scope:{carrierSessionId:'room',partyEpoch:1}, session:'a', peerSession:'b',
+    proposal:'p', peerId:'guest-a', peerLabel:'客机 2', digest:'d'.repeat(64), status:'committed',
+    reason:'客机已自动启用本批扩展，请完全退出并重启无名杀后重新体检。', acknowledged:101, total:101 };
+  const receipt = extra => event('batch_files', {...data, ...extra});
+  const events = [receipt({status:'sending',reason:'',acknowledged:50}), receipt({status:'sending',reason:''}),
+    receipt({status:'activation_pending',reason:'整批文件已提交，正在保存客机扩展启用设置。'}), ...Array.from({length:5}, () => receipt()),
+    receipt({peerId:'guest-b',peerLabel:'客机 3'}), receipt({proposal:'other'}), receipt({reason:'另一个原因'})];
+  const before = JSON.stringify(events);
+  const { rows, visible } = await feed(events);
+  assert.equal(rows.length, 6);
+  assert.equal((visible.match(/已提交/g) || []).length, 1);
+  assert.match(visible, /另一个原因.*客机 3.*客机 2.*等待整批校验/);
+  assert.equal((visible.match(/100%/g) || []).length, 1);
+  assert.equal(JSON.stringify(events), before);
+});
+
+await test('只看异常可找回较早的结算超时，区分退房前记录和本次失败', async () => {
+  const ui = await mount(status({lastLinkFault:{kind:'engine',at:Date.now()}}, 'host', true, [
+    error('乙（客机 2）本局已中断：settlement-state超时'), event('cancelled',{scope:'session'}),
+    ...Array.from({length:22}, () => event('info',{message:'常规消息'})),
+    event('ext_error',{message:'隔离名单已清空'}), event('room_closed',{reason:'对方已离开联机房间'}),
+    event('batch_files',{status:'failed',reason:'写入失败'}), event('cancelled',{scope:'public lobby'}),
+  ]));
+  const log = () => ui.all().find(n => n.props.className === 'nnk-log');
+  assert.equal(log().children.length, 20);
+  assert.doesNotMatch(ui.text(), /游戏载入或入座/);
+  await ui.click('只看异常');
+  assert.equal(log().children.length, 2);
+  assert.match(text(log()), /写入失败.*历史.*客机 2.*结算.*超时/);
+  assert.doesNotMatch(text(log()), /常规消息|入座|settlement-state/);
+  assert.match(text(log(), true), /settlement-state超时/);
+  await ui.click('查看全部');
+  assert.match(text(log()), /常规消息/);
+});
+
+await test('离线报告区分目录和最近心跳版本，导出时间顺序和异常类型，不含原文、身份及路径', async () => {
+  const secret = 'PRIVATE-INPUT';
+  const fixture = status({}, 'guest', false, [
+    event('batch_files',{peerOrdinal:2,peerLabel:secret,proposal:secret,peerId:secret,status:'failed',reason:'客机当前账户无权设置扩展目录或文件的权限 ' + secret}),
+    event('cancelled',{scope:'session'}), event('error',{message:'settlement-proof超时 ' + secret}),
+    event(secret,{message:'未知消息 ' + secret,status:secret}),
+  ]);
+  Object.assign(fixture,{pluginVersion:'2.5.3',gameVersion:'1.11.7',kernelVersion:'0.3.101'});
+  Object.assign(fixture.bridge,{kernelVersion:secret,bootStage:secret});
+  const ui = await mount(fixture);
+  await ui.click('只看异常');
+  await ui.click('导出诊断报告');
+  const raw = ui.all().find(n => n.tag === 'textarea' && n.props.readOnly && n.props.value.includes('online-diagnostics')).props.value;
+  assert.ok(!raw.includes(secret));
+  const report = JSON.parse(raw);
+  assert.equal(report.versions.gameDirectory, '1.11.7');
+  assert.equal(report.versions.plugin, '2.5.3');
+  assert.equal(report.versions.bundledKernel, '0.3.101');
+  assert.equal(report.versions.lastHeartbeatKernel, null);
+  assert.deepEqual(report.activity.map(e => e.type), ['batch_files','cancelled','error']);
+  assert.equal(report.activity[0].peerOrdinal, 2);
+  assert.equal(report.activity[0].reason, 'file-permission');
+  assert.equal(report.activity[0].previousSession, true);
+  assert.equal(report.activity[2].reason, 'settlement-timeout');
+  assert.equal(ui.commands.length, 0);
+});
+
+await test('导出直接说明游戏启动进度，区分尚未收到诊断、等待 TS 检查和历史异常', async () => {
+  const s = status({}, '', false, [error('settlement-state超时'), event('cancelled', {scope:'session'})]);
+  Object.assign(s, {bridgePort:40001, gameVersion:'1.11.7', kernelVersion:'0.3.101'});
+  Object.assign(s.kernel, {boundApi:'http://127.0.0.1:40001',tokenMatches:true,bridgeConfig:'ok'});
+  const ui = await mount(s);
+  async function exported() {
+    await ui.click('导出诊断报告');
+    const json = ui.all().find(n => n.tag === 'textarea' && n.props.readOnly && n.props.value.includes('online-diagnostics')).props.value;
+    assert.doesNotMatch(json, /PRIVATE-INPUT|127\.0\.0\.1|40001/);
+    return JSON.parse(json);
+  }
+  const absent = await exported();
+  assert.match(absent.summary.join(' '), /已绑定.*未收到.*心跳/);
+  assert.doesNotMatch(absent.summary.join(' '), /定时器未启动|重新绑定/);
+  const startup = {gameVersion:'1.11.7', kernelVersion:'0.3.101', role:'ordinary', stage:'ready', documentState:'complete',
+    onloadPending:false, extensionLoading:false, canUseTs:null, jitReloaded:null, timer:false, extra:'PRIVATE-INPUT'};
+  await ui.update({...s,bridge:{...s.bridge,startup,cfg:{virtualIps:['192.0.2.1']}}});
+  assert.doesNotMatch(ui.text(), /请启动工坊设置中对应的无名杀|直连地址已就绪|192\.0\.2\.1/);
+  assert.match(ui.text(), /等待.*TypeScript/);
+  const blocked = await exported();
+  assert.match(blocked.summary.join(' '), /等待.*TypeScript/);
+  assert.match(blocked.summary.join(' '), /历史.*结算确认超时/);
+  assert.equal(blocked.startup.timer, false);
+  assert.equal(blocked.startup.jitReloaded, null);
+  await ui.click('复制摘要');
+  assert.equal(ui.copied.at(-1), blocked.summary.join('\n'));
+  await ui.update({...s,bridge:{...s.bridge,health:'delayed',startup}});
+  assert.match((await exported()).summary[0], /等待.*TypeScript/);
+  await ui.update({...s,bridge:{...s.bridge,online:true,health:'healthy',startup:{...startup,timer:true,canUseTs:true},state:{round:{phase:'settled'}}}});
+  const ready = await exported();
+  assert.match(ready.summary.join(' '), /结算.*历史.*结算确认超时/);
+  assert.doesNotMatch(ready.summary.join(' '), /等待.*TypeScript|重新绑定|未启动|JIT/);
+  assert.equal(ready.startup.canUseTs, true);
+  assert.equal(ui.commands.length,0);
+  await ui.update({...s,bridge:{...s.bridge,startup:{...startup,extensionLoading:true,canUseTs:false}}});
+  const extensions = await exported();
+  assert.match(extensions.summary[0], /等待.*扩展加载/);
+  assert.doesNotMatch(extensions.summary[0], /TypeScript/);
+  await ui.update({...s,bridge:{...s.bridge,online:true,health:'healthy',state:{lastLinkFault:{kind:'signal',at:Date.now()}}}});
+  assert.match((await exported()).summary.join(' '), /房号信令/);
+});
+
 await test('动态与体检卡使用相同房间和请求，空清单不声称一致', async () => {
   const scope = {carrierSessionId:'carrier', partyEpoch:7};
   const base = {scope, peerId:'guest-b', role:'host', request:1};

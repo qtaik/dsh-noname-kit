@@ -305,7 +305,7 @@ await test('real loopback binding reports its separate listener, delivers a comm
     assert.deepEqual(fs.readFileSync(k.config), saved)
   } finally { heartbeat.close(); await new Promise(resolve => server.close(resolve)) }
 })
-await test('only the game heartbeat is reachable on the extra port and preflight does not count as a heartbeat', async () => {
+await test('the local listener accepts authenticated startup reports without treating them as heartbeats or delivering commands', async () => {
   const bridge = createBridgeSession({ token: currentToken }), listener = createHeartbeatListener(bridge)
   bridge.pushCommand('manifest_recheck', {})
   try {
@@ -349,6 +349,14 @@ await test('only the game heartbeat is reachable on the extra port and preflight
       req.end(body)
     })
     assert.equal(spoofed, 403)
+    const probe = { ...JSON.parse(body), startup: { gameVersion:'1.11.7', stage:'ready', canUseTs:null, secret:'do not expose' } }
+    const startup = (data, requestHeaders = headers) => fetch(url + '/startup', {method:'POST', headers:requestHeaders, body:JSON.stringify(data)})
+    assert.equal((await startup({...probe, token:'wrong'})).status, 403)
+    assert.equal((await startup(probe, {...headers,origin:'https://outside.invalid'})).status, 403)
+    assert.equal((await startup(probe)).status, 204)
+    assert.equal(bridge.snapshot().startup.gameVersion, '1.11.7')
+    assert.equal(bridge.snapshot().startup.timer, false)
+    assert.equal(bridge.snapshot().startup.secret, undefined)
     assert.equal(bridge.snapshot().online, false)
     assert.equal(bridge.snapshot().pending, 1)
     const native = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body })
@@ -356,6 +364,7 @@ await test('only the game heartbeat is reachable on the extra port and preflight
     assert.equal(native.headers.get('access-control-allow-origin'), null)
     assert.equal((await native.json()).commands.length, 1)
     assert.equal(bridge.snapshot().online, true)
+    assert.ok(!bridge.snapshot().startup)
   } finally { listener.close() }
 })
 await test('concurrent initialization, occupied ports, reuse after restart and disposal', async () => {

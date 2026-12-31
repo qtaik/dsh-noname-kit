@@ -6,6 +6,16 @@ import {EventEmitter} from 'node:events';
 import {webcrypto} from 'node:crypto';
 import {fixture,deferred,drain,until,runCases,source,enter,createEngineOperationPort} from './fixtures/keepalive-lifecycle.mjs';
 const cases=[];const test=(name,fn)=>cases.push([name,fn]);
+test('guest exposes WebSocket state while the native game loads its mode',async()=>{
+ const nnk={modules:{}},channel={readyState:'connecting',close(){}};
+ runInNewContext(source('rtc'),{window:{__nnk__:nnk}});
+ const ws=new nnk.modules.rtc.FakeWebSocket(channel);
+ assert.equal(ws.readyState,WebSocket.CONNECTING);
+ channel.readyState='open';channel.onopen();
+ assert.equal(ws.readyState,WebSocket.OPEN);
+ channel.readyState='closing';assert.equal(ws.readyState,WebSocket.CLOSING);
+ channel.onclose();assert.equal(ws.readyState,WebSocket.CLOSED);
+});
 for(const outcome of ['resolve','reject'])test('old cancelled offer '+outcome+' cannot affect a new user initial attempt',async()=>{
  const f=fixture(),old=deferred(),a=new AbortController(),b=new AbortController();let first,next;
  try{f.plans.push({offerGate:old});const g=f.connector();first=g.joinRoom({code:'ABC234',signal:a.signal}).catch(e=>e);await until(()=>f.pcs[0]?.offers===1);a.abort();next=g.joinRoom({code:'BCD234',signal:b.signal}).catch(e=>e);await until(()=>f.pcs.length===2);

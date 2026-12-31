@@ -9,6 +9,20 @@ bridge.poll({state:{batchProposals:[binding]}});
 const handler=workshopHandler({bridge,bridgeToken:bridge.token,active:true,nonameDir:testPaths.testPath("temp/no-peer-transaction"),revokeBatch,batchStatus,kernelStatus:()=>({}),bundledKernelVersion:()=>'',kernelRuntimeStatus:()=>({}),readSettingsFile:()=>({})});
 async function request(url,peer,origin,command){let status,value;await handler({url,method:command?'POST':'GET',headers:{host:'127.0.0.1:34567','content-type':'application/json',...(origin===undefined?{}:{origin})},socket:{remoteAddress:peer},async *[Symbol.asyncIterator](){yield Buffer.from(JSON.stringify(command))}},{writeHead:s=>status=s,end:s=>value=JSON.parse(s)});return {status,value}}
 let passed=0;async function test(label,fn){await fn();passed++;console.log('  ✓ '+label)}
+await test('offline diagnostics include plugin and game directory versions without re-reading on each poll', async () => {
+  let reads = 0;
+  const offline = workshopHandler({bridge,active:true,nonameDir:'game',kernelStatus:()=>({state:'missing'}),
+    bundledKernelVersion:()=>'0.3.101',kernelRuntimeStatus:()=>'',readSettingsFile:()=>({}),batchStatus:()=>({}),
+    readNonameVersion:async dir=>{assert.equal(dir,'game'); reads++; return '1.11.7'}});
+  for (let i=0;i<2;i++) {
+    let data;
+    await offline({url:'/noname-kit-api/online/status',method:'GET',headers:{host:'127.0.0.1:34567'},socket:{remoteAddress:'127.0.0.1'}},
+      {writeHead:code=>assert.equal(code,200),end:body=>data=JSON.parse(body)});
+    assert.equal(data.gameVersion,'1.11.7');
+    assert.match(data.pluginVersion,/^\d+\.\d+\.\d+/);
+  }
+  assert.equal(reads,1);
+});
 await test('icon route resolves the entry module asset and respects the cached ETag', async () => {
   async function icon(headers = {}) {
     let status, response, bytes;

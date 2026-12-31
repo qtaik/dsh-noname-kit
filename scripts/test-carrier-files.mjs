@@ -27,7 +27,7 @@ function gate(r){
   releaseGate(token,{recoveryRequired}){assert.equal(token,state.current.token);const g=state.current;fs.writeSync(g.fd,Buffer.from([1]),0,1,0);if(recoveryRequired||fs.existsSync(path.join(r,'nnk-batches','active'))){state.blocked=true;return {released:false,recoveryRequired:true};}fs.closeSync(g.fd);fs.unlinkSync(g.cancelFile);state.current=null;state.released++;return {released:true};}
  };
 }
-function disk(r,g=gate(r),stockExtensions=[]){return {api:createCarrierFiles({root:r,version:'1.11.6',stockExtensions,...g}),gate:g};}
+function disk(r,g=gate(r),stockExtensions=[],version='1.11.7'){return {api:createCarrierFiles({root:r,version,stockExtensions,...g}),gate:g};}
 function grant(batch){return {session:'1'.repeat(32),peerSession:'2'.repeat(32),proposal:crypto.randomBytes(16).toString('hex'),digest:manifestDigest(batch),expires:Date.now()+180000,batch};}
 function context(extra={}){return {peerId:'peer',owner:{},connectionSessionId:'connection',scope:'scope',isAuthorized:()=>true,...extra};}
 async function upload(receiver,batch,from){let index=0;for(const e of batch.extensions)for(const f of e.files){const b=bytes(from,e.name,f.path);for(let offset=0;offset<b.length||offset===0;offset+=32768){const end=Math.min(offset+32768,b.length);await receiver.chunk(index,offset,b.subarray(offset,end),end===b.length);if(end===b.length)break;}index++;}}
@@ -74,6 +74,8 @@ if(process.platform==='win32'&&!process.argv.includes('--service-only')){
  const from=root('sender'),to=root('receiver');
  file(from,'测试包甲','extension.js','new-alpha');file(from,'测试包甲','数据/empty.txt','');file(from,'测试包甲','数据/large.bin',Buffer.alloc(70000,7));file(from,'测试包乙','extension.js','new-beta');
  file(to,'测试包甲','extension.js','old-alpha');file(to,'测试包甲','local-extra.txt','preserved');file(to,'测试包乙','extension.js','old-beta');
+ const unsupported=disk(from,gate(from),[],'unreviewed');
+ await assert.rejects(unsupported.api.collect(['测试包甲']),/已验证的官方游戏版本/);check('unknown versions cannot start a transfer',unsupported.gate.state.acquired===0);
  const sender=disk(from),receiverDisk=disk(to),batch=await sender.api.collect(['测试包乙','测试包甲']);check('bounded readonly collection hashes every selected file',batch.extensions.length===2&&batch.count===4&&batch.total===70017);
  const denied=disk(from,gate(from),['测试包甲']);await assert.rejects(denied.api.collect(['测试包甲']),/内置/);check('official stock names remain excluded case-insensitively',true);
  await assert.rejects(sender.api.source({...grant(batch),expires:Date.now()-1},context()),/到期/);check('expired consent cannot acquire a file gate',sender.gate.state.acquired===0);

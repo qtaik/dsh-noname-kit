@@ -2,7 +2,6 @@
  * 将本地 MP3 复制到扩展包 audio/skill/ 或 audio/die/。
  * 源文件必须存在；目标只接受配音子目录中的 MP3 文件名，并检查路径范围。
  */
-import { stat } from 'node:fs/promises'
 import { normalizeMediaTarget } from './media-input.js'
 import { copyMediaFile } from './media-file.js'
 import { join } from 'node:path'
@@ -42,7 +41,6 @@ async function copyAudiosInner(nonameDir, { folder, audios }) {
         throw new Error(`目标路径「${target}」不合法:必须是 skill/或die/ 开头 + 纯文件名(.mp3),如 skill/my_skill1.mp3 或 die/my_general.mp3`)
       }
       if (target.includes('..')) throw new Error('目标路径不允许 ..')
-      await stat(source)
       const dest = join(audioDir, ...target.split(/[\\/]/))
       await copyMediaFile(source, dest)
       copied.push(target)

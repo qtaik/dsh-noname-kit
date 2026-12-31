@@ -59,7 +59,10 @@ class Channel {
     if(ctx.pending.has(key))return;const item={packet,deliver,attempts:0};ctx.pending.set(key,item);
     const send=()=>{if(this.current!==ctx||this.closed||!ctx.pending.has(key))return;
       try{deliver()}catch(error){this.ack(ctx,key);if(!terminal.has(ctx.status))this.stop('disconnected',error.message);return}
-      if(++item.attempts>=RETRIES){item.timer=this.timers.setTimeout(()=>{this.ack(ctx,key);if(!terminal.has(ctx.status))this.stop('failed','文件回执重试已耗尽')},RETRY_MS);return}
+      // Disk verification and publication can outlast frame retries. The grant deadline still bounds the wait.
+      if(++item.attempts>=RETRIES){
+        if(key==='finish')return;
+        item.timer=this.timers.setTimeout(()=>{this.ack(ctx,key);if(!terminal.has(ctx.status))this.stop('failed','文件回执重试已耗尽')},RETRY_MS);return}
       item.timer=this.timers.setTimeout(send,RETRY_MS);
     };send();
   }

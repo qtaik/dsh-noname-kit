@@ -32,10 +32,10 @@ async function submit(bridge, action, args = {}) {
 }
 
 // Keep both ends of the bridge, replacing only the clock, network and game.
-async function windowBridge(bridge, { dispatch, pendingCommands = [], binding = cfg } = {}) {
+async function windowBridge(bridge, { dispatch, pendingCommands = [], binding = cfg, keepaliveRuntime } = {}) {
   let tick
   const executed = [], seen = []
-  const nnk = { modules: { config: { get() {} } }, state: { bootStage: 'ready' }, networkProfile: { bridge: binding } }
+  const nnk = { modules: { config: { get() {} } }, state: { bootStage: 'ready' }, networkProfile: { bridge: binding }, keepaliveRuntime }
   const io = { executed, seen, omitReceipts: false, drop: false }
   const fetch = async (url, options) => {
     if (!options.body) return { ok: true, json: async () => ({ ...cfg }) }
@@ -124,6 +124,17 @@ try {
     assert.equal(s.snapshot().delivery.last.status, 'done')
     const changed = await windowBridge(server(), { pendingCommands, binding: { ...cfg, token: 'other' } })
     assert.equal(changed.executed.length, 0)
+  })
+  await check('The first load after an invite survives a phase update in the same room', async () => {
+    const s = server(), runtime = { carrierSessionId: 'host', partyEpoch: 1, manifestScope: CarrierRuntime.prototype.manifestScope }
+    const w = await windowBridge(s, { keepaliveRuntime: runtime })
+    w.kernel.setPhase('invite_ready', { lobbyOpen: true })
+    await w.step()
+    assert.equal(await submit(s, 'restart_room'), 200)
+    w.kernel.setPhase('room_open', { lobbyOpen: true, transferScope: runtime.manifestScope() })
+    await w.step(); await w.step()
+    assert.equal(s.snapshot().delivery.last.status, 'done')
+    assert.equal(w.executed.length, 1)
   })
   await check('Unacknowledged actions cannot cross pages, rooms or their retry limit', async () => {
     const s = server(), a = await windowBridge(s)

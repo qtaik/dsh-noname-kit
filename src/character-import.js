@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { builtinRoot } from './detect.js'
 import { characterPacks, supplementTips } from './catalog.js'
 import { describe, readIndexedPortrait, readProject, simulateProject } from './project.js'
 import { inspectReadFile } from './package-read.js'
@@ -103,12 +104,13 @@ async function buildIndex(dir, source) {
 const indexes = new Map()
 async function characterIndex(dir, source, refresh = false) {
   const folder = source === 'builtin' ? 'character' : 'extension'
-  const stamp = (await lstat(join(dir, folder)).catch(() => null))?.mtimeMs
+  const base = source === 'builtin' ? builtinRoot(dir) : dir
+  const stamp = (await lstat(join(base, folder)).catch(() => null))?.mtimeMs
   const revision = source === 'extension' ? extensionRevision : 0
   const cached = indexes.get(source)
-  if (!refresh && cached?.dir === dir && cached.stamp === stamp && cached.revision === revision) return cached.promise
+  if (!refresh && cached?.dir === dir && cached.base === base && cached.stamp === stamp && cached.revision === revision) return cached.promise
   const promise = buildIndex(dir, source)
-  indexes.set(source, { dir, stamp, revision, promise })
+  indexes.set(source, { dir, base, stamp, revision, promise })
   try { return await promise } catch (error) {
     if (indexes.get(source)?.promise === promise) indexes.delete(source)
     throw error
@@ -120,12 +122,6 @@ export async function listCharacters(dir, source, refresh) {
   return (await characterIndex(dir, source, refresh)).listing
 }
 
-async function local(dir, file) {
-  if (!validFile(file)) return
-  const path = join(dir, file)
-  try { if ((await inspectReadFile(dir, path)).size) return path } catch {}
-}
-
 function builtinPortrait(hero) {
   return hero.img?.replace(/^character:(.+)$/, 'image/character/$1.jpg') || (!hero.customImage && 'image/character/' + hero.id + '.jpg')
 }
@@ -135,25 +131,19 @@ export async function readCharacterImage(dir, source, pack, id) {
   const index = indexes.get(source)
   const hero = index?.dir === dir && (await index.promise).byPack.get(pack)?.heroes.get(id)
   if (!hero) throw Error('未找到对应的武将。')
-  return source === 'builtin' ? readImage(dir, dir, builtinPortrait(hero)) : readIndexedPortrait(dir, pack, hero)
+  return source === 'builtin' ? readImage(dir, index.base, builtinPortrait(hero)) : readIndexedPortrait(dir, pack, hero)
 }
 
-async function portrait(dir, pack, hero) {
-  if (pack) {
-    if (hero.art !== 'ready') return
-    const path = hero.picture?.startsWith('ref:') ? hero.artPath : 'extension/' + pack + '/' + hero.picture
-    if (IMAGE.test(path)) return local(dir, path)
-  } else {
-    const path = builtinPortrait(hero)
-    if (IMAGE.test(path)) return local(dir, path)
-  }
+function portraitPath(pack, hero) {
+  if (!pack) return builtinPortrait(hero)
+  if (hero.art === 'ready') return hero.picture?.startsWith('ref:') ? hero.artPath : 'extension/' + pack + '/' + hero.picture
 }
 
 // 只将能定位到的本地 MP3 放进原有配音字段。动态选音由 AI 看源码判断。
-async function voices(dir, paths, label, warnings) {
+async function voices(local, paths, label, warnings) {
   const files = []
   for (const path of paths.slice(0, 10)) {
-    const file = typeof path === 'string' && /\.mp3$/i.test(path) && await local(dir, path)
+    const file = typeof path === 'string' && /\.mp3$/i.test(path) && await local(path)
     if (file) files.push(file)
   }
   if (paths.length !== files.length) warnings.add(label + '配音未完全定位')
@@ -236,10 +226,18 @@ export async function importCharacter(dir, { source, pack, id, automatic }, sign
     builtin ??= await characterIndex(dir, 'builtin')
     return builtin.skills.get(key)
   }
-  const image = await portrait(dir, extension, hero)
+  const game = builtinRoot(dir)
+  async function local(file) {
+    if (!validFile(file)) return
+    const base = file.startsWith('extension/') ? dir : game
+    const path = join(base, file)
+    try { if ((await inspectReadFile(base, path)).size) return path } catch {}
+  }
+  const picture = portraitPath(extension, hero)
+  const image = IMAGE.test(picture) && await local(picture)
   if (!image) warnings.add('未定位本地立绘')
   if (hero.dynamic) warnings.add('部分技能由运行时生成')
-  const dieAudios = await voices(dir, deathPaths(hero, extension, media, warnings), '阵亡', warnings)
+  const dieAudios = await voices(local, deathPaths(hero, extension, media, warnings), '阵亡', warnings)
   const skills = []
   for (const key of hero.skills) {
     const skill = await findSkill(key)
@@ -248,7 +246,7 @@ export async function importCharacter(dir, { source, pack, id, automatic }, sign
     const alias = voiceAlias(skill, hero)
     const voice = alias ? await findSkill(alias) : skill
     const paths = voice ? skillPaths(voice, hero, extension, media, warnings) : alias ? [null] : []
-    const audios = await voices(dir, paths, name, warnings)
+    const audios = await voices(local, paths, name, warnings)
     skills.push({ name, sourceId: key, desc: skill?.description || '', audios,
       builtinAudio: !!audios.length && paths.every(path => path?.startsWith('audio/')) })
   }

@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const core=require('./batch-files.cjs'),{Channel,VERSION}=require('./batch-wire.cjs');
+const {supportsGameVersion}=require('./transfer-policy.cjs');
 const keys=['session','peerSession','proposal','digest'];
 const matches=(a,b)=>a&&b&&keys.every(k=>a[k]===b[k]);
 function hashFd(fd){const h=crypto.createHash('sha256'),b=Buffer.alloc(65536);let n;while((n=fs.readSync(fd,b,0,b.length,null)))h.update(b.subarray(0,n));return h.digest('hex')}
@@ -15,7 +16,7 @@ function stage(nnk){const e=nnk.env,s=e._status||{},h=nnk.state.host,g=nnk.state
 }
 function idle(nnk){return ['idle','lobby','waiting','ended'].includes(stage(nnk))}
 function validRuntime(nnk){
-  if(process.platform!=='win32'||!['1.11.5.2','1.11.6'].includes(nnk.env.lib.version))throw Error('补传事务仅支持已验证的官方 Windows 无名杀版本');
+  if(process.platform!=='win32'||!supportsGameVersion(nnk.env.lib.version))throw Error('补传事务仅支持已验证的官方 Windows 无名杀版本');
   if(!idle(nnk))throw Error('引擎正在运行对局或重载，本次文件事务停止');
 }
 /** One durable config operation for the full batch; never a saveConfig loop. */

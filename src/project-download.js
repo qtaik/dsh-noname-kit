@@ -3,7 +3,8 @@ import dns from 'node:dns'
 import { BlockList } from 'node:net'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, link, open, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, unlink } from 'node:fs/promises'
+import { publishNewMedia } from './media-file.js'
 import { assertNoLinkPath, extRootOf, safeFolderPath } from './write.js'
 import { assertBatchIdle, withBatchWrite } from './batch.js'
 import { loadPackageSources, readBoundedBytes } from './package-read.js'
@@ -66,7 +67,7 @@ function extension(bytes) {
   throw Error('图片格式不支持或数据不完整。')
 }
 
-// 只发布完整的新文件。目标在下载期间被创建时保留原件。
+// 先写入临时文件。目标在下载期间被创建时保留原件。
 async function save(directory, name, bytes) {
   assertNoLinkPath(directory)
   await mkdir(directory,{recursive:true})
@@ -78,7 +79,7 @@ async function save(directory, name, bytes) {
     finally { await handle.close() }
     assertNoLinkPath(tmp)
     assertNoLinkPath(file)
-    await link(tmp,file)
+    await publishNewMedia(tmp,file)
   } finally {
     assertNoLinkPath(tmp)
     await unlink(tmp).catch(e=>{if(e.code!=='ENOENT') throw e})

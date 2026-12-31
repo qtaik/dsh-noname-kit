@@ -2,7 +2,7 @@
 const {parentPort,workerData}=require('node:worker_threads');
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const core=require('./batch-files.cjs');
-const {MAX_BYTES}=require('./transfer-policy.cjs');
+const {MAX_BYTES,supportsGameVersion}=require('./transfer-policy.cjs');
 const MAX_FILES=4096;
 let root,flag=null,lease=null,tx=null,receipt=null,closed=false;
 const sources=[];
@@ -58,7 +58,7 @@ function collect(names){
 }
 function setup(){
  root=canonicalRoot(workerData.root);
- if(!['1.11.5.2','1.11.6'].includes(workerData.version))throw Error('补传仅支持已验证的官方游戏版本');
+ if(!supportsGameVersion(workerData.version))throw Error('补传仅支持已验证的官方游戏版本');
  if(workerData.mode==='collect')return collect(workerData.names);
  openFlag();const grant=workerData.grant,batch=core.normalize(grant.batch);stockCheck(batch);
  if(!['session','peerSession','proposal'].every(k=>/^[a-f0-9]{32}$/.test(grant[k]))||core.manifestDigest(batch)!==grant.digest)throw Error('整批文件授权绑定不匹配');

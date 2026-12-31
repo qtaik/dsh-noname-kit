@@ -26,6 +26,12 @@ export async function prepareEngine(nnk,lease){
   // These overrides leave saved user mode/splash preferences intact.
   lib.config.mode='connect';
   lib.config.show_splash='off';
+  // The workshop owns this connection. A native clipboard invite prompt can block startup.
+  const modes=lib.config.mode_config;
+  if(modes){
+    modes.connect??={};
+    modes.connect.read_clipboard=false;
+  }
   delete lib.config.directstartmode;
   // Only round/reentry markers; original safety/debug configuration is retained.
   for(const key of ['nnk_guest_pending','nnk_guest_reentry','nnk_host_game','nnk_host_pending','directstart'])localStorage.removeItem(lib.configprefix+key);
@@ -72,15 +78,32 @@ export async function install(nnk,lease){
       }
     }};
   if(!['ordinary','engine'].includes(info.role))return;
+  // 只在普通游戏窗口等待过久或就绪时采样。旧 JIT 标记只作诊断，不参与启动判断。
+  function startup(){
+    const flag=key=>{
+      try{const value=sessionStorage.getItem(key);return value==='true'?true:value==='false'?false:null;}catch{return null;}
+    };
+    return {role:info.role,gameVersion:nnk.env.lib.version,kernelVersion:nnk.version,stage:nnk.state.bootStage,
+      onloadPending:nnk.env.lib.onload!==undefined,extensionLoading:nnk.env._status.extensionLoading!==undefined,
+      documentState:document.readyState,canUseTs:flag('canUseTs'),jitReloaded:flag('isJITReloaded')};
+  }
+  let nextReport=Date.now()+5000;
   let timer=setInterval(()=>{
     if(!lease.isCurrent()){clearInterval(timer);timer=null;return;}
+    // Since 1.11.6.2 the TS probe finishes without the legacy isJITReloaded flag.
     if(nnk.state.bootStage!=='ready'||nnk.env.lib.onload!==undefined||nnk.env._status.extensionLoading!==undefined||
-      document.readyState!=='complete')return;
+      document.readyState!=='complete'||!['true','false'].includes(sessionStorage.getItem('canUseTs'))){
+      if(info.role==='ordinary'&&Date.now()>=nextReport){
+        nextReport=Date.now()+10000;
+        nnk.modules.bridge.reportStartup?.(startup());
+      }
+      return;
+    }
     // Ordinary documents can bridge from mode selection; engine endpoints need an actual arena.
     if(info.role==='engine'&&!nnk.env.ui.window?.isConnected)return;
-    if(sessionStorage.getItem('isJITReloaded')!=='true'||!['true','false'].includes(sessionStorage.getItem('canUseTs')))return;
     clearInterval(timer);timer=null;
     if(info.role==='ordinary'){
+      nnk.keepaliveEntry.startup=startup();
       nnk.modules.bridge.init().catch(error=>console.error('[联机助手] 普通入口桥启动失败',error));
       return;
     }

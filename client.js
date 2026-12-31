@@ -104,6 +104,15 @@ window.__ModuleLoader__.load({
       '.nnk-cmd{font-family:Consolas,monospace;font-size:12px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:4px 8px;margin-top:6px;display:inline-block;user-select:all}',
       '.nnk-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}',
       '.nnk-log{border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-2);padding:6px 10px;font-size:12px;max-height:130px;overflow:auto;color:var(--dsw-alias-label-secondary);line-height:1.6}',
+      '.nnk-online-events .nnk-online-title{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
+      '.nnk-log-row{display:grid;grid-template-columns:7.5ch minmax(0,1fr);gap:10px;padding:6px 0;line-height:1.6}',
+      '.nnk-log-row+.nnk-log-row{border-top:1px solid var(--dsw-alias-border-l2)}',
+      '.nnk-log-row .nnk-break{word-break:normal}',
+      '.nnk-log-time{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:11px;color:var(--dsw-alias-label-tertiary)}',
+      '.nnk-log-time span,.nnk-log-time strong{display:block}.nnk-log-time strong{color:var(--dsw-alias-state-error-primary)}',
+      '.nnk-log-row summary{cursor:pointer}',
+      '.nnk-online-report{border:1px solid var(--dsw-alias-border-l2);border-radius:6px;padding:10px 12px;margin:8px 0;user-select:text}',
+      '.nnk-online-report .nnk-row{margin:6px 0;gap:6px;align-items:center}.nnk-online-report summary{cursor:pointer}',
       '.nnk-phaseline{font-size:13px;margin-top:8px}',
       '.nnk-break{overflow-wrap:anywhere;word-break:break-all}',
       /* 房间大厅弹窗:房号牌 + 座位网格 */
@@ -193,6 +202,45 @@ window.__ModuleLoader__.load({
       '.nnk-switch [role=switch]:is(:checked,[aria-checked=true]):before{transform:translateX(14px)}',
       '.nnk-switch [role=switch]:focus-visible{outline:2px solid var(--nnp-blue,#3474bc);outline-offset:2px}'
     ].join('\n');
+    // DSH Go 会给宿主按钮和系统栏预留空间。浮窗、弹窗共用同一块可见区域。
+    CSS += `
+      @media (max-width:1100px) and ((pointer:coarse) or (hover:none)) {
+        .nnk-scope :is(.nnk-panel,.nnk-modal-mask),dialog.nnk-guide,.nnk-guide dialog.ng-zoom {
+          inset:var(--dsh-app-inset-top,env(safe-area-inset-top,0px))
+                var(--dsh-app-inset-right,env(safe-area-inset-right,0px))
+                max(var(--nnk-bottom,0px),var(--dsh-app-inset-bottom,env(safe-area-inset-bottom,0px)))
+                var(--dsh-app-inset-left,env(safe-area-inset-left,0px))!important;
+          box-sizing:border-box;max-height:none!important
+        }
+        dialog.nnk-guide,.nnk-guide dialog.ng-zoom { width:auto;height:auto;max-width:1020px }
+        .nnk-scope .nnk-panel { width:auto!important;max-width:760px;margin-inline:auto;border-radius:0 }
+        .nnk-scope .nnk-panel-head { flex:none;cursor:default;gap:4px;padding:2px 6px 2px 12px }
+        .nnk-scope .nnk-panel-body { min-height:0;padding:8px;overscroll-behavior:contain }
+        .nnk-scope .nnk-panel .nnk-wrap { height:auto;padding:0;overflow:visible }
+        .nnk-scope .nnk-host-frame { padding-left:0!important }
+        .nnk-scope .nnk-wrap { padding:8px;overflow-wrap:anywhere;overscroll-behavior:contain }
+        .nnk-scope .nnk-panel .nnk-appearancebar { margin-bottom:8px }
+        .nnk-scope .nnk-appearancebar { gap:6px;flex-wrap:wrap }
+        .nnk-scope .nnk-appearancebar .nnk-identity { display:none }
+        .nnk-scope .nnk-wrap .nnk-tabs { gap:2px;padding:4px;flex-wrap:nowrap;overflow-x:auto }
+        .nnk-scope .nnk-wrap .nnk-tab { flex:1 0 auto;justify-content:center;padding:6px 4px;min-height:40px }
+        .nnk-scope .nnk-tabs .nnk-glyph { display:none }
+        .nnk-scope .nnk-wrap .nnk-tab-pill { top:4px;height:calc(100% - 8px) }
+        .nnk-modern .nnk-panel .nnk-page { padding:12px 10px }
+        .nnk-scope .nnk-modal-mask { padding:8px }
+        .nnk-scope .nnk-modal-mask .nnk-modal { box-sizing:border-box;max-height:100%;padding:12px;overscroll-behavior:contain }
+        .nnk-scope .nnk-modal .nnk-modal-title { padding-bottom:10px }
+        .nnk-scope .nnk-modal .nnk-modal-close { top:4px;right:4px }
+        .nnk-scope .nnk-modal-actions { margin-top:10px;padding-top:10px }
+        .nnk-scope .nnk-import-row { gap:6px }
+        .nnk-scope .nnk-import-row select.nnk-input { min-width:0 }
+        .nnk-scope :is(.nnk-panel-close,.nnk-modal-close,.nnk-skill-head .nnk-smallbtn) { min-width:40px;min-height:40px }
+        .nnk-scope :is(.nnk-smallbtn,.nnk-appearance-switch button,.nnk-submit,.nnk-copy,.nnk-help-open,.nnk-input) { min-height:40px }
+        .nnk-scope .nnk-task-actions { flex-wrap:wrap;gap:6px }
+        .nnk-scope .nnk-taskrow { min-width:0;overflow-wrap:anywhere }
+        .nnk-scope :is(.nnk-modal,.nnk-wrap,.nnk-panel-body) { scroll-padding-block:12px }
+      }
+    `;
     if (typeof document !== 'undefined') {
       // 桌面版热更新时会保留上个版本的样式节点。
       var tag = document.querySelector('style[data-plugin-css="dsh-noname-kit/ui"]');
@@ -359,6 +407,36 @@ window.__ModuleLoader__.load({
       return h('div', { ref: root, className: 'nnk-page', id: props.id + '-page-' + props.active, role: 'tabpanel', 'aria-labelledby': props.id + '-tab-' + props.active }, props.children);
     }
 
+    // Android WebView 弹键盘时 DSH Go 只抬高 #root 的下沿，普通浏览器则缩小可视视口。
+    function phoneLayout() {
+      return typeof window !== 'undefined' && window.matchMedia?.('(max-width:1100px) and ((pointer:coarse) or (hover:none))').matches
+        && !document.documentElement.hasAttribute('data-platform');
+    }
+    function mountPhoneViewport() {
+      if (!phoneLayout()) return;
+      var root = document.getElementById('root');
+      if (!root) return;
+      var viewport = window.visualViewport;
+      function resize() {
+        var bounds = root.getBoundingClientRect();
+        var bottom = viewport ? Math.min(bounds.bottom, viewport.offsetTop + viewport.height) : bounds.bottom;
+        root.style.setProperty('--nnk-bottom', Math.max(0, window.innerHeight - bottom) + 'px');
+        root.style.setProperty('--nnk-root-top', bounds.top + 'px');
+        // 宿主先处理键盘，浮窗在这里才缩小。横屏时保持当前输入框可见。
+        var field = document.activeElement;
+        if (field?.matches(':is(.nnk-panel,.nnk-modal) :is(input,textarea)')) field.scrollIntoView({ block: 'nearest' });
+      }
+      var observer = new ResizeObserver(resize);
+      observer.observe(root);
+      viewport?.addEventListener('resize', resize);
+      return function () {
+        observer.disconnect();
+        viewport?.removeEventListener('resize', resize);
+        root.style.removeProperty('--nnk-bottom');
+        root.style.removeProperty('--nnk-root-top');
+      };
+    }
+
     function mountMotionLifecycle() {
       var onPreferenceChange = function (ev) {
         if (!ev.matches) return;
@@ -434,7 +512,7 @@ window.__ModuleLoader__.load({
 
     function AppearanceScope(props) {
       var appearance = useAppearance();
-      return h('div', { className: 'nnk-scope nnk-' + appearance, 'data-nnk-appearance': appearance }, props.children);
+      return h('div', { className: 'nnk-scope nnk-' + appearance, 'data-nnk-appearance': appearance, 'data-dsh-adapt': 'off' }, props.children);
     }
 
     function AppearanceSwitch() {
@@ -605,49 +683,78 @@ window.__ModuleLoader__.load({
       }, []);
       var directory = props.kind === 'directory', multi = props.kind === 'audios';
       var button = directory ? '选择文件夹' : '选择文件';
+      var touch = phoneLayout();
+      var browse = touch && directory && props.renderFactorySlot && window.__DSH_DIRECTORY_PICKER_BACKEND__?.kind === 'browse';
+      var media = touch && !directory;
+      var hint = directory ? '填写游戏目录' : multi ? 'MP3 可多选，最多 10 段' : '也可填写完整路径';
+      if (media) button = props.kind === 'image' ? '选择图片' : props.kind === 'video' ? '选择视频' : '选择配音';
       var paths = multi ? splitAudioPaths(props.value) : [String(props.value || '').trim()];
       var names = paths.map(function (path) {
         return path.replace(/^"|"$/g, '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
       }).filter(Boolean);
-      var choose = async function () {
+      var choose = async function (files) {
         if (pending.current || props.disabled) return;
+        if (browse) return setInfo({ browsing: true });
+        if (media && !files) {
+          var picker = document.getElementById(id + '-file');
+          picker.value = '';
+          return picker.click();
+        }
+        if (files && !files.length) return;
+        if (files && files.length > 10) return setInfo({ error: '一次最多选择 10 段配音，请重新选择。' });
         var request = new AbortController();
         pending.current = request;
         setInfo({ busy: true });
         try {
-          var response = await fetch('/noname-kit-api/pick-path', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind: props.kind }), signal: request.signal,
-          });
-          var result = await response.json();
-          if (request.signal.aborted) return;
-          if (!result.ok || !Array.isArray(result.paths)) {
-            setInfo({ error: result.error || '无法选择，请手动填写完整路径。' });
-            return;
+          // 手机逐个传给本机引擎，整组选完才改表单。桌面端由原生对话框一次返回路径。
+          var selected = [];
+          for (var file of files || [null]) {
+            var query = file ? '?' + new URLSearchParams({ kind: props.kind, name: file.name }) : '';
+            var response = await fetch('/noname-kit-api/pick-path' + query, {
+              method: 'POST', signal: request.signal,
+              headers: { 'content-type': file ? 'application/octet-stream' : 'application/json' },
+              body: file || JSON.stringify({ kind: props.kind }),
+            });
+            var result = await response.json();
+            if (request.signal.aborted) return;
+            if (!result.ok || !Array.isArray(result.paths)) {
+              setInfo({ error: result.error || '无法选择，请手动填写完整路径。' });
+              return;
+            }
+            selected.push(...result.paths);
           }
-          if (result.paths.length && !latest.current.disabled && latest.current.value === props.value) {
-            var value = multi ? result.paths.map(function (path) {
+          if (selected.length && !latest.current.disabled && latest.current.value === props.value) {
+            var value = multi ? selected.map(function (path) {
               return /[,，;；]/.test(path) ? '"' + path + '"' : path;
-            }).join(', ') : result.paths[0];
+            }).join(', ') : selected[0];
             latest.current.onValue(value);
           }
           setInfo({});
         } catch (error) {
-          if (!request.signal.aborted) setInfo({ error: '无法打开选择窗口，请重试或手动填写完整路径。' });
+          if (!request.signal.aborted) setInfo({ error: media ? '无法读取所选文件，请重新选择或填写完整路径。' : '无法打开选择窗口，请重试或手动填写完整路径。' });
         } finally {
           pending.current = null;
         }
       };
       return h('div', { className: props.label ? 'nnk-field' : 'nnk-path-field', 'data-nnk-field': props.fieldKey },
         props.label ? h('label', { className: 'nnk-label', htmlFor: id }, fieldLabelParts(props.label)) : null,
-        h('div', { className: 'nnk-path-row' },
-          h('input', { id: id, type: 'text', className: 'nnk-input', value: props.value, placeholder: props.placeholder, title: props.value || undefined,
-            'aria-label': props.name || props.label, maxLength: props.maxLength, disabled: props.disabled || info.busy, autoFocus: props.autoFocus,
+        h('div', { className: 'nnk-path-row', 'aria-busy': media && info.busy || undefined },
+          h('input', { id: id, type: 'text', className: 'nnk-input', value: props.value, placeholder: touch ? hint : props.placeholder, title: props.value || undefined,
+            'aria-label': props.name || props.label, maxLength: props.maxLength, disabled: props.disabled || info.busy, autoFocus: props.autoFocus && !media,
             onChange: function (ev) { if (info.error) setInfo({}); props.onValue(ev.target.value) } }),
-          h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!(props.disabled || info.busy), onClick: choose,
-            title: multi ? '按住 Ctrl 或 Shift 可多选，最多 10 段' : button,
-            'aria-label': button + ' · ' + (props.name || props.label) }, info.busy ? '选择中…' : button)
+          media ? h('input', { id: id + '-file', type: 'file', hidden: true, multiple: multi,
+            accept: props.kind === 'image' ? 'image/jpeg,image/png,image/gif,image/webp' : props.kind === 'video' ? '.mp4,.webm,.m4v,.mov,.ogv' : 'audio/mpeg',
+            onChange: function (ev) { return choose(Array.from(ev.target.files)) } }) : null,
+          touch && directory && !browse ? null : h('button', { type: 'button', className: 'nnk-smallbtn', disabled: !!(props.disabled || info.busy), onClick: function () { return choose() },
+            title: multi && !touch ? '按住 Ctrl 或 Shift 可多选，最多 10 段' : button,
+            'aria-label': button + ' · ' + (props.name || props.label) }, info.busy ? (media ? '读取中…' : '选择中…') : button)
         ),
+        info.browsing ? props.renderFactorySlot('directory.browser', {
+          open: true, busy: false,
+          onPicked: function (path) { setInfo({}); props.onValue(path) },
+          onCancel: function () { setInfo({}) },
+          onError: function (error) { setInfo({ error: error }) },
+        }) : null,
         names.length ? h('div', { className: 'nnk-hint nnk-path-summary', 'data-nnk-literal': true, title: props.value },
           (multi ? '配音 ' + names.length + ' 段 · ' : directory ? '文件夹 · ' : '文件 · ') + names.join('、')) : null,
         info.error ? h('div', { className: 'nnk-err', role: 'alert' }, info.error) : null
@@ -1369,8 +1476,10 @@ window.__ModuleLoader__.load({
         patch({ skills: skills });
       }; };
 
-      var submit = function () {
+      var submit = function (ev) {
         if (checkingIds || idConflict || form.busy || submitting.current) return;
+        var reading = ev?.currentTarget?.closest('.nnk-task-form')?.querySelector('.nnk-path-row[aria-busy]');
+        if (reading) return reading.scrollIntoView({ block: 'center' });
         var isEdit = form.mode === 'edit';
         var editingExisting = isEdit && form.goal === 'edit';
         var isMode = form.type === 'mode';
@@ -2087,7 +2196,7 @@ window.__ModuleLoader__.load({
             h('input', { type: 'checkbox', checked: form.usePortraitVideo, 'aria-controls': skillScope + '-portrait-video', 'aria-expanded': form.usePortraitVideo, onChange: function (ev) { set('usePortraitVideo')(ev.target.checked) } }), '使用视频作为动态立绘'),
           form.usePortraitVideo ? h('div', { id: skillScope + '-portrait-video', className: 'nnk-option-fields' },
             h(PathInput, { kind: 'video', label: '动态立绘视频路径', fieldKey: 'portraitVideo', value: form.portraitVideo, placeholder: '例：D:\\素材\\武将.mp4', maxLength: 500, onValue: set('portraitVideo') }),
-            e('div', 'nnk-hint', '填写本地视频的完整路径，支持 MP4、WebM、M4V、MOV、OGV。' + (editingExisting ? '原静态立绘会保留，取消勾选表示本次不修改动态立绘。' : '上方仍可填写静态立绘，供视频无法播放时显示。'))) : null
+            e('div', 'nnk-hint', '支持 MP4、WebM、M4V、MOV、OGV。' + (editingExisting ? '原静态立绘会保留，取消勾选表示本次不修改动态立绘。' : '上方仍可填写静态立绘，供视频无法播放时显示。'))) : null
         ) : null,
         !editingExisting && form.type === 'character' ? h(PathInput, {
           key: 'dieaudio', kind: 'audios', label: '阵亡语音文件(可选，MP3 可多选，手填用逗号分隔)', value: form.dieAudios,
@@ -2367,7 +2476,7 @@ window.__ModuleLoader__.load({
       var set = function (patch) { setForm(function (prev) { return Object.assign({}, prev, patch) }) };
       var load = function () {
         fetch('/noname-kit-api/settings').then(function (r) { return r.json() }).then(function (s) {
-          var directory = { nonameDir: s.nonameDir || '', source: s.source || 'none', extensions: s.extensions || [] };
+          var directory = { phoneEngine: s.phoneEngine, nonameDir: s.nonameDir || '', source: s.source || 'none', extensions: s.extensions || [] };
           // 保存目录后只刷新目录信息，保留尚未保存的输出上限。
           if (!form.loading) return set(directory);
           var bytes = s.bashMaxOutputBytes || 64000;
@@ -2517,17 +2626,28 @@ window.__ModuleLoader__.load({
       var PRESETS = [['64K', 64000], ['128K', 128000], ['256K', 256000]];
       var unsaved = form.busy || (form.manual.trim() && form.manual.trim() !== form.nonameDir) ||
         form.bashMaxK !== String(Math.round(form.bashMax / 1000));
+      var preferences = typeof ProjectPreference === 'function' ? h(ProjectPreference, props) : null;
       return h('div', { className: 'nnk-card nnk-settings', 'data-nnk-draft': unsaved ? '工坊设置' : undefined },
-        typeof ProjectPreference === 'function' ? h(ProjectPreference, props) : null,
+        form.phoneEngine ? null : preferences,
         form.msg ? e('div', 'nnk-ok', form.msg) : null,
         form.err ? e('div', 'nnk-err', form.err) : null,
 
         h('section', { className: 'nnk-settings-section' },
-        e('div', 'nnk-settings-heading', h('b', null, '游戏目录'), h('span', { className: 'nnk-hint' }, '　AI 自动写入扩展的游戏本体位置——填到能看见 extension 文件夹的那一层(新版结构如 resources/app/src),别把 extension 本身填进路径')),
+        e('div', 'nnk-settings-heading', h('b', null, '游戏目录'), h('span', { className: 'nnk-hint' }, form.phoneEngine
+          ? '　先在 DSH Go 开启手机存储访问，再选择目录并保存。'
+          : '　AI 自动写入扩展的游戏本体位置——填到能看见 extension 文件夹的那一层(新版结构如 resources/app/src),别把 extension 本身填进路径')),
         e('div', 'nnk-hint', form.nonameDir
           ? '当前: ' + form.nonameDir + '(' + (form.source === 'cordis.yml' ? '由配置文件指定' : '工坊设置') + ')'
           : '尚未配置游戏目录。新建扩展包可选择「手动复制」。'),
-        h(PathInput, { kind: 'directory', name: '游戏目录', value: form.manual, disabled: form.busy, placeholder: '选择能看到 extension 文件夹的游戏目录', onValue: function (value) { set({ manual: value, err: '' }) } }),
+        form.phoneEngine ? h('details', { className: 'nnk-character-option', open: !form.nonameDir, style: { marginBottom: '10px' } },
+          h('summary', null, '该选哪个文件夹？'),
+          e('div', 'nnk-hint', '已有解压好的游戏，选能看到 noname.js 和 extension 的那一层。'),
+          e('div', 'nnk-hint', '与官方安卓版共用时，把同版资源包解压到「本体」。游戏、DSH Go 工作区和工坊都选上一级「无名杀开发」。'),
+          h('pre', { style: { whiteSpace: 'pre-wrap', margin: '6px 0', fontSize: '12px', lineHeight: 1.6 } },
+            '下载 / 无名杀开发  ← 选这里\n├─ 本体/noname.js  游戏源码\n├─ extension/      生成的扩展\n└─ export/         打包的 ZIP'),
+          e('div', 'nnk-hint', '整合包目录受限时，可在这里开发，再把 ZIP 导入整合包。'))
+          : null,
+        h(PathInput, { kind: 'directory', name: '游戏目录', renderFactorySlot: props.renderFactorySlot, value: form.manual, disabled: form.busy, placeholder: '选择能看到 extension 文件夹的游戏目录', onValue: function (value) { set({ manual: value, err: '' }) } }),
         h('div', { style: { marginTop: '6px' } },
           h('button', { className: 'nnk-smallbtn', disabled: form.scanning || form.busy, onClick: scan }, form.scanning ? '扫描中…' : (form.scanned ? '🔍 重新扫描本机' : '🔍 自动扫描本机')),
           form.manual.trim() ? h('button', { className: 'nnk-smallbtn', disabled: form.busy, onClick: function () { saveDir(form.manual) } }, '💾 保存所填目录') : null
@@ -2544,6 +2664,7 @@ window.__ModuleLoader__.load({
         }),
 
         ),
+        form.phoneEngine ? preferences : null,
         h('section', { className: 'nnk-settings-section' },
         h('div', { className: 'nnk-settings-heading', style: { marginTop: '14px' } }, h('b', null, 'AI 单次命令输出上限'), h('span', { className: 'nnk-hint' }, '　直接影响 token 消耗(新会话生效)')),
         e('div', 'nnk-hint', '控制 AI 每次执行命令/查资料最多往对话里灌多少内容。'),
@@ -2606,7 +2727,7 @@ window.__ModuleLoader__.load({
       answer_ready: '回执码已生成,发给房主等他粘贴…',
       entering: '连接已建立，正在进入房间…',
       connected: '已建立连接，正在同步房间状态',
-      error: '联机操作未完成，请查看动态',
+      error: '联机操作未完成，请查看联机日志',
       queued: '⏳ 已连接，等待加入本次入座名单',
       lobby_waiting: '✅ 已进入房间大厅,等待房主点「载入到游戏」…'
     };
@@ -2682,7 +2803,7 @@ window.__ModuleLoader__.load({
         case 'native-terminal-applied': return '本机游戏已收到并处理本局结算';
         case 'native-settlement-reload-held': return '本局已结束，请通过“返回插件房间”继续联机';
         case 'native-settlement-unavailable':
-        case 'settlement-incomplete': return '结算尚未确认。' + onlineReason(message, '请核对各端的游戏结算画面。');
+        case 'settlement-incomplete': return (onlineSettlementTimeout(message) ? '' : '结算尚未确认。') + onlineReason(message, '请核对各端的游戏结算画面。');
         case 'settlement-fence': return '本局结算已发出，等待各客机确认';
         case 'settlement-applied-ack': return '本机已向房主发送结算确认';
         case 'settlement-complete': return '本局结算已全部确认，可以返回插件房间';
@@ -2770,15 +2891,22 @@ window.__ModuleLoader__.load({
         }
         case 'batch_files': {
           var files = ev.data || {};
+          var note = files.reason ? onlineReason(files.reason, '请核对本批文件。') : '';
+          if ((files.status === 'committed' && /已自动启用|已整批提交并启用/.test(note)) ||
+              (files.status === 'activation_pending' && /已提交.*正在保存.*启用/.test(note))) return '📦 ' + note;
           var fileLabels = { starting: '准备接收本批文件', waiting_receiver: '等待客机准备接收', receiving: '接收至独立暂存区，尚未提交', sending: '发送已授权文件', committing: '整批校验并提交，尚未完成', activation_pending: '文件已提交，自动启用尚未确认', committed: '本批扩展已自动启用，重启后生效', committed_activation_required: '文件已提交，自动启用未能确认', unknown: '最终回执未收到，提交结果待确认', recovery_required: '必须先完成离线恢复', failed: '文件事务失败', cancelled: '文件事务已取消', expired: '文件授权已超时', disconnected: '文件连接已断开' };
           var value = files.role === 'host' ? files.acknowledged : files.received;
           var total = files.total;
           var valid = Number.isSafeInteger(value) && value >= 0 && Number.isSafeInteger(total) && total > 0;
           var bounded = valid ? Math.min(value, total) : 0;
           var pct = valid ? Math.floor(bounded * 1000 / total) / 10 : null;
-          var detail = pct === null ? '' : ' · ' + (files.role === 'host' ? '客机已确认接收 ' : '已接收至暂存区 ') + pct + '%';
-          if (pct === 100 && ['sending', 'receiving'].indexOf(files.status) >= 0) detail += '，等待整批校验、提交及启用结果';
-          return '📦 本批补传：' + (typeof fileLabels[files.status] === 'string' ? fileLabels[files.status] : '请核对文件状态') + detail + (files.reason ? '；' + onlineReason(files.reason, '请核对本批文件。') : '');
+          var label = typeof fileLabels[files.status] === 'string' ? fileLabels[files.status] : '请核对文件状态';
+          if (pct !== null && (files.status === 'sending' || files.status === 'receiving')) {
+            label = (files.role === 'host' ? '客机已确认接收 ' : '已接收至暂存区 ') + pct + '%';
+            if (pct === 100) label += '，等待整批校验、提交及启用结果';
+            else if (files.role === 'guest') label += '，尚未提交';
+          }
+          return '📦 本批补传：' + label + (note ? '；' + note : '');
         }
         case 'transfer_begin': return '📦 开始补传「' + onlineDisplayText(data.name) + '」';
         case 'transfer_progress':
@@ -2829,6 +2957,10 @@ window.__ModuleLoader__.load({
         .replace(/(?:对端本次引擎操作失败[：:]\s*)+/g, '对方游戏操作未完成，').slice(0, 360);
     }
 
+    function onlineSettlementTimeout(reason) {
+      return /settlement-(?:state|proof)超时|等待所有实际玩家应用结算末帧超时/.test(reason);
+    }
+
     function onlineReason(value, fallback) {
       var line = onlineMessageLine(value);
       if (!line) return fallback;
@@ -2866,6 +2998,7 @@ window.__ModuleLoader__.load({
       else if (/EACCES|EPERM|EBUSY/i.test(reason)) hint = '文件无法访问，请检查文件是否被占用，以及游戏目录的读写权限。';
       else if (/Config database read failed|persisted configuration mismatch|differs from persisted readback/i.test(reason)) hint = '游戏配置写入后未能核对，请重新检查游戏里的设置。';
       else if (/no legal .*character|insufficient legal .*character|fallback pool is insufficient/i.test(reason)) hint = '可用武将不足，请房主检查已启用的武将包和禁将设置。';
+      else if (onlineSettlementTimeout(reason)) hint = '结算确认超时，请核对双方的游戏结算画面和窗口响应。';
       else if (/(?:seat|bind|start-peer|next-plan)[\w-]*超时/i.test(reason)) hint = '游戏窗口未及时确认载入或入座，请核对各玩家的座位状态。';
       else if (/[\w-]+超时|deadline exceeded|timed? ?out|^timeout$/i.test(reason)) hint = '等待响应超时，请先核对房间和游戏窗口的状态。';
       else if (/^disconnected$/i.test(reason)) hint = '与对方的连接已断开。';
@@ -2879,16 +3012,28 @@ window.__ModuleLoader__.load({
     function onlinePhaseText(phase, round) {
       var phases = { loading: '正在载入游戏', 'awaiting-bind': '等待游戏窗口连接', seating: '正在确认游戏座位',
         waiting: '游戏房间等待开局', playing: '对局进行中', settling: '等待各端确认结算', settled: '本局已结算，可以返回插件房间',
-        returning: '正在返回插件房间', 'plugin-room': '已返回插件房间', preparing: '正在准备下一局', failed: '本局操作未完成，请查看动态' };
+        returning: '正在返回插件房间', 'plugin-room': '已返回插件房间', preparing: '正在准备下一局', failed: '本局操作未完成，请查看联机日志' };
       if (round && typeof phases[round.phase] === 'string') return phases[round.phase];
       return typeof ONLINE_PHASE_TEXT[phase] === 'string' ? ONLINE_PHASE_TEXT[phase] : '等待内核更新房间状态';
+    }
+
+    function onlineActivityIssue(type, data) {
+      if (type === 'ext_error' && !data.ext && !data.hook && /^隔离名单已清空/.test(data.message)) return false;
+      if (type === 'room_closed') return (data.reason || data.message) !== '对方已离开联机房间';
+      if (type === 'info') return /heartbeat-dead|nnk-(?:link|ping)-(?:closed|error)/i.test(data.message);
+      if (type === 'batch_activation') return data.activated !== true;
+      if (type === 'manifest_check') return data.status === 'unverified';
+      if (type === 'batch_consent' || type === 'batch_files') {
+        return ['failed','expired','disconnected','unknown','recovery_required','committed_activation_required'].includes(data.status);
+      }
+      return /(?:error|failed|unavailable|incomplete|failure)$/.test(type) || type === 'batch_upgrade' || type === 'ext_quarantined';
     }
 
     function onlineActivityRows(bridge, events) {
       var active = bridge.online && bridge.health !== 'delayed';
       var manifest = onlineManifestCheck(active ? events : [], null, bridge.state);
-      var rows = [], seen = new Set();
-      for (var i = events.length - 1; i >= 0 && rows.length < 20; i--) {
+      var rows = [], seen = new Set(), lastReceipt = '', previousSession = false;
+      for (var i = events.length - 1; i >= 0; i--) {
         var ev = events[i];
         if (!ev || typeof ev.type !== 'string' || ev.type === 'room_members') continue;
         var data = ev.data || {};
@@ -2906,11 +3051,80 @@ window.__ModuleLoader__.load({
         if (seen.has(key)) continue;
         seen.add(key);
         var detail = onlineMessageLine(data.message || ev.message || data.reason || data.error);
-        var technical = detail && text.indexOf(detail) < 0 && /[a-z]{3}/i.test(detail) &&
-          (/error|failed|unavailable|incomplete|failure/.test(ev.type) || data.status === 'failed');
-        rows.push({ key: key, time: ts ? new Date(ts).toLocaleTimeString() : '', text: text, detail: technical ? detail : '' });
+        // 同一批的连续进度只显示最新值，相同结果只显示一次。原始回执仍由桥接层保留。
+        var progress = data.status === 'sending' || data.status === 'receiving';
+        var receipt = ev.type === 'batch_files' && data.proposal && data.peerId && data.session && data.peerSession && data.digest
+          ? JSON.stringify([data.scope?.carrierSessionId, data.scope?.partyEpoch, data.role, data.peerId, data.session,
+              data.peerSession, data.proposal, data.digest, data.status, progress ? data.total : text, detail]) : '';
+        if (receipt && receipt === lastReceipt) continue;
+        lastReceipt = receipt;
+        var issue = onlineActivityIssue(ev.type, data);
+        var technical = issue && detail && text.indexOf(detail) < 0 && /[a-z]{3}/i.test(detail);
+        rows.push({ key: key, time: ts ? new Date(ts).toTimeString().slice(0, 8) : '', text: text,
+          detail: technical ? detail : '', issue: issue, previousSession: previousSession, event: ev });
+        if (ev.type === 'cancelled' && data.scope === 'session') previousSession = true;
       }
       return rows;
+    }
+
+    function onlineStartupWait(boot) {
+      var waiting = [];
+      if (boot.stage && boot.stage !== 'ready') waiting.push('内核初始化');
+      if (boot.onloadPending) waiting.push('游戏加载回调');
+      if (boot.extensionLoading) waiting.push('扩展加载');
+      if (boot.documentState && boot.documentState !== 'complete') waiting.push('页面加载');
+      if (boot.canUseTs === null) waiting.push('游戏的 TypeScript 检查');
+      return '联机助手已加载，心跳尚未启动。' + (waiting.length ? '正在等待' + waiting.join('、') + '。' : '');
+    }
+
+    // 摘要只使用已筛选的字段，供玩家直接复制。异常记录与导出时的状态分开。
+    function onlineDiagnosticSummary(report, statusHint) {
+      var k = report.kernel, boot = report.startup, v = report.versions, room = report.room;
+      var current, advice;
+      if (!k.configured) {
+        current = '工坊尚未启用游戏目录。'; advice = '请在工坊设置中选择并保存游戏目录。';
+      } else if (k.installed === 'missing') {
+        current = '联机内核未安装。'; advice = '请安装内核，在无名杀中启用「联机助手」后重启游戏。';
+      } else if (k.installed !== 'ok') {
+        current = k.installed === 'stale' ? '游戏目录中的内核与工坊版本不一致。' : '无法确认内核安装状态。';
+        advice = '请先核对游戏目录和工坊的内核安装提示。';
+      } else if (k.listenerError) {
+        current = '本机心跳服务启动失败。'; advice = '请检查本机端口是否可用。';
+      } else if (k.restartRequired) {
+        current = '内核已安装，运行版本或协议尚未就绪。'; advice = '请完全退出并重启无名杀。';
+      } else if (k.heartbeat === 'delayed') {
+        current = statusHint;
+      } else if (k.heartbeat === 'offline') {
+        if (k.portMatch === false || k.credentialMatch === false || ['missing','invalid'].includes(k.binding)) {
+          current = '游戏的绑定配置缺失或与当前 DSH 不匹配。'; advice = '请核对游戏目录，再点「绑定到此 DSH」。';
+        } else if (boot && boot.timer === false) {
+          current = onlineStartupWait(boot);
+          advice = '若持续停在这里，请保留游戏窗口并发送完整报告。';
+        } else {
+          current = (k.portMatch && k.credentialMatch ? '已绑定此 DSH，' : '') + '未收到游戏心跳。';
+          advice = '请启动对应目录的无名杀，确认「联机助手」已开启。若已重启仍离线，请同时提供游戏控制台中联机助手的首条报错。';
+        }
+      } else {
+        current = '本机心跳正常' + (room.role ? ' · ' + (room.role === 'host' ? '房主' : '客机') : '');
+        if (room.transferBusy) current += ' · 正在补传';
+        else if (room.phase || room.lobbyPhase) current += ' · ' + onlinePhaseText(room.lobbyPhase, room);
+        advice = statusHint;
+      }
+      var lines = [current];
+      if (advice) lines.push(advice);
+      var issue = report.activity.findLast(function (item) { return item.issue; });
+      if (issue) {
+        var reason = { 'settlement-timeout':'结算确认超时', 'file-permission':'文件访问权限不足', 'heartbeat-lost':'对方心跳中断' }[issue.reason];
+        var step = { batch_files:'补传文件', batch_consent:'补传授权', batch_activation:'扩展启用', manifest_check:'包体检',
+          'settlement-incomplete':'结算确认', 'plugin-room-return-failed':'返回插件房间', ext_error:'扩展运行', room_closed:'玩家连接' }[issue.type];
+        lines.push([issue.previousSession ? '历史异常' : '最近异常', issue.time, issue.peerOrdinal ? '客机 ' + issue.peerOrdinal : '',
+          step, reason || (step ? '未完成' : '联机操作未完成')].filter(Boolean).join(' · '));
+      }
+      lines.push(['工坊 ' + (v.plugin || '版本未知'), '无名杀目录 ' + (v.gameDirectory || '版本未知'),
+        boot && boot.gameVersion && boot.gameVersion !== v.gameDirectory && '运行游戏 ' + boot.gameVersion,
+        '随包内核 ' + (v.bundledKernel || '版本未知'),
+        v.lastHeartbeatKernel && v.lastHeartbeatKernel !== v.bundledKernel && '上次心跳内核 ' + v.lastHeartbeatKernel].filter(Boolean).join(' · '));
+      return lines;
     }
 
     // 导出时仅组装诊断所需的字段。原始事件、用户文本和网络配置不进入报告。
@@ -2919,22 +3133,58 @@ window.__ModuleLoader__.load({
       var d = b.delivery || {}, last = d.last || {}, link = b.cfg && b.cfg.link || {};
       function pick(value, items) { return items.indexOf(value) >= 0 ? value : null; }
       function count(n, max) { return Number.isSafeInteger(n) && n >= 0 && n <= max ? n : null; }
+      function version(v) { return typeof v === 'string' && /^\d{1,4}(?:\.\d{1,4}){2,3}$/.test(v) ? v : null; }
+      // 诊断只导出已知步骤和结果。忽略界面筛选，按发生顺序排列。
+      var steps = ['invite_ready','answer_ready','guest_connected','session_established','entering_room','room_closed','cancelled','error',
+        'manifest_check','manifest_diff','batch_consent','batch_files','batch_activation','batch_upgrade','transfer_failed','ext_error',
+        'native-seated','native-round-ended','native-terminal-applied','native-settlement-unavailable','settlement-fence','settlement-applied-ack',
+        'settlement-incomplete','settlement-complete','plugin-room-return-preparing','plugin-room-ready','plugin-room-return-failed',
+        'next-preparing','next-committed','next-native-seated','next-preparation-cancelled','settled-party-recovered','settled-party-recovery-failed'];
+      var activity = onlineActivityRows(b, b.events || []).filter(function (row) {
+        return steps.includes(row.event.type) || (row.event.type === 'info' && row.issue);
+      });
       var portMatch = null;
       try {
         var url = new URL(k.boundApi);
         if (status.bridgePort) portMatch = Number(url.port || (url.protocol === 'https:' ? 443 : 80)) === Number(status.bridgePort);
       } catch (_) {}
       var seats = Array.isArray(s.members) ? s.members.slice(0, 32) : [];
-      return {
-        schema: 'noname-kit/online-diagnostics/1', generatedAt: new Date().toISOString(),
+      var boot = b.startup, stages = ['env-ready','native-unavailable','mqtt-loaded','modules-loaded','inits-done','ready'];
+      function flag(value) { return typeof value === 'boolean' ? value : null; }
+      var report = {
+        schema: 'noname-kit/online-diagnostics/1', generatedAt: new Date().toISOString(), summary: null,
+        versions: { plugin: version(status.pluginVersion), gameDirectory: version(status.gameVersion),
+          bundledKernel: version(status.kernelVersion), lastHeartbeatKernel: version(b.kernelVersion) },
+        startup: boot ? { gameVersion: version(boot.gameVersion), kernelVersion: version(boot.kernelVersion),
+          role: pick(boot.role, ['ordinary']), stage: pick(boot.stage, stages), timer: flag(boot.timer),
+          documentState: pick(boot.documentState, ['loading','interactive','complete']),
+          onloadPending: flag(boot.onloadPending), extensionLoading: flag(boot.extensionLoading),
+          canUseTs: flag(boot.canUseTs), jitReloaded: flag(boot.jitReloaded),
+          ageMs: count(Date.now() - boot.at, 30000) } : null,
         kernel: { installed: pick(k.state, ['ok','missing','unknown','stale']), restartRequired: status.runtimeStatus === 'restart_required',
+          configured: !!status.active, binding: pick(k.bridgeConfig, ['ok','missing','invalid']), lastBootStage: pick(b.bootStage, stages),
           heartbeat: pick(b.health, ['healthy','delayed','offline']) || (b.online ? 'healthy' : 'offline'),
           ageMs: count(b.heartbeatAgeMs, 86400000), listenerError: !!status.bridgeError,
           portMatch: portMatch, credentialMatch: typeof k.tokenMatches === 'boolean' ? k.tokenMatches : null },
+        activity: activity.reverse().map(function (row) {
+          var ev = row.event, data = ev.data || {};
+          var entry = { time: row.time, type: ev.type, issue: row.issue, previousSession: row.previousSession };
+          var outcome = pick(data.status, ['pending','unverified','verified','closed','preparing','accepting','rejecting','authorized_paused',
+            'declined','cancelled','expired','disconnected','failed','starting','waiting_receiver','receiving','sending','committing',
+            'activation_pending','committed','committed_activation_required','recovery_required','unknown']);
+          if (outcome) entry.status = outcome;
+          if (count(data.peerOrdinal, 32)) entry.peerOrdinal = data.peerOrdinal;
+          var reason = data.message || ev.message || data.reason;
+          if (row.issue && onlineSettlementTimeout(reason)) entry.reason = 'settlement-timeout';
+          else if (row.issue && /heartbeat-dead/i.test(reason)) entry.reason = 'heartbeat-lost';
+          else if (row.issue && /无权设置扩展目录或文件的权限|EACCES|EPERM/i.test(reason)) entry.reason = 'file-permission';
+          return entry;
+        }),
         delivery: { supported: d.supported === true, pending: count(d.pending, 32), attempts: count(last.attempts, 5),
           operation: pick(last.action, ['create_room','join_room','join_invite','invite_refresh','accept_answer','restart_room','retry_round','retry_peer','resume_seat','manual_seat','network_settings','network_check','set_mode','cancel','manifest_recheck','batch_request','batch_decision','batch_cancel','batch_reload','batch_retry','set_config']),
           status: pick(last.status, ['queued','sent','received','done','failed','retired','expired','unconfirmed']) },
         room: { role: pick(b.role, ['host','guest']), published: s.roomCodeAvailable === true,
+          lobbyPhase: pick(s.phase, Object.keys(ONLINE_PHASE_TEXT)),
           linkType: pick(link.remote, ['host','srflx','prflx','relay']) || pick(link.kind, ['direct','p2p','relay']),
           signal: ['primary','backup'].map(function (key) { return pick(s.signalPaths && s.signalPaths[key], ['checking','online','offline','delayed']); }),
           links: (Array.isArray(s.peerLinks) ? s.peerLinks.slice(0, 64) : []).map(function (row) {
@@ -2950,10 +3200,13 @@ window.__ModuleLoader__.load({
               phase: pick(m && m.phase, ['accepted','binding','awaiting-bind-ready','seating','confirming','activating','entered','paused','releasing']) };
           }) }
       };
+      report.summary = onlineDiagnosticSummary(report, onlineStatusHint(b));
+      return report;
     }
 
     function onlineStatusHint(bridge) {
-      if (bridge.health === 'delayed') return '本机心跳延迟，正在等待游戏响应。房间状态暂时保留，请勿重复绑定或建房。';
+      if (bridge.health === 'delayed') return bridge.startup?.timer === false ? onlineStartupWait(bridge.startup)
+        : '本机心跳延迟，正在等待游戏响应。房间状态暂时保留，请勿重复绑定或建房。';
       if (!bridge.online) return '';
       var last = bridge.delivery && bridge.delivery.last, s = bridge.state || {}, fault = s.lastLinkFault;
       if (last && Date.now() - last.at < 15000) {
@@ -2965,11 +3218,11 @@ window.__ModuleLoader__.load({
       if (!fault || Date.now() - fault.at > 60000) return '';
       if (fault.kind === 'signal') return '最近一次异常出在房号信令。请检查信令服务或改用邀请码，已建立的游戏连接可继续使用。';
       if (fault.kind === 'p2p') return '最近一次异常出在玩家间的游戏连接。请检查双方网络和房间成员状态。';
-      if (fault.kind === 'engine') return '最近一次异常出在游戏载入或入座。请查看房间内每位玩家的状态和下方动态。';
+      if (fault.kind === 'engine') return '最近一次异常来自游戏窗口，请查看联机日志。';
       return '';
     }
 
-    function onlineKernelOfflineHint(kernel, pageLocation, bridgePort, bridgeError) {
+    function onlineKernelOfflineHint(kernel, pageLocation, bridgePort, bridgeError, startup) {
       if (!kernel || kernel.state === 'missing') return '内核尚未安装。先点「安装内核」，再到无名杀中启用「联机助手」。';
       if (bridgeError) return '内核离线：' + bridgeError + '。请检查本机端口是否可用，稍后自动重试。';
       var port = bridgePort ? String(bridgePort) : '';
@@ -2992,6 +3245,7 @@ window.__ModuleLoader__.load({
         return '内核离线：桥配置缺失或无法读取。点「绑定到此 DSH」重新保存本机绑定。';
       }
       var matched = port && boundPort === port && kernel.tokenMatches === true;
+      if (matched && startup && startup.timer === false) return onlineStartupWait(startup);
       return '内核离线：' + (matched ? '已绑定到此 DSH（端口 ' + port + '），无需重复绑定。' : '') +
         '未收到游戏心跳。请启动工坊设置中对应的无名杀。若无名杀已打开，请确认「扩展」菜单中的「联机助手」已启用；列表中没有它时，开启「设置→通用→自动导入扩展」并完全重启无名杀。';
     }
@@ -3000,6 +3254,7 @@ window.__ModuleLoader__.load({
       var roomOpenerRef = React.useRef(null);
       var statusState = React.useState(null);
       var status = statusState[0], setStatus = statusState[1];
+      var locked = !!status?.phoneEngine;
       var modeState = React.useState('identity');
       var roomMode = modeState[0], setRoomMode = modeState[1];
       var roomPopState = React.useState(false);
@@ -3064,7 +3319,9 @@ window.__ModuleLoader__.load({
        * null=加载中,字符串=失败原因 */
       var avListState = React.useState(null);
       var avatarList = avListState[0], setAvatarList = avListState[1];
+      var loadAvatars = !!status && !locked;
       React.useEffect(function () {
+        if (!loadAvatars) return;
         var alive = true;
         fetch('/noname-kit-api/online/avatars').then(function (r) {
           return r.json().then(function (d) { return { code: r.status, d: d } });
@@ -3075,7 +3332,7 @@ window.__ModuleLoader__.load({
           else setAvatarList((res.d && res.d.error) || '扫描失败');
         }, function () { if (alive) setAvatarList('插件服务不可达'); });
         return function () { alive = false; };
-      }, []);
+      }, [loadAvatars]);
       var bindBusyRef = React.useRef(false);
       var statusRequests = React.useRef({ issued: 0, applied: 0 });
       function refreshOnlineStatus(alive, savedNote) {
@@ -3098,6 +3355,7 @@ window.__ModuleLoader__.load({
         });
       }
       React.useEffect(function () {
+        if (locked) return;
         var alive = true;
         var tick = function () {
           if (!bindBusyRef.current) refreshOnlineStatus(function () { return alive; });
@@ -3105,7 +3363,7 @@ window.__ModuleLoader__.load({
         tick();
         var timer = setInterval(tick, 1500);
         return function () { alive = false; clearInterval(timer); };
-      }, []);
+      }, [locked]);
       React.useEffect(function () {
         var cfg = status && status.bridge && status.bridge.cfg;
         if (!cfg) return;
@@ -3195,9 +3453,11 @@ window.__ModuleLoader__.load({
         }, function () { if (!quiet) setNote('❌ 插件服务不可达'); return { ok: false, error: '插件服务不可达' }; });
       };
       var diagState = React.useState('');
+      var issuesOnly = React.useState(false);
       function exportDiagnostics() {
-        var report = JSON.stringify(onlineDiagnosticReport(status), null, 2);
-        diagState[1](report);
+        var data = onlineDiagnosticReport(status);
+        var report = JSON.stringify(data, null, 2);
+        diagState[1]({ time: new Date(data.generatedAt).toTimeString().slice(0, 8), summary: data.summary.join('\n'), json: report });
         try {
           var target = document.createElement('a');
           var local = URL.createObjectURL(new Blob([report], { type: 'application/json' }));
@@ -3273,6 +3533,9 @@ window.__ModuleLoader__.load({
         }
       };
       if (!status) return e('div', 'nnk-hint', '正在获取联机状态…');
+      if (locked) return h('section', { className: 'nnk-card nnk-online-status', role: 'status' },
+        e('div', 'nnk-online-title', h('b', null, '🔒 手机本地联机已锁定')),
+        e('div', 'nnk-hint', status.reason));
       if (status.fetchFailed) return e('div', 'nnk-err', '❌ 联机状态获取失败(插件服务不可达)——确认 dsh 正在运行,恢复后本页几秒内自动重试。');
       /* 同时保护派生数据计算与页面渲染，将异常交给可见错误提示；try 内的 var 保持组件作用域可见。 */
       try {
@@ -3365,7 +3628,7 @@ window.__ModuleLoader__.load({
           title: '📨 回执码已生成——发回给房主',
           onClose: function () { setAnswerPopupDismissed(code) },
           body: h('div', {},
-            e('div', 'nnk-hint', '把回执码整段发给房主,房主粘贴后点「连接」,连接成功后自动进房。房主没回音时在工坊动态看进度。'),
+            e('div', 'nnk-hint', '把回执码整段发给房主，房主粘贴后点「连接」，连接成功后自动进房。可在联机日志查看进度。'),
             codeAgeText(ev.ts) ? h('div', { className: 'nnk-hint', style: { color: 'var(--dsw-alias-state-warning-primary, #b8860b)' } }, codeAgeText(ev.ts)) : null,
             e('div', 'nnk-label', '回执码(整段复制)'),
             h('textarea', { className: 'nnk-textarea nnk-code', readOnly: true, value: code }),
@@ -3885,7 +4148,7 @@ window.__ModuleLoader__.load({
           var qEv = onlinePickEvent(evs, 'ext_quarantined');
           return h('div', { style: { marginTop: '6px' } },
             qEv ? e('div', 'nnk-hint', '本页记录到自动隔离:' + ((qEv.data && qEv.data.ext) || '?') + '(0.3.5 起已不再自动隔离)。') : null,
-            h('button', { className: 'nnk-copy', onClick: function () { setNote('↩️ 正在请求清空隔离名单，请查看动态。'); sendCmd('clear_quarantine', {}); } }, '↩️ 重置隔离名单(清空历史拉黑,重启游戏生效)'));
+            h('button', { className: 'nnk-copy', onClick: function () { setNote('↩️ 正在请求清空隔离名单，请查看联机日志。'); sendCmd('clear_quarantine', {}); } }, '↩️ 重置隔离名单(清空历史拉黑,重启游戏生效)'));
         })();
         if (!diffEv || !diffEv.data) {
           return h('div', { className: 'nnk-card', 'data-nnk-manifest': true },
@@ -4277,7 +4540,7 @@ window.__ModuleLoader__.load({
       function renderOnlinePanel() {
         var roomSignalLost = hasSignalFailure();
         var noCodeText = roomSignalLost ? '房号暂不可用' : '通过邀请码加入';
-        var activityRows = onlineActivityRows(bridge, evs);
+        var activityRows = onlineActivityRows(bridge, evs).filter(function (row) { return !issuesOnly[0] || row.issue; }).slice(0, 20);
         var network = bridge.cfg?.network || {};
         var unsaved = identityEdited || idSave?.pending || sigUrl !== sigSavedUrl ||
           (transferLimitDraft !== null && transferLimitDraft !== transferLimitCfg) ||
@@ -4293,10 +4556,14 @@ window.__ModuleLoader__.load({
         h('div', { className: 'nnk-card nnk-dash-full nnk-online-status' },
           e('div', 'nnk-online-title', h('b', { className: 'nnk-ui-text' }, '🌐 联机助手'),
             h('button', { className: 'nnk-smallbtn', onClick: exportDiagnostics }, '导出诊断报告')),
-          diagState[0] ? h('div', { className: 'nnk-hint' },
-            '报告仅在本机生成。若没有弹出下载，可复制下方内容。',
-            h('button', { className: 'nnk-smallbtn', onClick: function () { diagState[1](''); } }, '收起报告'),
-            h('textarea', { readOnly: true, rows: 5, style: { width: '100%' }, value: diagState[0], onFocus: function (ev) { ev.target.select(); } })) : null,
+          diagState[0] ? h('div', { className: 'nnk-online-report' },
+            h('b', null, '诊断摘要 · ' + diagState[0].time),
+            h('div', { className: 'nnk-hint', style: { whiteSpace: 'pre-line' }, 'data-nnk-literal': true }, diagState[0].summary),
+            e('div', 'nnk-row',
+              h('button', { className: 'nnk-smallbtn', onClick: function () { copyText(diagState[0].summary); } }, '复制摘要'),
+              h('button', { className: 'nnk-smallbtn', onClick: function () { diagState[1](''); } }, '收起报告')),
+            h('details', { className: 'nnk-hint' }, h('summary', null, '查看完整报告（仅在本机生成）'),
+              h('textarea', { readOnly: true, rows: 7, style: { width: '100%' }, value: diagState[0].json, onFocus: function (ev) { ev.target.select(); } }))) : null,
           onlineStatusHint(bridge) ? e('div', 'nnk-hint', onlineStatusHint(bridge)) : null,
           status.batchRecovery && status.batchRecovery.status!=='none'
             ? h('div', {className:'nnk-err'},
@@ -4337,8 +4604,8 @@ window.__ModuleLoader__.load({
                   bridgeLimited
                     ? e('span', 'nnk-hint', '内核已连接，但房间状态不完整。暂时无法操作，状态恢复后会自动继续。')
                     : bridgeOnline ? e('span', 'nnk-ok', '🟢 内核在线(游戏运行中)')
-                    : bridge.health === 'delayed' ? null : e('span', 'nnk-hint', onlineKernelOfflineHint(kernel, location, status.bridgePort, status.bridgeError))),
-                (bridge.cfg && Array.isArray(bridge.cfg.virtualIps) && bridge.cfg.virtualIps.length)
+                    : bridge.health === 'delayed' ? null : e('span', 'nnk-hint', onlineKernelOfflineHint(kernel, location, status.bridgePort, status.bridgeError, bridge.startup))),
+                (bridgeOnline && bridge.cfg && Array.isArray(bridge.cfg.virtualIps) && bridge.cfg.virtualIps.length)
                   ? e('div', 'nnk-ok', '🛰 直连地址已就绪:' + bridge.cfg.virtualIps.join('、') + '（虚拟网卡或公网 IPv6 候选，实际互通情况可在「联机前检测」中确认）')
                   : null,
                 /* 兼容只上报单条线路的旧内核。 */
@@ -4455,15 +4722,20 @@ window.__ModuleLoader__.load({
             renderFoldCard('network', '高级网络设置', renderNetworkSettings)),
             h('div', { key: 'col-info', className: 'nnk-col nnk-online-diagnostics' },
             h('div', { className: 'nnk-card nnk-online-events' },
-              e('div', 'nnk-online-title', h('b', { className: 'nnk-ui-text' }, '📡 动态')),
+              e('div', 'nnk-online-title', h('b', { className: 'nnk-ui-text' }, '📡 联机日志'),
+                h('button', { className: 'nnk-smallbtn', 'aria-pressed': issuesOnly[0], onClick: function () { issuesOnly[1](!issuesOnly[0]); } },
+                  issuesOnly[0] ? '查看全部' : '只看异常')),
               (!bridge.online || bridge.health === 'delayed') && activityRows.length ? e('div', 'nnk-hint', bridge.health === 'delayed' ? '心跳延迟，以下为上次收到的动态。' : '内核离线，以下为历史动态。') : null,
               h('div', { className: 'nnk-log' }, activityRows.length
                 ? activityRows.map(function (row) {
-                  return h('div', { key: row.key, className: 'nnk-break' }, (row.time ? row.time + ' · ' : '') + row.text,
-                    row.detail ? h('details', { className: 'nnk-hint' }, h('summary', null, '查看错误详情'),
-                      h('span', { 'data-nnk-literal': true }, row.detail)) : null);
+                  return h('div', { key: row.key, className: 'nnk-log-row' },
+                    h('div', { className: 'nnk-log-time' }, row.time,
+                      row.previousSession ? h('span', null, '历史') : null, row.issue ? h('strong', null, '异常') : null),
+                    h('div', { className: 'nnk-break' }, row.text,
+                      row.detail ? h('details', { className: 'nnk-hint' }, h('summary', null, '查看错误详情'),
+                        h('span', { 'data-nnk-literal': true }, row.detail)) : null));
                 })
-                : h('div', { className: 'nnk-hint' }, '暂无动态。'))),
+                : h('div', { className: 'nnk-hint' }, issuesOnly[0] ? '近期日志中没有异常。' : '暂无联机记录。'))),
             renderBatchProposals(),
             renderManifestCard(evs, hostFlow, false, !roomPopupOpen),
             renderFoldCard('help', '📖 怎么用', function () { return h('div', {},
@@ -5587,7 +5859,7 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'nnk-panel-body' },
           sid
-            ? h(WorkshopView, { sessionId: sid, sessions: sessions, uiSession: uiSession, taskNavigation: props.taskNavigation, followCurrentSession: true })
+            ? h(WorkshopView, { sessionId: sid, sessions: sessions, uiSession: uiSession, taskNavigation: props.taskNavigation, renderFactorySlot: props.renderFactorySlot, followCurrentSession: true })
             : e('div', 'nnk-hint', '当前没有会话——先新建会话,再用工坊派任务。')
         )
       );
@@ -5698,7 +5970,7 @@ window.__ModuleLoader__.load({
       var chat = props.renderFactorySlot('conversation.content', {
         variant:'embedded', phase:'active', hero:false,
       }, { slots:{ views:ProjectChatView } });
-      return React.createElement(ready[0], { key:sid, sessionId:sid, host:host, chat:chat, autoSupplement:supplement, startInChat:host.taskChat === sid, onExit:exit, prepareDispatch:prepareDispatch });
+      return React.createElement(ready[0], { key:sid, sessionId:sid, host:host, renderFactorySlot:props.renderFactorySlot, chat:chat, autoSupplement:supplement, startInChat:host.taskChat === sid, onExit:exit, prepareDispatch:prepareDispatch });
     }
     function registerProject(ctx, slots, sessions, uiSession, taskNavigation) {
       if (typeof slots.registerFactory !== 'function' || typeof ctx.inject !== 'function') return;
@@ -5727,6 +5999,7 @@ window.__ModuleLoader__.load({
 
     exports.apply = function (ctx) {
       ctx.effect(mountMotionLifecycle);
+      ctx.effect(mountPhoneViewport);
       var slots = ctx.get('slots');
       var sessions = ctx.get('sessions');
       // uiSession 容错取:不进 inject——某版缺这个服务时只降级「当前会话」读法,不拖垮插件

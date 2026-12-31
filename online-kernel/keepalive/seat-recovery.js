@@ -1,5 +1,6 @@
 // A seat belongs to a pair of live engine documents. Only their RTC transport can be replaced.
 const VERSION = 'nnk-seat/1';
+export const PEER_LEFT = '对方已离开联机房间';
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_FRAMES = 1024;
 const UUID = /^[a-f0-9-]{36}$/;
@@ -78,7 +79,7 @@ export class SeatRecovery {
   receive(frame) {
     if (!this.enabled) return false;
     if (frame.kind === 'seat-leave') {
-      this.owner.stopTransport('对方已离开联机房间');
+      this.owner.stopTransport(PEER_LEFT);
       return true;
     }
     if (frame.kind === 'seat-ack') {

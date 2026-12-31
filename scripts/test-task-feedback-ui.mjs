@@ -154,7 +154,7 @@ try {
   }
 
   const client = await readFile(new URL('../client.js', import.meta.url), 'utf8')
-  const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'WriteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'fieldLabelParts', 'splitAudioPaths', 'PathInput', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
+  const parts = ['h', 'e', 'parseBlock', 'CompleteCard', 'WriteCard', 'readCurrentSessionId', 'prepareTaskDispatch', 'fieldLabelParts', 'splitAudioPaths', 'phoneLayout', 'PathInput', 'TaskListContent'].map(name => extractFunction(client, name)).join('\n')
   const requests = [], prompts = [], boundIds = []
   let currentId = '当前会话', currentPreset = 'standard', afterFeedback
   let pendingRequests = 0, listOffline = false

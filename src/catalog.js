@@ -3,6 +3,7 @@ import { join, resolve, relative, isAbsolute, basename } from 'node:path'
 import { sourceModel, builtinTipNames } from './module-parser.js'
 import { createHash } from 'node:crypto'
 import { pageRead } from './package-read.js'
+import { builtinRoot } from './detect.js'
 
 const KINDS = ['character', 'card', 'mode']
 const SOURCES = ['builtin', 'extension']
@@ -110,6 +111,8 @@ function normalizeOptions(options, reading = false) {
 }
 
 async function collectPackages(root, options, coverage, budget) {
+  const builtin = builtinRoot(root)
+  const engineFile = slash(relative(root, join(builtin, 'noname.js')))
   const candidates = []
   async function category(source, kind, categoryDir) {
     let entries
@@ -135,10 +138,10 @@ async function collectPackages(root, options, coverage, budget) {
       }
       const expected = directory ? slash(relative(root, join(categoryDir, entry.name, source === 'extension' ? 'extension.js' : 'index.js'))) : files[0]?.file
       const entryFile = files.find(f => f.file === expected)?.file || files[0]?.file || null
-      candidates.push({ source, kind, pack, entryFile, files })
+      candidates.push({ source, kind, pack, entryFile, files, engineFile: source === 'builtin' ? engineFile : 'noname.js' })
     }
   }
-  if (options.source !== 'extension') for (const kind of KINDS.filter(k => options.kind === 'all' || options.kind === k)) await category('builtin', kind, join(root, kind))
+  if (options.source !== 'extension') for (const kind of KINDS.filter(k => options.kind === 'all' || options.kind === k)) await category('builtin', kind, join(builtin, kind))
   if (options.source !== 'builtin') await category('extension', null, join(root, 'extension'))
   return candidates
 }
@@ -153,7 +156,7 @@ function modelPackage(candidate, coverage, projectEntry) {
     const model = sourceModel(f.code, {
       file: f.file, modules, allModules: candidate.source === 'extension', catalog: true,
       projectEntry: projectEntry && (data => projectEntry(data, candidate.pack)),
-      engineFile: candidate.source === 'extension' ? 'noname.js' : undefined,
+      engineFile: candidate.engineFile,
     })
     names = model.displayNames
     if (projectEntry) candidate.characterText = model.characterText
@@ -238,9 +241,10 @@ export function characterPacks(dir, source, projectEntry) {
 
 // 仅在武将包中找不到提示词时补读公共词典和卡牌名。旧版本可以没有这些文件。
 export async function supplementTips(root, missing, names) {
+  const library = join(builtinRoot(root), 'noname', 'library')
   for (const file of ['poptip.js', 'zhanfa.js']) {
     try {
-      const { code } = await readJs(root, join(root, 'noname', 'library', file))
+      const { code } = await readJs(root, join(library, file))
       builtinTipNames(code, names)
     } catch {}
   }

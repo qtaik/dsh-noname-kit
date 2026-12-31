@@ -1,6 +1,7 @@
 import {TransportOwner} from './transport-owner.js';
 import {InitialConnector} from './initial-connector.js';
 import {SessionRegistry} from './session-registry.js';
+import {PEER_LEFT} from './seat-recovery.js';
 import {LobbyOwner} from './lobby-owner.js';
 import {EngineBindingManager} from './engine-binding.js';
 import {InitialPartyCoordinator} from './initial-party.js';
@@ -30,25 +31,30 @@ export class CarrierRuntime {
     const event=(name,data={})=>{
       if(!this.leaving&&!this.stopped){
         const kind=name==='room-publication-failed'?'signal':name==='initial-operation-failed'?data.kind:
-          name==='transport-stopped'?'p2p':name==='error'&&data.roundId?'engine':null;
+          name==='transport-stopped'&&!data.completed?'p2p':name==='error'&&data.roundId?'engine':null;
         if(kind)this.lastLinkFault={kind,at:Date.now()};
         if(name==='room-ice-retry')bridge.emit('info',{message:'首次连接尚未打通，正在自动重试，无需重新输入房号。'});
       }
       const row={at:Date.now(),name,data:clone(data)};this.events.push(row);if(this.events.length>160)this.events.shift();if(name==='error')onDisplay(data.message,true);};
     this.event=event;this.sessions=new SessionRegistry({onStopped:record=>{
       if(this.transferRequest?.peerId===record.peerId)this.clearTransferRequest(this.transferRequest,'连接已结束，本次重新传输已取消。');
-      this.recovery?.captureBeforeDisconnect(record.peerId);this.identities.delete(record.peerId);
+      // 已返回插件房间且原队伍已全部离开时，直接走已结束对局的回收流程。
+      const completed=this.recovery?.captureBeforeDisconnect(record.peerId)&&
+        this.coordinator.round?.phase==='plugin-room'&&this.recovery.status().canRecover;
+      this.identities.delete(record.peerId);
       const r=this.coordinator?.round;
       const enrolled=r&&record.lease&&['partySessionId','roundId','operationId'].every(key=>record.lease[key]===r[key]);
       const participant=this.coordinator?.role==='guest'?record.peerId===this.coordinator.guestPeer:this.coordinator?.members.has(record.peerId)||r?.continuationPeers?.includes(record.peerId);
       const inParty=enrolled||r?.continuationPeers?.includes(record.peerId);
       const released=!this.leaving&&inParty&&participant&&this.coordinator.releaseDisconnected(r,record.peerId);
-      this.coordinator?.unregister(record.peerId);this.lobby?.onSessionChanged();
-      const interrupted=!released&&!this.leaving&&r&&!r.failed&&inParty&&participant;
+      const cleanup=this.coordinator?.unregister(record.peerId);
+      if(completed&&cleanup)this.coordinator.cleanupPromise=cleanup;
+      this.lobby?.onSessionChanged();
+      const interrupted=!completed&&!released&&!this.leaving&&r&&!r.failed&&inParty&&participant;
       const {peerLabel}=transferPeerDisplay(record,this.coordinator.role);
       if(interrupted)this.coordinator.fail(r,Error(peerLabel+'本局已中断：'+record.reason));
       if(!this.leaving)this.recovery?.maybeRecover().catch(error=>bridge.emit('error',{message:'旧局回收未完成：'+error.message}));
-      event('transport-stopped',record);
+      event('transport-stopped',{...record,completed:completed||(!r&&record.reason===PEER_LEFT)});
       if(!interrupted&&!released&&!this.leaving)bridge.emit('room_closed',{peerLabel,reason:record.reason});
       this.update();
     },onEvent:event});
@@ -281,7 +287,7 @@ export class CarrierRuntime {
     return this.autoTransferEnabled()&&this.transferRequest===ticket&&!ticket.done&&!this.stopped&&!this.leaving&&this.transfer===ticket.transfer&&this.manifest===ticket.manifest&&this.coordinator===ticket.coordinator&&!ticket.coordinator.closed&&ticket.coordinator.role==='host'&&sameTransferScope(this.manifestScope(),ticket.scope)&&this.sessions.get(ticket.peerId)?.connectionSessionId===ticket.connectionSessionId&&this.sessions.getOwner(ticket.peerId)===ticket.owner&&this.sessions.peerForActualOwner(ticket.owner)===ticket.peerId&&this.sessions.isLive(ticket.peerId)&&!ticket.owner.stopped;
   }
   clearTransferRequest(ticket,message='',error=false){
-    if(this.transferRequest!==ticket)return;clearTimeout(ticket.timer);ticket.timer=null;ticket.done=true;this.transferRequest=null;
+    if(this.transferRequest!==ticket)return;ticket.done=true;this.transferRequest=null;
     if(message&&!this.stopped)this.nnk.modules.bridge.emit(error?'error':'info',{message});
   }
   requestTransfer(args){
@@ -295,8 +301,7 @@ export class CarrierRuntime {
     if(state.pending||state.pendingScans||this.manifestCollection)throw Error('包体检正在进行，请完成后再重新传输');
     const owner=this.sessions.getOwner(args.peerId),record=this.sessions.get(args.peerId);
     if(!record||!owner||owner.stopped||!this.sessions.isLive(args.peerId)||this.sessions.peerForActualOwner(owner)!==args.peerId)throw Error('当前对端连接已结束');
-    const ticket={peerId:args.peerId,scope:clone(args.scope),owner,connectionSessionId:record.connectionSessionId,coordinator:this.coordinator,manifest:this.manifest,transfer:this.transfer,request:null,state:'checking',done:false,timer:null};this.transferRequest=ticket;
-    ticket.timer=setTimeout(()=>{if(this.transferRequest===ticket){this.clearTransferRequest(ticket,'本次体检未能及时完成，请重新体检后再试。',true);this.update();}},16000);ticket.timer.unref?.();
+    const ticket={peerId:args.peerId,scope:clone(args.scope),owner,connectionSessionId:record.connectionSessionId,coordinator:this.coordinator,manifest:this.manifest,transfer:this.transfer,request:null,state:'checking',done:false};this.transferRequest=ticket;
     this.nnk.modules.bridge.emit('info',{message:'正在重新体检，核对缺包后将发起新的补传请求。'});this.update();
     Promise.resolve().then(()=>{
       if(!this.transferRequestCurrent(ticket))throw Error('原连接或会话已更换，本次请求已取消');
@@ -317,7 +322,7 @@ export class CarrierRuntime {
     if(name==='manifest_diff'){
       if(manual){
         if(selected&&this.transferRequestCurrent(ticket)&&ticket.state==='checking'){
-          ticket.state='proposing';clearTimeout(ticket.timer);ticket.timer=null;
+          ticket.state='proposing';
           ticket.transfer.request(ticket.peerId,data).then(offered=>{if(this.transferRequestCurrent(ticket))this.nnk.modules.bridge.emit(offered||data.inventoryVerified===true&&!data.exts?.needsFiles?.length?'info':'error',{message:offered?'新的补传请求已发送，请客机确认本批文件。':data.inventoryVerified!==true?'本次文件摘要未完整核验，未发起补传。':!data.exts?.needsFiles?.length?'本次未发现需要传输的扩展；无需重复下载。':'当前批次未能重新提议，请检查文件事务状态后再试。'});}).catch(()=>{if(this.transferRequestCurrent(ticket))this.nnk.modules.bridge.emit('error',{message:'本次文件清单未能重新采集，请核对本机文件后重试。'});}).finally(()=>{if(this.transferRequest===ticket){this.clearTransferRequest(ticket);this.update();}});
         }
       }else this.transfer.autoOffer(data.peerId,data).catch(error=>this.nnk.modules.bridge.emit('error',{message:'补传提议未能完成：'+error.message}));

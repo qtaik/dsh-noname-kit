@@ -276,6 +276,50 @@ export function createProjectUI(React, parts) {
     },[host,root,search,tree])
     return keys
   }
+  // 旧版 Android WebView 没有 CSS 锚点定位，DSH 会把输入框菜单放在屏幕左上角。
+  function placeChatMenu(event) {
+    if (!document.documentElement.hasAttribute('data-dsh-app-layout') || CSS.supports('anchor-name: --menu')) return
+    const button = event.target.closest('button')
+    if (!button) return
+    requestAnimationFrame(() => {
+      const menu = document.querySelector('body > [role="menu"][data-anchor-side="top"]')
+      if (!menu || !button.isConnected) return
+      const { left, top } = button.getBoundingClientRect()
+      menu.style.maxHeight = `calc(${top - 8}px - var(--dsh-app-inset-top,12px))`
+      const x = Math.max(12, Math.min(left, innerWidth - menu.offsetWidth - 12))
+      menu.style.inset = `auto auto ${innerHeight - top + 4}px ${x}px`
+    })
+  }
+  function ExportProject({folder,phone}) {
+    const [result,show]=state(null)
+    const path=ref(null)
+    function copyPath(){
+      // DSH Go 的 WebView 拒绝 clipboard.writeText，但允许用户点击时复制所选文字。
+      const selection=window.getSelection()
+      let copied=false
+      try {
+        selection.selectAllChildren(path.current)
+        copied=document.execCommand('copy')
+        if(copied)selection.removeAllRanges()
+      } catch { /* 保留可长按复制的路径 */ }
+      show({...result,note:copied?'路径已复制':'请长按上方路径复制'})
+    }
+    async function pack(){
+      show({pending:true})
+      try {
+        show(await request('project/export',undefined,{
+          method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({folder}),
+        }))
+      } catch(error) { show({error:error.message}) }
+    }
+    return div('export',
+      line(b('打包扩展',pack,result?.pending?'打包中…':'打包扩展','nnp-outline',{disabled:!!result?.pending}),
+        div('muted','ZIP 含包内历史和备份，分享前请检查。')),
+      result&&!result.pending?h('div',{role:'status',className:result.error?'nnp-warning':'nnp-saved'},
+        result.error||'已打包 '+result.count+' 个文件，保存到 ',result.path?h('span',{ref:path},result.path):null,
+        phone&&result.path?line(b('复制路径',copyPath,null,'nnp-outline'),
+          div('muted',result.note||'从「内部存储」按路径找到 ZIP')):null):null)
+  }
   function DownloadImages({selection,onSaved}) {
     const {folder,snapshot,editable,rows}=selection
     const [pack,toPack]=state(editable && rows.every(r=>r.remote.cached))
@@ -413,7 +457,7 @@ export function createProjectUI(React, parts) {
           tabset(keepForm?['home','character','new']:['home','character'])
           active(current=>keepForm && current==='new'?'new':'home')
         }
-        setSettings({dir,folders,pending:false})
+        setSettings({dir,folders,pending:false,phone:res.phoneEngine})
         setFolder(folders.includes(next)?next:folders.length===1?folders[0]:'')
         revise(n=>n+1)
       }).catch(err=>{if(!ac.signal.aborted){fail(err.message);setSettings(v=>({...v,pending:false}))}})
@@ -701,7 +745,8 @@ export function createProjectUI(React, parts) {
     }
     function banner() {
       return div('banner',line(h('span',{className:'nnp-seal'},Array.from(folder)[0]),h('h1',null,folder),quiet(data.version),space(),b('新建',()=>menu('new'),line(icon('plus'),'新建'),'nnp-add')),
-        div('metrics',types.map(k=>b(label(k),()=>go(k),line(h('strong',null,lists[k].length),label(k)),'',{key:k}))))
+        div('metrics',types.map(k=>b(label(k),()=>go(k),line(h('strong',null,lists[k].length),label(k)),'',{key:k}))),
+        h(ExportProject,{key:folderKey,folder,phone:settings.phone}))
     }
     function downloadButton(rows) {
       const available=rows.filter(r=>r.remote&&(!r.remote.cached||data.editable))
@@ -884,7 +929,7 @@ export function createProjectUI(React, parts) {
       legacy(h(TaskListContent,{prepareDispatch:props.prepareDispatch,refreshKey:taskRevision,onList:listTasks,
         focusTask:taskTarget,taskFilter,projectEmpty})))
     const submit=(_,newSession)=>{if(!newSession)showSide(true);newTasks()}
-    return h('div',{className:'nnp-root',ref:root,tabIndex:-1,'data-compact':small||undefined,
+    return h('div',{className:'nnp-root',ref:root,tabIndex:-1,'data-dsh-adapt':'off','data-compact':small||undefined,
       style:{'--left':sizes.left+'px','--right':sizes.right+'px','--bottom':sizes.bottom+'px'}},
       h('link',{rel:'stylesheet',href:'/noname-kit-api/project.css'}),
       header(),
@@ -899,7 +944,7 @@ export function createProjectUI(React, parts) {
           h('div',{className:'nnp-area',hidden:taskMain||original,ref:view},collection()),
           target?h('div',{hidden:tab!=='new',className:'nnp-legacy nnp-compose'},
             legacy(h(NewTaskForm,{key:JSON.stringify([target.folder,target.type,target.id]),projectTarget:target,projectHeading,taskRecords:tasks,prepareDispatch:props.prepareDispatch,onRegistered:newTasks,onSent:submit}))):null,
-          Native?div('legacy nnp-'+tab,legacy(h(Native,{...props.host,inside:true,projectFolder:folder,
+          Native?div('legacy nnp-'+tab,legacy(h(Native,{...props.host,renderFactorySlot:props.renderFactorySlot,inside:true,projectFolder:folder,
             shortcutHelp:tab==='settings'?shortcutHelp():null}))):null,
           bottom&&!taskMain?split('bottom',122,540):null,
           h('div',{className:'nnp-task'+(taskMain?' main':''),hidden:!taskOpen},taskPanel),
@@ -909,7 +954,7 @@ export function createProjectUI(React, parts) {
           div('strip',b('资料',()=>showSide(false),line(icon('book'),heroTab?'武将资料':cardTab?'卡牌资料':tab==='source'?'文件大纲':tab==='heroCode'?'武将大纲':'项目资料'),chat?'':'on'),
             b('AI 对话',()=>showSide(true),line(icon('spark'),'AI 对话'),chat?'on':''),space(),ib('x','收起侧栏',()=>hideSide(true))),
           h('div',{hidden:chat,className:'nnp-scroll'},details()),
-          h('div',{hidden:!chat,className:'nnp-chat'},props.chat))),
+          h('div',{hidden:!chat,className:'nnp-chat',onClickCapture:placeChatMenu},props.chat))),
       div('status',line(icon('folder'),txt(folder||'工坊')),b('进行中任务',()=>showTask(null),line(icon('list'),nOpen+' 进行中')),
         b('查看缺少立绘',()=>shortcut('image'),line(icon('image'),heroes.filter(filterFns.image).length+' 缺立绘')),
         space(),txt(selected?.name||''),warnings.length?b('查看扫描提示',()=>menu('warnings'),line(icon('warn'),warnings.length)):null,

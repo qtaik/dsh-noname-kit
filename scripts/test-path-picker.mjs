@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
-import { createPathPicker } from '../src/path-picker.js'
+import { createPathPicker, storePickedFile } from '../src/path-picker.js'
 import { workshopHandler } from './fixtures/workshop-handler.mjs'
 
 let passed = 0
@@ -35,6 +35,40 @@ await test('只接受来自本机工坊的 JSON 请求，未知类型不打开�
   }
   for (const kind of ['__proto__', 'toString', ['image'], 'image;other']) assert.equal((await request(picker, kind)).status, 400)
   assert.equal(calls, 0)
+})
+
+await test('手机素材仅经本机选择入口原样交给 DSH，仍保留类型与来源边界', async () => {
+  const chunks = [Buffer.alloc(1_048_576, 7), Buffer.from('尾部')]
+  const saved = []
+  const attachments = {
+    async saveFileStream({ name, data }) {
+      saved.push({ name, data: await Array.fromAsync(data) })
+      return { name }
+    },
+    fileHostPath: file => resolve('attachments', file.name),
+  }
+  async function pick({ kind = 'image', name = '立绘.jpg', phoneEngine = true, route = 'pick-path', origin = 'http://localhost:2345', store = attachments } = {}) {
+    const handler = workshopHandler({ phoneEngine, ctx: { get: key => key === 'attachments' && store }, storePickedFile })
+    let status, value
+    await handler({
+      url: '/noname-kit-api/' + route + '?' + new URLSearchParams({ kind, name }), method: 'POST',
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: 'localhost:2345', origin, 'content-type': 'application/octet-stream' },
+      async *[Symbol.asyncIterator]() { yield* chunks },
+    }, { writeHead: code => { status = code }, end: text => { value = JSON.parse(text) } })
+    return { status, value }
+  }
+  assert.equal((await pick({ phoneEngine: false })).status, 415)
+  assert.equal((await pick({ route: 'tasks' })).status, 415)
+  assert.equal((await pick({ origin: 'http://localhost:9876' })).status, 403)
+  assert.equal((await pick({ name: '脚本.js' })).status, 400)
+  assert.equal((await pick({ kind: 'directory' })).status, 400)
+  assert.match((await pick({ store: null })).value.error, /完整路径/)
+  assert.equal(saved.length, 0)
+  for (const [kind, name] of [['image', '立绘.jpg'], ['audios', '台词，1.MP3'], ['audio', '阵亡.mp3'], ['video', '动态.mp4']]) {
+    assert.deepEqual((await pick({ kind, name })).value, { ok: true, paths: [resolve('attachments', name)] })
+    assert.deepEqual(saved.at(-1), { name, data: chunks })
+  }
 })
 
 await test('单选、多选、取消和目录选择按原样返回，使用宿主提供的文件夹选择器', async () => {

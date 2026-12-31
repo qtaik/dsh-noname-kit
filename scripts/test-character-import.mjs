@@ -53,6 +53,17 @@ await check('同名、同 ID 按来源保留，静态目录不执行源码', asy
   assert.deepEqual(hero.dieAudios,[join(game,'audio/die/other.mp3')])
   assert.equal(hero.image,join(game,'image/character/yuan.jpg'))
 })
+await check('分文件武将包只认相对路径指向游戏根目录的 noname.js', async () => {
+  for (const [id, path] of [['legacy', '../../noname.js'], ['local', './noname.js']]) {
+    await put(`character/${id}/index.js`, `import {game} from '${path}'
+      import characters from './character.js'
+      game.import('character', () => ({name:'${id}',character:{...characters}}))`)
+    await put(`character/${id}/character.js`, `export default {${id}:['male','wei',4,[]]}`)
+  }
+  const ids = (await listCharacters(game,'builtin')).packs.flatMap(p => p.entries.map(e => e.id))
+  assert(ids.includes('legacy'))
+  assert(!ids.includes('local'))
+})
 await check('扩展包的称号与简介只填写资料，不生成额外武将、可写区块或内部 ID', async () => {
   const pack = (await listCharacters(game, 'extension')).packs.find(p => p.pack === source.pack)
   assert.deepEqual(pack.entries.map(e => e.id), ['yuan'])

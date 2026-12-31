@@ -279,7 +279,20 @@ export function createBridgeSession({ token, syncSource }) {
     syncing.set(field, { key, command, deliveredAt: null, retryAt: null, rejected: false })
   }
   let identityClient = null
+  let startup = null
+  function startupSample(data, timer) {
+    if (!data) return null
+    const flag = value => typeof value === 'boolean' ? value : null
+    const text = value => typeof value === 'string' ? value.slice(0, 32) : null
+    return { at: Date.now(), timer, role: 'ordinary', gameVersion: text(data.gameVersion), kernelVersion: text(data.kernelVersion),
+      stage: text(data.stage), documentState: text(data.documentState), onloadPending: flag(data.onloadPending),
+      extensionLoading: flag(data.extensionLoading), canUseTs: flag(data.canUseTs), jitReloaded: flag(data.jitReloaded) }
+  }
   const api = {
+    // 等待中的窗口只能提供启动线索，不刷新在线时间，也不消费命令。
+    observeStartup(data) {
+      if (!session.lastSeen || Date.now() - session.lastSeen >= DELAY_MS) startup = startupSample(data, false)
+    },
     /** 内核每次轮询调用:收事件、刷新在线状态、吐出到期命令。 */
     poll(payload) {
       const stale = !!session.lastSeen && Date.now() - session.lastSeen >= DELIVERY_WINDOW
@@ -291,6 +304,7 @@ export function createBridgeSession({ token, syncSource }) {
         identityClient = client
       }
       session.lastSeen = Date.now()
+      startup = startupSample(payload?.kernel?.startup, payload?.kernel?.startup?.timer === true)
       session.kernelVersion = payload?.kernel?.version ?? session.kernelVersion
       // 不粘滞:换成旧内核/缺字段时立即撤销补传暂停已生效判定。
       session.kernelBuild = typeof payload?.kernel?.build === 'string' ? payload.kernel.build : null
@@ -389,6 +403,7 @@ export function createBridgeSession({ token, syncSource }) {
       return {
         online: health === 'healthy',
         health, heartbeatAgeMs: age,
+        startup: startup && now - startup.at < ROOM_STATE_GRACE_MS ? startup : null,
         delivery: receipts,
         lastSeen: session.lastSeen || null,
         kernelVersion: session.kernelVersion,

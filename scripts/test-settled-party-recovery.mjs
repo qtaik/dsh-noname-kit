@@ -91,6 +91,22 @@ await test('actual carrier disconnect retires only the completed old group and r
   const stale={type:'party-accepted',data:{protocol:'nnk-round/1',requestId:'stale-request',...enrollment,targetPeerId:oldGuestPeer,slot:1,mode:'single'}};assert.notEqual(g.coordinator.validate(oldGuestOwner,stale),true);assert.notEqual(h.coordinator.next.validate(oldHostOwner,{type:'next-ready',data:{protocol:'nnk-next/1',requestId:'stale-next',...enrollment}}),true);assert.equal(h.partyEpoch,1);assert.equal(g.partyEpoch,1);
  }finally{await f.close();}
 });
+await test('the last guest leaving a completed plugin room does not interrupt a game or flag a link fault',async()=>{
+ const f=await carrierWorld();
+ try{
+  f.completed();
+  const {runtime:h,bridge}=f.host,round=h.coordinator.round,peer=h.sessions.snapshot()[0].peerId;
+  round.phase='plugin-room';
+  h.coordinator.room.receipt={round,peers:[peer],plans:{single:{capacity:2}},complete:true,localClosed:true};
+  h.coordinator.lobbyTransfer=h.transfer;
+  h.transfer.setPeerCapability(peer);
+  h.sessions.getOwner(peer).stopTransport('guest left after return');
+  await until(()=>!h.coordinator.round&&!h.recovery.status().pending,'completed lobby released');
+  assert.ok(bridge.events.some(e=>e.type==='settled-party-recovered'));
+  assert.ok(!bridge.events.some(e=>e.type==='error'));
+  assert.ok(!h.lastLinkFault);
+ }finally{await f.close();}
+});
 await test('actual partial original-group loss keeps surviving P2P identities and blocks new-peer substitution',async()=>{
  const f=await carrierWorld('identity');try{const stayer=await f.join('Stayer');f.completed();const h=f.host.runtime,stay=stayer.runtime,stayerPeer=stay.coordinator.guestPeer,stayerOwner=stay.sessions.getOwner(stayerPeer),stayerIdentity=stayerOwner.actualIdentity(),hostStayer=h.sessions.snapshot().find(record=>record.identity.name==='Stayer').peerId,hostStayerOwner=h.sessions.getOwner(hostStayer),hostStayerIdentity=hostStayerOwner.actualIdentity();f.guest.runtime.sessions.getOwner(f.guest.runtime.coordinator.guestPeer).stopTransport('one original participant disconnected');await until(()=>h.recovery.status().blocked&&!h.recovery.status().pending,'actual partial completed-group block');await drain();const newGuest=await f.join('Guest');assert.equal(h.recovery.status().blocked,true);assert.deepEqual(h.recovery.status().liveOldPeers,[hostStayer]);assert.equal(h.coordinator.round.failed,true);assert.equal(h.sessions.get(hostStayer).wasEverEntered,true);assert.equal(newGuest.runtime.sessions.snapshot()[0].wasEverEntered,false);await assert.rejects(h.restartRoom('identity'),/旧局名单|新连接不会替换/);assert.equal(stayerOwner.stopped,false);assert.equal(hostStayerOwner.stopped,false);assert.deepEqual(stayerOwner.actualIdentity(),stayerIdentity);assert.deepEqual(hostStayerOwner.actualIdentity(),hostStayerIdentity);assert.equal(stayerOwner.snapshot().negotiations,1);assert.equal(hostStayerOwner.snapshot().negotiations,1);assert.equal(h.partyEpoch,0);
  }finally{await f.close();}

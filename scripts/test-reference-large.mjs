@@ -175,6 +175,7 @@ try {
   await writeFile(facade, `export { readdir,open } from 'node:fs/promises';import {lstat as real} from 'node:fs/promises';export async function lstat(file){const info=await real(file);if(file.endsWith('exact-limit.js'))info.size=5*1024**3;if(file.endsWith('over-limit.js'))info.size=5*1024**3+1;return info;}`)
   const referenceSource = (await readFile(new URL('../src/reference.js', import.meta.url), 'utf8')).replace("from 'node:fs/promises'", 'from '+JSON.stringify(pathToFileURL(facade).href)).replace("from './reference-stream.js'", 'from '+JSON.stringify(new URL('../src/reference-stream.js', import.meta.url).href))
     .replace("from './reference-symbols.js'", 'from '+JSON.stringify(new URL('../src/reference-symbols.js', import.meta.url).href))
+    .replace("from './detect.js'", 'from '+JSON.stringify(new URL('../src/detect.js', import.meta.url).href))
   const isolated = join(home, 'reference-copy.mjs')
   await writeFile(isolated, referenceSource)
   const edgeSearch = (await import(pathToFileURL(isolated).href)).searchReference

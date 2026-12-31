@@ -1,5 +1,4 @@
 /** 将用户选定的图片复制到扩展包的 image/，并检查源文件、目标名和路径边界。 */
-import { stat } from 'node:fs/promises'
 import { normalizeMediaTarget } from './media-input.js'
 import { copyMediaFile } from './media-file.js'
 import { join, basename } from 'node:path'
@@ -41,7 +40,6 @@ async function copyImagesInner(nonameDir, { folder, images }) {
         throw new Error(`目标名「${target}」不合法:只允许中文/字母/数字/下划线/连字符 + 图片扩展名(jpg/png/gif/webp),请先重命名`)
       }
       if (target !== basename(target) || /[/\\]/.test(target)) throw new Error('目标名只能是一个文件名')
-      await stat(source)
       await copyMediaFile(source, join(imageDir, target))
       copied.push(target)
       files.push({ index, source, target, ok: true })

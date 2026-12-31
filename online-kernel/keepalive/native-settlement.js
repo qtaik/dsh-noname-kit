@@ -8,12 +8,13 @@ const IDENTITY_CALLBACK_SHA256=new Set(['2cd2d24173f420bc96c80018f61663c2634e1fc
 const IDENTITY_METHODS={alive:'2b485433d630e27c52f8ba76b8099aaa263006c819a1b7a403d6460ed34c46d2',population:'bfc3a95415505b3a3ff5bf58be6143352f5fa19d8f99ec20c25ee164bff0cc0e',config:'bff2d5706dcb9f4b795d1effb93ac03225f8734ef37847f034213ee5ed5079f9',popup:'5be57ebafda196fc10de433b51d93cdd351cd061ea060f2803d5cae8935f7566',video:'229dfbb78d60e882f9ef141c4223b44de34fd14f977a544bf1f351e588cfb6e0',div:'1d11523d6ab8aa2a7fd080b3eb43cd11b0937301f2ab9bde7c0862a9a1ade828',refresh:'583361ff9c548907a6727839c86cb754ffc6f6a27c830ec3912c3c80a110b28b',remove:'50249d1a56164c886ba3c88716d02be40f5ff880a613f89a9b3f28fee7d2c03d'};
 const IDENTITY_POPUP='<span style="font-family:xinwei"><span data-nature="fire">主公</span><span data-nature="soil"> vs </span><span data-nature="thunder">内奸</span></span>';
 function nativeDigest(value){if(typeof require!=='function')throw Error('Native digest unavailable');return require('node:crypto').createHash('sha256').update(value).digest('hex');}
-// Only the two reviewed native versions' identical, idempotent avatar restore.
+const REVIEWED_TAIL_VERSIONS=['1.11.5.2','1.11.6','1.11.7'];
+// Only the reviewed native versions' identical, idempotent avatar restore.
 // This inspects an already native-dispatched packet; it never executes a callback.
 export function inspectNativeAvatarRestore(env,raw){
  try{
   const packet=JSON.parse(raw);
-  if(!['1.11.5.2','1.11.6'].includes(env?.lib?.version)||env.game?.online!==true||!Array.isArray(packet)||packet.length!==5||packet[0]!=='exec'||typeof packet[1]!=='string'||nativeDigest(packet[1])!==AVATAR_CALLBACK_SHA256||typeof packet[2]!=='string'||!/^_noname_player:[A-Za-z0-9_-]{1,160}$/.test(packet[2]))return null;
+  if(!REVIEWED_TAIL_VERSIONS.includes(env?.lib?.version)||env.game?.online!==true||!Array.isArray(packet)||packet.length!==5||packet[0]!=='exec'||typeof packet[1]!=='string'||nativeDigest(packet[1])!==AVATAR_CALLBACK_SHA256||typeof packet[2]!=='string'||!/^_noname_player:[A-Za-z0-9_-]{1,160}$/.test(packet[2]))return null;
   const playerId=packet[2].slice('_noname_player:'.length),name=packet[3];
   if(typeof name!=='string'||!/^[A-Za-z0-9_]{1,80}$/.test(name)||packet[4]!==name||!env.lib.character?.[name])return null;
   const players=[...new Set(['players','dead','additionaldead'].flatMap(key=>Array.isArray(env.game[key])?env.game[key]:[]).filter(player=>player?.playerid===playerId))];
@@ -29,7 +30,7 @@ export function inspectNativeAvatarRestore(env,raw){
 export function inspectNativeIdentityReveal(env,raw){
  try{
   const packet=JSON.parse(raw),game=env?.game,lib=env?.lib,get=env?.get,ui=env?.ui,status=env?._status;
-  if(!['1.11.5.2','1.11.6'].includes(lib?.version)||game?.online!==true||status?.over!==true||lib.configOL?.mode!=='identity'||game.showIdentity!==undefined||!Array.isArray(packet)||packet.length!==2||packet[0]!=='exec'||typeof packet[1]!=='string'||!IDENTITY_CALLBACK_SHA256.has(nativeDigest(packet[1])))return null;
+  if(!REVIEWED_TAIL_VERSIONS.includes(lib?.version)||game?.online!==true||status?.over!==true||lib.configOL?.mode!=='identity'||game.showIdentity!==undefined||!Array.isArray(packet)||packet.length!==2||packet[0]!=='exec'||typeof packet[1]!=='string'||!IDENTITY_CALLBACK_SHA256.has(nativeDigest(packet[1])))return null;
   if(typeof lib.element?.Player!=='function'||!Array.isArray(game.players)||!Array.isArray(game.dead)||game.additionaldead!==undefined&&!Array.isArray(game.additionaldead)||!lib.playerOL)return null;
   const collections=['players','dead','additionaldead'].map(key=>({array:game[key],players:[...(game[key]||[])]})),players=collections.flatMap(row=>row.players),ids=players.map(player=>player?.playerid);
   if(players.length<2||players.length>8||new Set(players).size!==players.length||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||!/^[_A-Za-z0-9-]{1,160}$/.test(id))||JSON.stringify(Object.keys(lib.playerOL).sort())!==JSON.stringify([...ids].sort())||players.some(player=>!(player instanceof lib.element.Player)||lib.playerOL[player.playerid]!==player||!['zhu','zhong','fan','nei','mingzhong','commoner'].includes(player.identity))||!players.includes(game.me)||!players.includes(game.zhu)||game.zhu.identity!=='zhu'||players.filter(player=>player.identity==='zhu').length!==1)return null;

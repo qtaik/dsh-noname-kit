@@ -130,6 +130,9 @@ html:not([data-platform]) [data-sidebar-drawer][data-sidebar-collapsed] > div > 
 .nnp-banner .nnp-quiet { color:light-dark(#425f6b,#c1d1da);font:12px Consolas,monospace;max-width:25%;overflow:hidden }
 .nnp-root .nnp-add { background:#152839de; border:1px solid #aac4d488; color:#f6faff; padding:5px 10px; flex:none }
 .nnp-metrics { margin:13px 0 0 -9px;gap:0;flex-wrap:wrap }
+.nnp-export { margin-top:10px; overflow-wrap:anywhere; font-size:12px }
+.nnp-export .nnp-btn { flex:none }
+.nnp-saved { margin-top:6px; user-select:text; color:var(--nnp-banner-title) }
 .nnp-metrics strong { font-size:22px;font-weight:500;color:var(--nnp-banner-title) }
 .nnp-metrics .nnp-btn { position:relative; font-size:12px; color:light-dark(#253f4e,#e4ecf3); padding:0 clamp(8px,1.7cqw,19px) }
 .nnp-metrics .nnp-line { align-items:baseline }
@@ -734,4 +737,71 @@ html:not([data-platform]) [data-sidebar-drawer][data-sidebar-collapsed] > div > 
   .nnp-metrics .nnp-btn { padding-inline:6px }
   .nnp-area .nnp-banner h1 { font-size:19px }
   .nnp-strip { padding-inline:5px }
+}
+
+/* 部分 Android WebView 不支持 light-dark()，抽屉和弹窗仍需实色背景。 */
+@supports not (color:light-dark(white,black)) {
+  .nnp-root {
+    --nnp-bg:Canvas; --nnp-panel:Canvas; --nnp-field:Canvas;
+    --nnp-low:var(--dsw-alias-bg-layer-2,ButtonFace); --nnp-raised:var(--nnp-low);
+    --nnp-ink:CanvasText; --nnp-strong:CanvasText;
+    --nnp-muted:var(--dsw-alias-label-secondary,CanvasText); --nnp-quiet:var(--nnp-muted);
+    --nnp-line:var(--dsw-alias-border-l1,GrayText); --nnp-border:var(--dsw-alias-border-l2,GrayText);
+    --nnp-blue:var(--dsw-alias-brand-primary,LinkText); --nnp-accent:var(--nnp-blue);
+    --nnp-selected:Highlight; --nnp-selected-ink:HighlightText;
+  }
+  .nnp-shade { background:#0004 }
+  .nnp-modal { background:Canvas }
+  .nnp-main :is(.nnp-tree,.nnp-side) { box-shadow:0 0 14px #0003 }
+}
+
+/* 复用工作台现有折叠栏，触屏上给操作留出空间，横屏时工具栏可以滚动。 */
+@media (max-width:1100px) and ((pointer:coarse) or (hover:none)) {
+  .nnp-root {
+    container-type:size;
+    --nnp-safe-top:max(0px,calc(var(--dsh-app-inset-top,0px) - var(--nnk-root-top,0px)));
+    padding-top:var(--nnp-safe-top);
+    box-sizing:border-box
+  }
+  .nnp-root .nnp-top { height:46px;padding:2px 5px;gap:2px;overflow-x:auto }
+  .nnp-root .nnp-top>.nnp-btn,.nnp-root .nnp-rail>.nnp-btn { min-width:40px;min-height:40px }
+  .nnp-root .nnp-top .nnp-back { margin:0 }
+  .nnp-root .nnp-top .nnp-searchtop { position:static;transform:none;flex:1 }
+  .nnp-root .nnp-searchtop .nnp-quiet { display:none }
+  .nnp-root .nnp-rail { width:44px;overflow-y:auto;overscroll-behavior:contain }
+  .nnp-root .nnp-main .nnp-tree { left:44px;max-width:calc(100% - 44px) }
+  .nnp-root :is(.nnp-node,.nnp-current,.nnp-tabs,.nnp-strip,.nnp-input,.nnp-select) { min-height:40px }
+  .nnp-root :is(.nnp-tabs,.nnp-strip,.nnp-modal,.nnp-tools,.nnp-filters) .nnp-btn { min-height:38px }
+  .nnp-root .nnp-tab>.nnp-btn:nth-child(2) { min-width:32px }
+  .nnp-root .nnp-bottom .nnp-strip { overflow-x:auto;gap:2px }
+  .nnp-root .nnp-bottom .nnp-btn { flex:none;padding-inline:5px }
+  .nnp-root :is(.nnp-shade,.nnp-modal,.nnp-area,.nnp-panelbody) { overscroll-behavior:contain }
+  .nnp-root .nnp-shade { top:var(--nnp-safe-top);align-items:center;padding:8px }
+  .nnp-root .nnp-modal { width:min(100%,505px);max-height:100%;padding:12px }
+  .nnp-root .nnp-card .nnp-fav { opacity:1;min-width:38px;min-height:38px }
+  .nnp-root .nnp-legacy .nnk-wrap { padding:12px 10px 20px }
+  .nnp-root .nnp-legacy :is(.nnk-input,.nnk-textarea) { font-size:14px }
+  .nnp-root .nnp-file { min-height:42px }
+  .nnp-root .nnp-file .nnp-quiet { flex:none;max-width:36%;overflow:hidden;text-overflow:ellipsis }
+  .nnp-root :is(.nnp-taskinner,.nnp-legacy) :is(.nnk-smallbtn,.nnk-copy,.nnk-input,.nnk-submit) { min-height:40px }
+  .nnp-root .nnp-toolbar .nnp-input { flex:1 0 150px }
+  .nnp-root .nnp-files .nnp-tools input { flex:1;max-width:none;min-width:120px }
+  @container nnproj (max-width:669px) {
+    .nnp-root .nnp-top .nnp-searchtop { display:none }
+    .nnp-root .nnp-crumb { display:none }
+    .nnp-root .nnp-bottom .nnp-tag { display:none }
+    .nnp-root .nnp-status { gap:4px }
+    .nnp-root .nnp-task-empty { flex-wrap:wrap;padding:10px;gap:6px }
+    .nnp-root .nnp-toolbar { position:static }
+    .nnp-root .nnp-taskbar { gap:4px;flex-wrap:nowrap;overflow-x:auto }
+    .nnp-root .nnp-taskbar>.nnp-text { display:none }
+  }
+  @container nnproj (max-height:450px) {
+    .nnp-root :is(.nnp-status,.nnp-crumb) { display:none }
+    .nnp-root .nnp-toolbar { position:static }
+    .nnp-root .nnp-panelbody,.nnp-root .nnp-task:not(.main) { height:32cqh }
+  }
+  @container nnproj (max-height:290px) {
+    .nnp-root :is(.nnp-tabs,.nnp-bottom) { display:none }
+  }
 }

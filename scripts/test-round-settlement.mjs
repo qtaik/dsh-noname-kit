@@ -7,7 +7,8 @@ globalThis.require=createRequire(import.meta.url);
 const clone=x=>JSON.parse(JSON.stringify(x)),H='1'.repeat(64),D='2'.repeat(64);
 const scope=(id,generation=3)=>({sessionId:'party',roundId:'round',documentGeneration:generation,bindingId:'binding-'+id,bindingNonce:'nonce-'+id,expectedOrigin:'http://localhost:8089'});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-// The two supported official versions share this avatar method. The fixture uses it to verify admission.
+const reviewedVersions=['1.11.5.2','1.11.6','1.11.7'];
+// The reviewed official versions share this avatar method. The fixture uses it to verify admission.
 // A template literal preserves the fixture's LF method text on CRLF checkouts.
 const NativeAvatarPlayer = Function(`return class NativeAvatarPlayer {
   setAvatar(name2, name22, video, fakeme) {
@@ -81,7 +82,7 @@ function identityFixture(version='1.11.6',popup=false,hostVersion=version){
  const identities=['zhu','nei','fan','zhong','fan','zhong','fan','fan'],players=identities.map((identity,index)=>Object.assign(new Player(),{playerid:'native-'+index,name:'character_'+index,identity,hp:1,maxHp:4,ai:{shown:index<2?1:0.95},node:{identity:new Node()},phaseNumber:index+1}));
  for(const player of players){player.classList.add('player');lib.playerOL[player.playerid]=player;if(player.identity==='nei'||popup&&player.identity==='zhu')game.players.push(player);else{game.dead.push(player);player.classList.add('dead');}}
  game.zhu=players[0];game.me=players[2];
- const packet=['exec',hostVersion==='1.11.6'?identityCallback6:identityCallback],raw=()=>JSON.stringify(packet),run=()=>Function('game','get','return ('+packet[1].slice('_noname_func:'.length)+')')(game,get)();
+ const packet=['exec',hostVersion==='1.11.5.2'?identityCallback:identityCallback6],raw=()=>JSON.stringify(packet),run=()=>Function('game','get','return ('+packet[1].slice('_noname_func:'.length)+')')(game,get)();
  return {env,game,lib,get,ui,status,players,timers,created,packet,raw,run,Node,Player};
 }
 function fixture(role='host',peers=['a','b'],deadlineMs=12000){
@@ -98,9 +99,9 @@ function fixture(role='host',peers=['a','b'],deadlineMs=12000){
  return {c,s,b,owners,out,commands,events,begin,ack};
 }
 let passed=0;async function test(label,fn){try{await fn();passed++;console.log('  ✓ '+label);}catch(error){console.error('  ✗ '+label);throw error;}}
-await test('Exact two-version native avatar restore inspects actual live/dead Players without executing the method',async()=>{
+await test('Reviewed native avatar restore inspects actual live/dead Players without executing the method',async()=>{
  assert.equal(Buffer.byteLength(String(NativeAvatarPlayer.prototype.setAvatar)),1054);assert.equal(createHash('sha256').update(String(NativeAvatarPlayer.prototype.setAvatar)).digest('hex'),'187f9070fb83bd74c825e7fcd048559fd03256d740050969c24ccd6072e22cc4');assert.equal(createHash('sha256').update(avatarCallback).digest('hex'),'770f9771d8eb1e9f3eedd5c0a06cb71093a9839bc737dd2c5d6cabbd6a9f19da');
- for(const version of ['1.11.5.2','1.11.6'])for(const location of ['players','dead','additionaldead']){const f=avatarFixture(version);f.env.game.players=[];f.env.game[location]=[f.player];const proof=inspectNativeAvatarRestore(f.env,f.raw());assert.equal(proof.player,f.player);assert.equal(proof.method,f.player.setAvatar);assert.equal(proof.playerId,f.player.playerid);assert.equal(proof.name,'re_zuoci');assert.equal(f.player.node,undefined);}
+ for(const version of reviewedVersions)for(const location of ['players','dead','additionaldead']){const f=avatarFixture(version);f.env.game.players=[];f.env.game[location]=[f.player];const proof=inspectNativeAvatarRestore(f.env,f.raw());assert.equal(proof.player,f.player);assert.equal(proof.method,f.player.setAvatar);assert.equal(proof.playerId,f.player.playerid);assert.equal(proof.name,'re_zuoci');assert.equal(f.player.node,undefined);}
  const second=avatarFixture();second.player.name='other';second.player.name2='re_zuoci';assert.equal(inspectNativeAvatarRestore(second.env,second.raw()).player,second.player);
 });
 await test('Avatar tail rejects modified callbacks instead of treating arbitrary exec as cosmetic',async()=>{
@@ -111,7 +112,7 @@ await test('Avatar tail rejects changed or missing actual Player methods',async(
  const f=avatarFixture();f.player.setAvatar=new Function('return class Changed {'+String(NativeAvatarPlayer.prototype.setAvatar).replace('var node;','var node=null;')+'}')().prototype.setAvatar;assert.equal(inspectNativeAvatarRestore(f.env,f.raw()),null);
 });
 await test('Avatar tail requires the unique current native Player mapping and actual collection membership',async()=>{
- const patches=[f=>{delete f.env.lib.playerOL['actual-player'];},f=>{f.env.game.players=[];},f=>{f.env.lib.playerOL['actual-player']=Object.assign(new NativeAvatarPlayer(),{playerid:'actual-player',name:'re_zuoci'});},f=>{f.env.game.dead=[Object.assign(new NativeAvatarPlayer(),{playerid:'actual-player',name:'re_zuoci'})];},f=>{f.player.playerid='another-player';},f=>{f.packet[2]='_noname_player:unknown-player';},f=>{f.packet[2]='actual-player';},f=>{f.packet[2]={playerid:'actual-player'};},f=>{f.env.game.online=false;},f=>{f.env.lib.version='1.11.7';}];
+ const patches=[f=>{delete f.env.lib.playerOL['actual-player'];},f=>{f.env.game.players=[];},f=>{f.env.lib.playerOL['actual-player']=Object.assign(new NativeAvatarPlayer(),{playerid:'actual-player',name:'re_zuoci'});},f=>{f.env.game.dead=[Object.assign(new NativeAvatarPlayer(),{playerid:'actual-player',name:'re_zuoci'})];},f=>{f.player.playerid='another-player';},f=>{f.packet[2]='_noname_player:unknown-player';},f=>{f.packet[2]='actual-player';},f=>{f.packet[2]={playerid:'actual-player'};},f=>{f.env.game.online=false;},f=>{f.env.lib.version='unreviewed';}];
  for(const patch of patches){const f=avatarFixture();patch(f);assert.equal(inspectNativeAvatarRestore(f.env,f.raw()),null);}
 });
 await test('Avatar tail rejects avatar changes, illegal names and unknown characters',async()=>{
@@ -130,11 +131,11 @@ await test('Both official callback fingerprints retain exact version whitespace 
  for(const [name,source]of Object.entries(identityMethodSources))assert.equal(createHash('sha256').update(source).digest('hex'),expected[name]);
  assert.equal(createHash('sha256').update(nativeDeleteSource).digest('hex'),'50249d1a56164c886ba3c88716d02be40f5ff880a613f89a9b3f28fee7d2c03d');
 });
-await test('Actual ordinary Guest absent showIdentity and a dead lord form a verified no-op in either version',async()=>{
- for(const version of ['1.11.5.2','1.11.6'])for(const hostVersion of ['1.11.5.2','1.11.6']){const f=identityFixture(version,false,hostVersion),before=inspectNativeIdentityReveal(f.env,f.raw());assert.ok(before);assert.equal(before.popup,false);assert.equal(f.game.showIdentity,undefined);assert.equal(f.game.me.identityShown,undefined);assert.equal(f.game.me.ai.shown,0.95);assert.equal(f.created.length,0);assert.equal(f.timers.length,0);f.run();const after=inspectNativeIdentityReveal(f.env,f.raw());assert.equal(sameNativeIdentityReveal(before,after),true);assert.equal(f.created.length,0);assert.equal(f.timers.length,0);}
+await test('Actual ordinary Guest absent showIdentity and a dead lord form a verified no-op across reviewed versions',async()=>{
+ for(const version of reviewedVersions)for(const hostVersion of reviewedVersions){const f=identityFixture(version,false,hostVersion),before=inspectNativeIdentityReveal(f.env,f.raw());assert.ok(before);assert.equal(before.popup,false);assert.equal(f.game.showIdentity,undefined);assert.equal(f.game.me.identityShown,undefined);assert.equal(f.game.me.ai.shown,0.95);assert.equal(f.created.length,0);assert.equal(f.timers.length,0);f.run();const after=inspectNativeIdentityReveal(f.env,f.raw());assert.equal(sameNativeIdentityReveal(before,after),true);assert.equal(f.created.length,0);assert.equal(f.timers.length,0);}
 });
 await test('Reviewed native popup runs only in the isolated DOM and preserves living/dead player identity for any local role',async()=>{
- for(const version of ['1.11.5.2','1.11.6'])for(const hostVersion of ['1.11.5.2','1.11.6'])for(const local of [0,1,2]){const f=identityFixture(version,true,hostVersion);f.game.me=f.players[local];const before=inspectNativeIdentityReveal(f.env,f.raw());assert.ok(before);assert.equal(before.popup,true);assert.equal(f.created.length,0,'inspection never calls native popup');assert.equal(f.timers.length,0);f.run();const after=inspectNativeIdentityReveal(f.env,f.raw());assert.equal(sameNativeIdentityReveal(before,after),true);assert.equal(f.created.length,1);assert.equal(f.timers.length,1);assert.equal(f.timers[0].ms,1000);assert.equal(f.status.over,true);assert.equal(f.game.me,f.players[local]);}
+ for(const version of reviewedVersions)for(const hostVersion of reviewedVersions)for(const local of [0,1,2]){const f=identityFixture(version,true,hostVersion);f.game.me=f.players[local];const before=inspectNativeIdentityReveal(f.env,f.raw());assert.ok(before);assert.equal(before.popup,true);assert.equal(f.created.length,0,'inspection never calls native popup');assert.equal(f.timers.length,0);f.run();const after=inspectNativeIdentityReveal(f.env,f.raw());assert.equal(sameNativeIdentityReveal(before,after),true);assert.equal(f.created.length,1);assert.equal(f.timers.length,1);assert.equal(f.timers[0].ms,1000);assert.equal(f.status.over,true);assert.equal(f.game.me,f.players[local]);}
 });
 await test('Identity display follows the native short circuit rather than assuming a popup for every living lord',async()=>{
  const configFalse=identityFixture('1.11.6',true);configFalse.lib.config.mode_config.connect.nei_fullscreenpop=false;const before=inspectNativeIdentityReveal(configFalse.env,configFalse.raw());assert.equal(before.popup,false);configFalse.run();assert.equal(sameNativeIdentityReveal(before,inspectNativeIdentityReveal(configFalse.env,configFalse.raw())),true);assert.equal(configFalse.created.length,0);
@@ -144,7 +145,7 @@ await test('Identity display rejects changed callbacks, added arguments and malf
  const f=identityFixture();for(const raw of ['', '{','null','{}','42',JSON.stringify(['exec',identityCallback,null]),JSON.stringify(['update',identityCallback]),JSON.stringify(['exec',identityCallback+' ']),JSON.stringify(['exec',identityCallback.replace('null, null, false','null, null, true')]),JSON.stringify(['exec',identityCallback.replace('game.showIdentity();','game.reload();')])])assert.equal(inspectNativeIdentityReveal(f.env,raw),null);
 });
 await test('Identity display requires an ended current supported ordinary connect Guest',async()=>{
- const patches=[f=>{f.lib.version='1.11.7';},f=>{f.game.online=false;},f=>{f.status.over=false;},f=>{f.lib.configOL.mode='single';},f=>{f.game.showIdentity=function showIdentity(){};},f=>{f.game.showIdentity=null;},f=>{f.game.showIdentity=false;},f=>{f.game.zhu=null;}];
+ const patches=[f=>{f.lib.version='unreviewed';},f=>{f.game.online=false;},f=>{f.status.over=false;},f=>{f.lib.configOL.mode='single';},f=>{f.game.showIdentity=function showIdentity(){};},f=>{f.game.showIdentity=null;},f=>{f.game.showIdentity=false;},f=>{f.game.zhu=null;}];
  for(const patch of patches){const f=identityFixture();patch(f);assert.equal(inspectNativeIdentityReveal(f.env,f.raw()),null);}
 });
 await test('Popup rejects any changed dynamic method in the executed native chain',async()=>{

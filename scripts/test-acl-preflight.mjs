@@ -16,7 +16,7 @@ childProcess.spawnSync = function (command, args, options) {
     const request = JSON.parse(fs.readFileSync(options.env.NNK_BATCH_ACL_REQUEST));
     if (request.mode === 'preflight') {
       probes.push(request);
-      if (rejectPreflight) return {status: 1, stderr: 'Publication preflight requires READ_CONTROL | WRITE_DAC: denied test fixture', stdout: ''};
+      if (rejectPreflight) return {status: 5, stderr: '', stdout: ''};
     }
   }
   return nativeSpawnSync.apply(this, arguments);
@@ -82,7 +82,7 @@ test('prepare capability denial preserves formal namespace and permits ordinary 
   const root = fixture(), tx = transaction(root);
   rejectPreflight = true;
   try {
-    assert.throws(() => tx.prepare(), /Publication preflight requires READ_CONTROL/);
+    assert.throws(() => tx.prepare(), /当前账户无权.*重新解压/);
     assert.equal(core._test.stateRead(tx.folder).phase, 'receiving');
     assert.equal(fs.existsSync(tx.folder + '/workspace'), false);
     const request = probes.at(-1), paths = new Set(request.entries.map(row => row.path));
@@ -99,7 +99,7 @@ test('commit repeats capability probe and rejects before withdraw with clean rol
   tx.prepare();
   rejectPreflight = true;
   try {
-    assert.throws(() => tx.commit(() => true), error => /Publication preflight requires READ_CONTROL/.test(error.message) && error.outcome?.status === 'rolled_back');
+    assert.throws(() => tx.commit(() => true), error => /当前账户无权.*重新解压/.test(error.message) && error.outcome?.status === 'rolled_back');
     assert.equal(core._test.stateRead(tx.folder).phase, 'rolled_back');
     assert.equal(fs.existsSync(tx.folder + '/workspace'), false);
     assert.equal(probes.at(-1).mode, 'preflight');

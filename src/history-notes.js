@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { readBoundedUtf8 } from './package-read.js'
+import { builtinRoot } from './detect.js'
 
 const { parse } = createRequire(import.meta.url)('acorn')
 const isVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:\.\d+)*(?:[-+][\w.+-]+)?$/.test(value) && value.length <= 64
@@ -21,6 +22,7 @@ function updateVersion(code) {
 
 export async function readNonameVersion(dir) {
   if (!dir) return ''
+  dir = builtinRoot(dir)
   try {
     const { code } = await readBoundedUtf8(dir, join(dir, 'game', 'update.js'), 512 * 1024)
     return updateVersion(code)

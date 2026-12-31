@@ -6,6 +6,7 @@
 import { readdir, lstat, open } from 'node:fs/promises'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { join, relative, resolve } from 'node:path'
+import { builtinRoot } from './detect.js'
 import { findDefinition, searchEngine } from './reference-symbols.js'
 import { REFERENCE_MAX_FILE_BYTES, REFERENCE_STREAM_BUDGET_BYTES, searchStreamReferences } from './reference-stream.js'
 
@@ -176,20 +177,21 @@ async function readIndexFile(file, info) {
 }
 
 async function sourceInventory(nonameDir, engine) {
+  const builtin = builtinRoot(nonameDir)
   const files = []
   const scan = { root: nonameDir, engine, fileLimited: false, depthLimited: false, skipped: [] }
   const roots = engine ? ['noname', 'game', 'character', 'card'] : rootsFor('any')
   for (const root of roots) {
-    if (root === 'noname/library' && await lstat(join(nonameDir, 'noname')).then(s => s.isSymbolicLink(), () => false)) {
+    if (root === 'noname/library' && await lstat(join(builtin, 'noname')).then(s => s.isSymbolicLink(), () => false)) {
       scan.skipped.push({ file: root, bytes: 0, reason: '跳过目录链接' })
       continue
     }
-    await collectFiles(join(nonameDir, root), 0, files, scan)
+    await collectFiles(join(root === 'extension' ? nonameDir : builtin, root), 0, files, scan)
   }
   // A loader or build change can invalidate an otherwise identical skill example.
   const stat = file => lstat(file).catch(() => null)
-  const markers = [join(nonameDir, 'noname.js'), join(nonameDir, 'index.html')]
-  if (!engine && (await stat(join(nonameDir, 'game')))?.isDirectory()) markers.push(join(nonameDir, 'game', 'update.js'))
+  const markers = [join(builtin, 'noname.js'), join(builtin, 'index.html')]
+  if (!engine && (await stat(join(builtin, 'game')))?.isDirectory()) markers.push(join(builtin, 'game', 'update.js'))
   const stats = await Promise.all(files.map(stat))
   const shell = await Promise.all(markers.map(stat))
   const snapshot = createHash('sha256').update(JSON.stringify([files, [...stats, ...shell].map(s =>

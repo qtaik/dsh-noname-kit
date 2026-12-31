@@ -23,7 +23,7 @@ const packageWriters = new Map()
 export let extensionRevision = 0
 
 // 同一扩展包内，读取旧源码、检查 ID 和写入必须排队，否则并发新增的两个模块都可能看到 ID 空闲。
-async function withPackageWriteLock(folder, run) {
+export async function withPackageWriteLock(folder, run) {
   const key = process.platform === 'win32' ? resolve(folder).toLowerCase() : resolve(folder)
   const previous = packageWriters.get(key)
   let release

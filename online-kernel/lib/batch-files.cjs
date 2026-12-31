@@ -82,6 +82,7 @@ function acl(root,request,mode,rows,options={}){
   const env=helperEnvironment({NNK_BATCH_ACL_REQUEST:request});env.TEMP=env.TMP=path.dirname(request);
   const script=ACL_SCRIPT;
   const r=spawnSync(path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'),['-NoProfile','-NonInteractive','-Command','[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);& { '+script+' } $env:NNK_BATCH_ACL_REQUEST'],{env,encoding:'utf8',windowsHide:true,timeout:120000,maxBuffer:32*1048576});
+  if(mode==='preflight'&&r.status===5)fail('客机当前账户无权设置扩展目录或文件的权限，本次补传未生效。请用当前账户将游戏重新解压到个人目录，在工坊切换目录并安装联机助手后重试。');
   if(r.status!==0||r.error)fail('Filesystem isolation failed (exit '+r.status+', signal '+(r.signal||'none')+'): '+(r.error?.message||r.stderr.trim()));
   return mode==='capture'?JSON.parse(r.stdout.trim()):null;
 }

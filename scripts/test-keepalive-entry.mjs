@@ -8,6 +8,7 @@ const tests=[];async function test(name,fn){try{await fn();tests.push({name,ok:t
 const scope=(round='r',generation=1)=>({sessionId:'p',roundId:round,documentGeneration:generation,bindingId:'b'+generation,bindingNonce:'n'+generation,expectedOrigin:'http://localhost:8089'});
 function startupFixture(role,preference,current=true,savedMode='identity'){
  const config={show_splash:preference,mode:savedMode,directstartmode:'single',debug:false},db=new Map([['show_splash',preference],['mode',savedMode],['directstartmode','single'],['debug',false]]),writes=[],storage=new Map();
+ config.mode_config=savedMode==='connect'?{connect:{read_clipboard:true}}:{};
  const nnk={env:{lib:{config,configprefix:'noname_0.9_D_'},game:{saveConfig(key,value,_mode,done){writes.push(key);value===undefined?db.delete(key):db.set(key,value);queueMicrotask(done);},getDB:async(_store,key)=>db.get(key)}}};
  const context={require:name=>{if(name==='node:fs')return fs;if(name==='node:path')return path;throw Error('Unexpected startup dependency: '+name);},localStorage:{removeItem:key=>storage.delete(key)},setTimeout,clearTimeout};
  // Execute the actual startup function with ordinary callback/DB semantics.
@@ -17,12 +18,15 @@ function startupFixture(role,preference,current=true,savedMode='identity'){
 await test('Owned fresh engines boot at idle online entry without persisting mode/splash or touching safety config',async()=>{
  for(const preference of ['init','always','off'])for(const savedMode of ['identity','single','connect']){
   const f=startupFixture('engine',preference,true,savedMode);await f.run();assert.equal(f.config.show_splash,'off');assert.equal(f.db.get('show_splash'),preference);
+  assert.equal(f.config.mode_config.connect?.read_clipboard,false);
   assert.equal(f.config.debug,false);assert.equal(f.db.get('debug'),false);assert.equal(f.config.mode,'connect');assert.equal(f.db.get('mode'),savedMode);
   assert.equal(Object.hasOwn(f.config,'directstartmode'),false);assert.equal(f.db.get('directstartmode'),'single');
   assert.deepEqual(f.writes,['reconnect_info','tmp_user_roomId']);
  }
 });
 await test('Ordinary and preliminary documents keep the saved splash behavior with no startup writes',async()=>{
+ const normal=startupFixture('ordinary','always',true,'connect');await normal.run();
+ assert.equal(normal.config.mode_config.connect.read_clipboard,true);assert.deepEqual(normal.writes,[]);
  for(const role of ['ordinary','preliminary','retired']){const f=startupFixture(role,'always');await f.run();assert.equal(f.config.show_splash,'always');assert.equal(f.db.get('show_splash'),'always');assert.equal(f.config.mode,'identity');assert.equal(f.config.directstartmode,'single');assert.deepEqual(f.writes,[]);}
 });
 await test('Retired engine cannot alter its document startup configuration',async()=>{

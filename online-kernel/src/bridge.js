@@ -159,6 +159,8 @@
 	function setPhase(phase, extra) {
 		if (phase !== "idle" || extra?.lobbyOpen) nnk.modules.networkCheck?.stop();
 		state = Object.assign({ phase: phase, ts: Date.now() }, extra || {});
+		// 邀请码等大厅状态也属于当前房间，不能让下一次完整心跳作废刚下发的命令。
+		if (!state.transferScope && nnk.keepaliveRuntime) state.transferScope = nnk.keepaliveRuntime.manifestScope();
 	}
 
 	/* Contexts belong to the initiating binding generation, including A -> B -> A. */
@@ -179,7 +181,7 @@
 		cfg = value;
 	}
 
-	function readBridgeConfig() {
+	function readBridgeConfig(probeOnly) {
 		var readEpoch = epoch, readSequence = ++configReadSequence;
 		var url = location.origin + "/extension/" + encodeURIComponent("联机助手") + "/nnk-bridge.json";
 		var abort = new AbortController();
@@ -192,6 +194,7 @@
 				var endpoint = new URL(value.baseUrl);
 				if (endpoint.protocol !== "http:" || ["127.0.0.1", "localhost", "[::1]"].indexOf(endpoint.hostname) < 0 || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return null;
 				if (stopped || readEpoch !== epoch) return null;
+				if (probeOnly) return value;
 				/* A delayed earlier read cannot roll back a newer observed binding. */
 				if (readSequence < acceptedConfigRead) return cfg;
 				acceptedConfigRead = readSequence; observeBinding(value);
@@ -440,7 +443,8 @@
 								role = "host";
 							}
 						} catch (e2) { /* 忽略 */ }
-						return { version: nnk.version, build: nnk.build || null, transferPaused: nnk.state.transferPaused === true, transferProtocol: nnk.state.transferProtocol || null, stage: nnk.state.bootStage || "booting", role: role };
+						return { version: nnk.version, build: nnk.build || null, transferPaused: nnk.state.transferPaused === true, transferProtocol: nnk.state.transferProtocol || null, stage: nnk.state.bootStage || "booting", role: role,
+							startup: nnk.keepaliveEntry?.startup && { ...nnk.keepaliveEntry.startup, timer: !!timer } };
 					})(),
 					/* 邀请码列表的元数据(id/状态/生成时刻/客人名,不含码正文——正文走
 					 * 事件流,不给 0.7 秒一轮的心跳塞几 KB 的 SDP)。并进 state 下发:
@@ -536,6 +540,17 @@
 
 	window.addEventListener("pagehide", function() { nnk.modules.bridge.stop("document retired"); }, {once: true});
 	nnk.modules.bridge = {
+		// 旧版监听器会拒绝这个路径，避免把尚未就绪的窗口当作心跳并下发命令。
+		reportStartup: async function(startup) {
+			try {
+				var binding = await readBridgeConfig(true);
+				if (!binding || stopped || timer || initializing) return;
+				await fetch(binding.baseUrl + "/online/bridge/startup", {
+					method: "POST", signal: AbortSignal.timeout(2500), headers: { "content-type": "application/json" },
+					body: JSON.stringify({ token: binding.token, startup: startup })
+				});
+			} catch (_) { /* 启动诊断不能阻塞或改变正常心跳。 */ }
+		},
 		init: async function(options) {
 			if (timer || cfg || initializing) throw Error("同一窗口桥已启动");
 			initializing = true;

@@ -15,11 +15,12 @@ import { createGeneratedOutputStore, generatedOutputOwner } from './src/generate
 import { createPresetToolRegistrar } from './src/tool-scope.js'
 import { renderExtensionRead, renderExtensionWrite, renderImageCopy, renderAudioCopy } from './src/tool-output.js'
 import { referenceSnapshot, searchReference } from './src/reference.js'
-import { detectCandidates } from './src/detect.js'
-import { createPathPicker } from './src/path-picker.js'
+import { detectCandidates, enginePath, isGameDir, listExtensionFolders, phoneEngine } from './src/detect.js'
+import { createPathPicker, storePickedFile } from './src/path-picker.js'
 import { listCatalog, readCatalog } from './src/catalog.js'
 import { listCharacters, importCharacter, readCharacterImage } from './src/character-import.js'
 import { downloadProjectImages } from './src/project-download.js'
+import { exportProject } from './src/project-export.js'
 import { readProject, simulateProject, readProjectImage, readProjectSource, readHeroSource } from './src/project.js'
 import { assertNoLinkPath, validatePackageFile, writeExtension, readExtension, listBackups, describeBackup, rollbackExtension, extRootOf, safeFolderPath, migrateExtension, prunePackageBackups, listEntries, listEntrySkills, listAvatars } from './src/write.js'
 import { resolveWriteContext } from './src/write-context.js'
@@ -30,7 +31,6 @@ import { createDirectNotes } from './src/direct-notes.js'
 import { readHistory, readPackageNotes, archiveTask, listExtensionHistories, recordBackup, deleteNote, confirmNoteVersion } from './src/history.js'
 import { copyImages } from './src/images.js'
 import { copyVideos } from './src/videos.js'
-import { listExtensionFolders } from './src/detect.js'
 import { copyAudios } from './src/audio.js'
 import { createMediaDelivery, mediaToolResult } from './src/media-delivery.js'
 import { createTask, validateTaskMechanics, listTasks, skillFeedback, markSkillsWritten, setSkillStatus, setTaskImage, setSkillAudioFiles, setDieAudioFiles, withTaskMediaLock, completeById, deleteTask, reopenTask, renameTask, getTask } from './src/tasks.js'
@@ -83,17 +83,6 @@ function pathArgOf(exec) {
 const detectCache = { at: 0, list: [] }
 let iconResource
 
-/** 目录是否像一个无名杀游戏本体根(extension/ + noname.js|noname/|game/)。 */
-function isValidGameDir(dir) {
-  if (!dir) return false
-  try {
-    if (!existsSync(join(dir, 'extension')) && !batchPending(dir)) return false
-    if (existsSync(join(dir, 'extension')) && !statSync(join(dir, 'extension')).isDirectory()) return false
-    if (existsSync(join(dir, 'noname.js'))) return true
-    return statSync(join(dir, 'noname')).isDirectory() || statSync(join(dir, 'game')).isDirectory()
-  } catch { return false }
-}
-
 export function apply(ctx, config) {
   // 配置解析与初始化向导
   // 优先级:cordis.yml 行配置 > 工坊向导保存的设置文件 > 空(仅生成模式)。
@@ -108,36 +97,41 @@ export function apply(ctx, config) {
   const saved = readSettingsFile()
 
   // 优先使用有效的行配置，行配置无效时读取工坊保存的目录。
-  const rowDir = config.nonameDir ? resolve(config.nonameDir) : ''
-  const savedDir = saved.nonameDir ? resolve(saved.nonameDir) : ''
-  let nonameDir = isValidGameDir(rowDir) ? rowDir : (isValidGameDir(savedDir) ? savedDir : (rowDir || savedDir || ''))
-  let active = isValidGameDir(nonameDir)
-  if (rowDir && !isValidGameDir(rowDir)) {
+  const rowDir = config.nonameDir ? resolve(enginePath(config.nonameDir)) : ''
+  const savedDir = saved.nonameDir ? resolve(enginePath(saved.nonameDir)) : ''
+  const useRow = isGameDir(rowDir, batchPending)
+  let nonameDir = useRow ? rowDir : savedDir || rowDir
+  let active = useRow || isGameDir(savedDir, batchPending)
+  if (rowDir && !useRow) {
     console.warn(`[noname-kit] ⚠️ cordis.yml 里的 nonameDir 不是有效的无名杀目录(缺少 extension/ 等): ${rowDir}`)
   }
 
+  // 联机页定时轮询，同一目录只在首次查看时读取版本。重新保存目录时刷新。
+  let onlineGameVersion
   /** 校验并热切换游戏目录。若路径指向 extension/，使用其上级并返回 adjustedFrom。 */
   const setActive = (dir) => {
     dir = String(dir || '').trim()
     if (!dir) return { error: '路径为空' }
-    let resolved = resolve(dir)
-    let adjustedFrom = null
-    if (!isValidGameDir(resolved) && /[\\/]extension[\\/]?$/i.test(resolved)) {
-      const parent = resolve(resolved, '..')
-      if (isValidGameDir(parent)) {
-        adjustedFrom = resolved
-        resolved = parent
+    const requested = resolve(enginePath(dir))
+    let resolved = requested
+    if (!isGameDir(requested, batchPending)) {
+      const parent = resolve(requested, '..')
+      if (!/[\\/]extension$/i.test(requested) || !isGameDir(parent, batchPending)) {
+        return { error: phoneEngine
+          ? `无法读取「${dir}」。请在 DSH Go 开启手机存储访问，选择解压后的游戏根目录或含「本体/noname.js」的开发目录。其他应用的 Android/data 目录可能受系统限制。`
+          : `「${requested}」不像无名杀游戏目录。请选择能看到 extension 文件夹和 noname.js、noname/ 或 game/ 的那一层。` }
       }
-    }
-    if (!isValidGameDir(resolved)) {
-      return {
-        error: `「${resolved}」不像无名杀游戏本体目录——这一层下面应该能看到 extension 文件夹和 noname.js(或 noname/、game/)。如果你填的路径以 \\extension 结尾,请去掉这一层再试;游戏在非常规位置(如 D:\\games\\...)时手动填写即可。`,
-      }
+      resolved = parent
     }
     nonameDir = resolved
+    onlineGameVersion = undefined
     active = true
-    return { adjustedFrom }
+    return { adjustedFrom: requested !== resolved ? requested : null }
   }
+  const directoryInfo = () => ({
+    nonameDir: active ? nonameDir : '',
+    source: !active ? 'none' : nonameDir === rowDir ? 'cordis.yml' : 'workshop',
+  })
   console.log(`[noname-kit] 加载成功,游戏目录: ${active ? nonameDir : '(未配置或无效,仅生成模式;可在工坊向导里初始化)'}`)
 
   // 声明式宿主由 bundle 提供 preset；目录式宿主按内容哈希检查独立副本。
@@ -199,7 +193,7 @@ export function apply(ctx, config) {
   // 游戏内核(online-kernel/,随插件打包)轮询本插件的 /online/bridge 上报
   // 状态并取回工坊命令。token 存进设置文件:DSH 重启后不变,内核不用重装
   // (baseUrl 里的端口或凭据变化时,可显式「绑定到此 DSH」刷新桥配置)。
-  const bridgeToken = (() => {
+  const bridgeToken = phoneEngine ? null : (() => {
     const cur = readSettingsFile().onlineBridgeToken
     if (cur) return cur
     const token = randomUUID()
@@ -213,7 +207,7 @@ export function apply(ctx, config) {
   let savedIdentity = readSettingsFile().onlineIdentity || null
   // 自定义信令服务器(联机页「📡 信令服务器」):null = 不覆盖(各游戏目录用自己的值)
   let savedSignaling = readSettingsFile().onlineSignaling || null
-  const bridge = createBridgeSession({
+  const bridge = phoneEngine ? null : createBridgeSession({
     token: bridgeToken,
     syncSource: () => ({ identity: savedIdentity, mqttUrl: savedSignaling ? savedSignaling.mqttUrl : '' }),
   })
@@ -819,7 +813,7 @@ export function apply(ctx, config) {
   // 可选注入:只有组合了 webServer 的部署(web UI)才挂路由;
   // headless 等无网页面部署里跳过,不阻塞启动。
   ctx.inject(['webServer'], (webCtx) => {
-    const heartbeat = createHeartbeatListener(bridge, readSettingsFile().onlineBridgePort)
+    const heartbeat = bridge && createHeartbeatListener(bridge, readSettingsFile().onlineBridgePort)
     function rememberBridgePort(port) {
       try {
         const next = readSettingsFile()
@@ -863,6 +857,8 @@ export function apply(ctx, config) {
           return json(403, { ok: false, error: '请用 127.0.0.1、localhost 或本机 IP 打开工坊页面(当前域名访问被安全策略拒绝)' })
         }
       }
+      const phoneFile = phoneEngine && req.method === 'POST' && url.pathname === '/noname-kit-api/pick-path' &&
+        req.headers['content-type'] === 'application/octet-stream'
       if (url.pathname !== '/noname-kit-api/online/bridge') {
         const origin = String(req.headers.origin || '')
         const host = String(req.headers.host || '')
@@ -877,9 +873,9 @@ export function apply(ctx, config) {
         if (!allowed(origin)) {
           return json(403, { ok: false, error: '仅接受来自本机工坊页面的请求(Origin 校验未通过)' })
         }
-        /* 非 GET 请求显式声明内容类型时，仅接受 application/json。 */
+        /* 只有手机选取的素材走二进制流，其他工坊请求仍使用 JSON。 */
         const ctype = String(req.headers['content-type'] || '')
-        if (req.method !== 'GET' && ctype && !ctype.includes('application/json')) {
+        if (!phoneFile && req.method !== 'GET' && ctype && !ctype.includes('application/json')) {
           return json(415, { ok: false, error: '请求必须是 application/json' })
         }
       }
@@ -900,6 +896,10 @@ export function apply(ctx, config) {
       }
       try {
         if (req.method === 'POST' && url.pathname === '/noname-kit-api/pick-path') {
+          if (phoneFile) {
+            const result = await storePickedFile(ctx.get('attachments'), url.searchParams.get('kind'), url.searchParams.get('name'), req)
+            return json(result.ok ? 200 : 400, result)
+          }
           if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { ok: false, error: '请选择有效的文件类型。' })
           const { kind } = await readBody()
           if (res.destroyed) return
@@ -937,7 +937,7 @@ export function apply(ctx, config) {
           if (!active) return json(503, { error: '请先配置游戏目录。' })
           return json(200, await listCharacters(nonameDir, url.searchParams.get('source'), url.searchParams.get('refresh') === '1'))
         }
-        if (req.method === 'POST' && ['/noname-kit-api/project/simulate', '/noname-kit-api/project/download-images', '/noname-kit-api/catalog/characters'].includes(url.pathname)) {
+        if (req.method === 'POST' && ['/noname-kit-api/project/export', '/noname-kit-api/project/simulate', '/noname-kit-api/project/download-images', '/noname-kit-api/catalog/characters'].includes(url.pathname)) {
           if (!active) return json(503, { error: '请先配置游戏目录。' })
           if (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') return json(403, { error: '请从本机工作台操作。' })
           if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers['content-type'] || ''))) return json(415, { error: '请使用有效的 JSON 数据。' })
@@ -949,6 +949,8 @@ export function apply(ctx, config) {
           try {
             const project = url.pathname.endsWith('/characters')
               ? await importCharacter(nonameDir, body, closed.signal, dshHomeDir)
+              : url.pathname.endsWith('/export')
+              ? await exportProject(nonameDir, body.folder, closed.signal)
               : url.pathname.endsWith('/download-images')
               ? await downloadProjectImages(nonameDir, dshHomeDir, body, closed.signal)
               : await simulateProject(nonameDir, body.folder, body, closed.signal, dshHomeDir)
@@ -1008,7 +1010,7 @@ export function apply(ctx, config) {
         }
         // 初始化三件套:任何状态下都可用(否则没配置时连向导都没法用)
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/status') {
-          return json(200, { active, nonameDir: active ? nonameDir : '', source: config.nonameDir && isValidGameDir(config.nonameDir) ? 'cordis.yml' : (readSettingsFile().nonameDir ? 'workshop' : 'none') })
+          return json(200, { active, ...directoryInfo() })
         }
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/detect') {
           // 结果缓存 60 秒:用户反复点扫描按钮时不要反复读盘
@@ -1028,7 +1030,7 @@ export function apply(ctx, config) {
           next.nonameDir = nonameDir
           writeJsonAtomicSync(settingsPath, next)
           console.log(`[noname-kit] 工坊向导已启用游戏目录: ${nonameDir}`)
-          return json(200, { ok: true, nonameDir, adjustedFrom: result.adjustedFrom || null })
+          return json(200, { ok: true, nonameDir, adjustedFrom: result.adjustedFrom })
         }
         // 工坊设置(⚙ 子页):bash 输出阀门等。任何状态可读写;bash 阀门
         // 由 custom-bash 在新会话挂载时读取,保存后对新会话生效。
@@ -1037,8 +1039,8 @@ export function apply(ctx, config) {
           const current = readSettingsFile()
           return json(200, {
             version: pkg.version,
-            nonameDir: active ? nonameDir : '',
-            source: config.nonameDir && isValidGameDir(config.nonameDir) ? 'cordis.yml' : (current.nonameDir ? 'workshop' : 'none'),
+            phoneEngine,
+            ...directoryInfo(),
             extensions: active ? listExtensionFolders(nonameDir, url.searchParams.get('allExtensions') === '1' ? Infinity : 100) : [],
             bashMaxOutputBytes: clampBashMaxOutput(current.bashMaxOutputBytes) ?? BASH_MAX_OUTPUT_DEFAULT,
             updateCheck: current.updateCheck !== false,
@@ -1233,6 +1235,11 @@ export function apply(ctx, config) {
           }
           return json(result.ok ? 200 : 400, { ...result, preset: readPresetStatus() })
         }
+        if (phoneEngine && url.pathname.startsWith('/noname-kit-api/online/')) {
+          const reason = '如需联机，请使用电脑版。'
+          if (req.method === 'GET' && url.pathname === '/noname-kit-api/online/status') return json(200, { phoneEngine, reason })
+          return json(403, { ok: false, error: reason })
+        }
         // 联机助手(🌐 联机页签)——这两条在 503 闸门之前:未配置游戏目录时
         // 用户也要能看到"先去配置"的指引;bridge 是游戏内核的轮询端点。
         if (req.method === 'GET' && url.pathname === '/noname-kit-api/online/status') {
@@ -1259,6 +1266,8 @@ export function apply(ctx, config) {
             kernelError,
             bridgePort,
             bridgeError,
+            pluginVersion: pkg.version,
+            gameVersion: active ? await (onlineGameVersion ??= readNonameVersion(nonameDir)) : '',
             kernelVersion: bundledKernelVersion(),
             runtimeStatus: kernelRuntimeStatus(kernel, snapshot),
             savedDir: settings.nonameDir || '',
@@ -1501,9 +1510,9 @@ export function apply(ctx, config) {
         return json(error && error.statusCode ? error.statusCode : 500, { error: error.message })
       }
     } })
-    if (active) heartbeat.restore()
+    if (active) heartbeat?.restore()
     return () => {
-      heartbeat.close()
+      heartbeat?.close()
       return unregister()
     }
   })
